@@ -12,9 +12,13 @@ export interface SandboxSlot {
   day: string;
   period: number;
   code: string;
+  courseTitle: string;
   actorOrGroup: string;
+  instructor: string;
+  cohort: string;
   room: string;
   category: ScheduleCategory;
+  ruleStatus: string;
   overrideNote?: string;
 }
 
@@ -54,9 +58,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Sun",
         period: 1,
         code: "CSE-3101",
+        courseTitle: "Database Management Systems",
         actorOrGroup: "EBH",
+        instructor: "EBH",
+        cohort: "Batch 58 B+C",
         room: "RAB-302",
         category: "joint",
+        ruleStatus: "Joint B+C Cohort · R7 Off-Day Respected",
         overrideNote:
           "Joint B+C theory offering shared across Sections 58 B and 58 C.",
       },
@@ -65,9 +73,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Sun",
         period: 2,
         code: "CSE-3102",
+        courseTitle: "Database Systems Lab",
         actorOrGroup: "MSR",
+        instructor: "MSR",
+        cohort: "Batch 58 B+C",
         room: "ACL-1",
         category: "lab",
+        ruleStatus: "Lab Pool Matched · Split Section Pair",
         overrideNote:
           "58 B+C lab split exception: Batch 58 B+C paired in ACL-1 consecutive block.",
       },
@@ -76,18 +88,28 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Mon",
         period: 1,
         code: "CSE-3105",
+        courseTitle: "Computer Networks",
         actorOrGroup: "KJH",
+        instructor: "KJH",
+        cohort: "Batch 58 B",
         room: "RAB-304",
         category: "theory",
+        ruleStatus: "Standard Theory Slot · Zero Clash",
       },
       {
         id: "cse-3101-ebh-shift",
         day: r7Enforced ? "Mon" : "Thu",
         period: 2,
         code: "CSE-3101",
+        courseTitle: "Database Management Systems",
         actorOrGroup: r7Enforced ? "EBH" : "EBH (R7 Clash)",
+        instructor: "EBH",
+        cohort: "Batch 58 B+C",
         room: "RAB-302",
         category: r7Enforced ? "joint" : "block",
+        ruleStatus: r7Enforced
+          ? "R7 Enforced · Placed on Monday (EBH Thu–Fri Off)"
+          : "R7 Violation · Scheduled on EBH Permanent Off-Day",
         overrideNote: r7Enforced
           ? "Moved from Thu into Monday slot to satisfy EBH Thu–Fri off-day policy."
           : "Conflict flagged: permanent faculty off-day enforcement is disabled.",
@@ -97,45 +119,67 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Tue",
         period: 2,
         code: "CSE-3201",
+        courseTitle: "Software Engineering",
         actorOrGroup: "SPJ",
+        instructor: "SPJ",
+        cohort: "Batch 58 B+C",
         room: "RKB-401",
         category: "joint",
+        ruleStatus: "Joint B+C Offering · RKB Gallery",
       },
       {
         id: "cse-3106-tue",
         day: "Tue",
         period: 3,
         code: "CSE-3106",
+        courseTitle: "Computer Networks Lab",
         actorOrGroup: "SAB",
+        instructor: "SAB",
+        cohort: "Batch 58 B",
         room: "ACL-2",
         category: "lab",
+        ruleStatus: "Lab Pool Matched · ACL-2",
       },
       {
         id: "eee-2101-thu",
         day: "Thu",
         period: 4,
         code: "EEE-2101",
+        courseTitle: "Digital Electronics Lab",
         actorOrGroup: "MRI",
+        instructor: "MRI",
+        cohort: "Batch 58 B",
         room: "ECL-1",
         category: "lab",
+        ruleStatus: "Hardware Lab Pool · ECL-1",
       },
       {
         id: "cse-3202-fri-shift",
         day: "Fri",
         period: jummah ? (slots === 7 ? 7 : 5) : 4,
         code: "CSE-3202",
+        courseTitle: "Software Engineering Lab",
         actorOrGroup: "MSR",
+        instructor: "MSR",
+        cohort: "Batch 58 B",
         room: "ACL-1",
-        category: "lab",
+        category: jummah ? "lab" : "block",
+        ruleStatus: jummah
+          ? "Jummah Lock Held · Shifted Clear of Fri P4"
+          : "Prayer Window Conflict · Overlaps Fri P4 Jummah",
       },
       {
         id: "cse-3105-fri",
         day: "Fri",
         period: 2,
         code: "CSE-3105",
+        courseTitle: "Computer Networks",
         actorOrGroup: "KJH",
+        instructor: "KJH",
+        cohort: "Batch 58 B",
         room: "RAB-304",
         category: "theory",
+        ruleStatus: "Standard Theory Slot · Zero Clash",
       },
     ];
 
@@ -145,9 +189,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Fri",
         period: 4,
         code: "JUMMAH",
+        courseTitle: "Friday Jummah Prayer Window",
         actorOrGroup: "Prayer Block",
+        instructor: "Campus-Wide",
+        cohort: "All Sections",
         room: "Campus",
         category: "block",
+        ruleStatus: "Hard Lock · Zero Classes Permitted in Fri P4",
       });
     }
     if (slots === 7) {
@@ -156,9 +204,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Mon",
         period: 7,
         code: "CSE-3201",
+        courseTitle: "Software Engineering",
         actorOrGroup: "SPJ",
+        instructor: "SPJ",
+        cohort: "Batch 58 B+C",
         room: "RAB-304",
         category: "theory",
+        ruleStatus: "7-Slot Extended Period (17:10)",
       });
     }
     return items;
@@ -171,9 +223,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Sun",
         period: 1,
         code: "CSE-3101",
+        courseTitle: "Database Management Systems",
         actorOrGroup: "58 B+C",
+        instructor: "EBH",
+        cohort: "Batch 58 B+C",
         room: "RAB-302",
         category: "joint",
+        ruleStatus: "Joint B+C Cohort · Single Lecture Session",
         overrideNote:
           "Joint 58 B+C cohort assigned to single lecture session.",
       },
@@ -182,36 +238,54 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Sun",
         period: 3,
         code: "CSE-4101",
+        courseTitle: "Artificial Intelligence",
         actorOrGroup: "56 A",
+        instructor: "EBH",
+        cohort: "Batch 56 A",
         room: "RAB-306",
         category: "theory",
+        ruleStatus: "Senior Theory Load · Zero Clash",
       },
       {
         id: "cse-3101-ebh-shift",
         day: r7Enforced ? "Mon" : "Thu",
         period: 2,
         code: "CSE-3101",
+        courseTitle: "Database Management Systems",
         actorOrGroup: r7Enforced ? "58 B+C" : "R7 Violation",
+        instructor: "EBH",
+        cohort: "Batch 58 B+C",
         room: "RAB-302",
         category: r7Enforced ? "joint" : "block",
+        ruleStatus: r7Enforced
+          ? "R7 Enforced · Placed on Monday"
+          : "R7 Violation · Thu Off-Day Violated",
       },
       {
         id: "cse-4101-tue",
         day: "Tue",
         period: 1,
         code: "CSE-4101",
+        courseTitle: "Artificial Intelligence",
         actorOrGroup: "56 A",
+        instructor: "EBH",
+        cohort: "Batch 56 A",
         room: "RAB-306",
         category: "theory",
+        ruleStatus: "Senior Theory Load · Zero Clash",
       },
       {
         id: "cse-4102-tue",
         day: "Tue",
         period: 4,
         code: "CSE-4102",
+        courseTitle: "Artificial Intelligence Lab",
         actorOrGroup: "56 A",
+        instructor: "EBH",
+        cohort: "Batch 56 A",
         room: "ACL-3",
         category: "lab",
+        ruleStatus: "Lab Pool Matched · ACL-3",
       },
     ];
     if (r7Enforced) {
@@ -220,9 +294,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Thu",
         period: 1,
         code: "OFF-DAY",
+        courseTitle: "Permanent Faculty Off-Day",
         actorOrGroup: "EBH Bound",
+        instructor: "EBH",
+        cohort: "Policy R7",
         room: "R7 Held",
         category: "block",
+        ruleStatus: "Hybrid R7 Lock · Thursday Reserved Off-Day",
       });
     }
     if (jummah) {
@@ -231,9 +309,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Fri",
         period: 4,
         code: "JUMMAH",
+        courseTitle: "Friday Jummah Prayer Window",
         actorOrGroup: "Prayer Block",
+        instructor: "Campus-Wide",
+        cohort: "All Sections",
         room: "Campus",
         category: "block",
+        ruleStatus: "Hard Lock · Zero Classes Permitted in Fri P4",
       });
     }
     if (slots === 7) {
@@ -242,9 +324,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         day: "Tue",
         period: 7,
         code: "CSE-4101",
+        courseTitle: "Artificial Intelligence (Makeup)",
         actorOrGroup: "Makeup 56 A",
+        instructor: "EBH",
+        cohort: "Batch 56 A",
         room: "RAB-306",
         category: "theory",
+        ruleStatus: "7-Slot Extended Period (17:10)",
       });
     }
     return items;
@@ -257,9 +343,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
       day: "Sun",
       period: 2,
       code: "CSE-3102",
+      courseTitle: "Database Systems Lab",
       actorOrGroup: "58 B · MSR",
+      instructor: "MSR",
+      cohort: "Batch 58 B",
       room: "ACL-1",
       category: "lab",
+      ruleStatus: "ACL-1 Lab Pool · Consecutive Pair",
       overrideNote: "Batch 58 B+C lab sequence pinned to ACL-1 workstations.",
     },
     {
@@ -267,45 +357,67 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
       day: "Sun",
       period: 3,
       code: "CSE-3102",
+      courseTitle: "Database Systems Lab",
       actorOrGroup: "58 C · MSR",
+      instructor: "MSR",
+      cohort: "Batch 58 C",
       room: "ACL-1",
       category: "lab",
+      ruleStatus: "ACL-1 Lab Pool · Consecutive Pair",
     },
     {
       id: "cse-2204-mon",
       day: "Mon",
       period: 4,
       code: "CSE-2204",
+      courseTitle: "Data Structures Lab",
       actorOrGroup: "59 A · SAB",
+      instructor: "SAB",
+      cohort: "Batch 59 A",
       room: "ACL-1",
       category: "lab",
+      ruleStatus: "ACL-1 Lab Pool · Zero Clash",
     },
     {
       id: "cse-1202-tue",
       day: "Tue",
       period: 2,
       code: "CSE-1202",
+      courseTitle: "Structured Programming Lab",
       actorOrGroup: "61 B · AFZ",
+      instructor: "AFZ",
+      cohort: "Batch 61 B",
       room: "ACL-1",
       category: "lab",
+      ruleStatus: "ACL-1 Lab Pool · Zero Clash",
     },
     {
       id: "cse-2204-thu",
       day: "Thu",
       period: 2,
       code: "CSE-2204",
+      courseTitle: "Data Structures Lab",
       actorOrGroup: "59 B · SAB",
+      instructor: "SAB",
+      cohort: "Batch 59 B",
       room: "ACL-1",
       category: "lab",
+      ruleStatus: "ACL-1 Lab Pool · Zero Clash",
     },
     {
       id: "cse-3202-fri-shift",
       day: "Fri",
       period: jummah ? (slots === 7 ? 7 : 5) : 4,
       code: "CSE-3202",
+      courseTitle: "Software Engineering Lab",
       actorOrGroup: "58 C · MSR",
+      instructor: "MSR",
+      cohort: "Batch 58 C",
       room: "ACL-1",
-      category: "lab",
+      category: jummah ? "lab" : "block",
+      ruleStatus: jummah
+        ? "Jummah Lock Held · Shifted Clear of Fri P4"
+        : "Prayer Window Conflict · Overlaps Fri P4 Jummah",
     },
   ];
   if (jummah) {
@@ -314,9 +426,13 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
       day: "Fri",
       period: 4,
       code: "JUMMAH",
+      courseTitle: "Friday Jummah Prayer Window",
       actorOrGroup: "Prayer Block",
+      instructor: "Campus-Wide",
+      cohort: "All Sections",
       room: "Campus",
       category: "block",
+      ruleStatus: "Hard Lock · Zero Classes Permitted in Fri P4",
     });
   }
   return items;

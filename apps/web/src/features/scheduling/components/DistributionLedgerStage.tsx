@@ -1,7 +1,6 @@
 import {
   ArrowsClockwise,
   CheckCircle,
-  Eye,
   GitBranch,
   LockSimple,
   MagnifyingGlass,
@@ -27,8 +26,10 @@ import {
   LedgerEmptyState,
   LedgerFilterEmpty,
 } from "@/components/ui/AsyncStates";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { StatefulButton } from "@/components/ui/StatefulButton";
 import {
   Dialog,
   DialogContent,
@@ -76,12 +77,12 @@ const EDITABLE_COLUMN_OPTIONS: readonly {
   col: DistributionColumn;
   label: string;
 }[] = [
-  { col: "I", label: "Col I · Teacher" },
-  { col: "G", label: "Col G · Conducting Dept" },
-  { col: "H", label: "Col H · Enrollment" },
-  { col: "J", label: "Col J · Total Classes" },
-  { col: "K", label: "Col K · Duration (min)" },
-  { col: "L", label: "Col L · Classes / Week" },
+  { col: "I", label: "Teacher" },
+  { col: "G", label: "Conducting Dept" },
+  { col: "H", label: "Enrollment" },
+  { col: "J", label: "Total Classes" },
+  { col: "K", label: "Duration (min)" },
+  { col: "L", label: "Classes / Week" },
 ];
 
 interface DistributionLedgerStageProps {
@@ -94,7 +95,7 @@ interface DistributionLedgerStageProps {
   selectedRevisionId: string | null;
   onSelectRevision: (id: string) => void;
   onReloadLiveRevision: () => Promise<void>;
-  onSwitchToPreview: () => void;
+  onSwitchToPreview?: () => void;
   highlightRow?: number | null;
 }
 
@@ -108,7 +109,6 @@ export function DistributionLedgerStage({
   selectedRevisionId,
   onSelectRevision,
   onReloadLiveRevision,
-  onSwitchToPreview,
   highlightRow,
 }: DistributionLedgerStageProps) {
   const isPreview = mode === "preview";
@@ -320,7 +320,7 @@ export function DistributionLedgerStage({
       {
         id: "credit",
         accessorFn: (r) => r.credit,
-        header: () => "Cr",
+        header: () => "Credits",
         cell: ({ row }) => (
           <span className="font-mono-tabular text-[var(--ink-primary)]">
             {row.original.credit.toFixed(1)}
@@ -359,7 +359,7 @@ export function DistributionLedgerStage({
       {
         id: "students",
         accessorFn: (r) => Number(getEffectiveColumnValue(r, "H")) || 0,
-        header: () => "Enr",
+        header: () => "Enrolled",
         cell: ({ row }) => (
           <span className="font-mono-tabular text-[var(--ink-secondary)]">
             {getEffectiveColumnValue(row.original, "H")}
@@ -393,7 +393,7 @@ export function DistributionLedgerStage({
       {
         id: "classes",
         accessorFn: (r) => Number(getEffectiveColumnValue(r, "J")) || r.classes,
-        header: () => "Cls (J)",
+        header: () => "Classes",
         cell: ({ row }) => {
           const rec = row.original;
           const val = getEffectiveColumnValue(rec, "J");
@@ -417,7 +417,7 @@ export function DistributionLedgerStage({
       {
         id: "duration",
         accessorFn: (r) => r.durationMinutes,
-        header: () => "Dur (K)",
+        header: () => "Duration",
         cell: ({ row }) => (
           <span className="font-mono-tabular whitespace-nowrap text-[var(--ink-muted)]">
             {row.original.durationMinutes}m
@@ -427,7 +427,7 @@ export function DistributionLedgerStage({
       {
         id: "weekly",
         accessorFn: (r) => Number(getEffectiveColumnValue(r, "L")) || r.classesPerWeek,
-        header: () => "/Wk (L)",
+        header: () => "Per Week",
         cell: ({ row }) => {
           const rec = row.original;
           const val = getEffectiveColumnValue(rec, "L");
@@ -484,7 +484,7 @@ export function DistributionLedgerStage({
           if (st === "corrected") {
             return (
               <Badge tone="joint" mono>
-                Overlay
+                Edited
               </Badge>
             );
           }
@@ -550,7 +550,7 @@ export function DistributionLedgerStage({
       return;
     }
     if (!reason) {
-      setFormError("Audit reason is mandatory for every cell overlay.");
+      setFormError("Please provide an audit reason for this adjustment.");
       return;
     }
 
@@ -564,13 +564,13 @@ export function DistributionLedgerStage({
       setIsEditing(false);
       setFormError(null);
       toast.success(
-        `Simulated overlay applied to Row ${record.row} Col ${targetColumn}`,
+        `Adjustment applied to Row ${record.row}`,
       );
       return;
     }
 
     if (!gateB.unlocked || !revision) {
-      setFormError("Gate B is locked; live corrections are disabled.");
+      setFormError("Distribution editing is currently unavailable on this environment.");
       return;
     }
 
@@ -631,7 +631,7 @@ export function DistributionLedgerStage({
     }
   };
 
-  // Strict fail-closed Live Mode Gate A card
+  // Strict fail-closed Live Mode distribution lock card
   if (!isPreview && !gateA.unlocked) {
     return (
       <section
@@ -640,38 +640,23 @@ export function DistributionLedgerStage({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono-tabular text-[12px] font-medium text-[var(--accent-brand)]">
-            Track 2 · Gate A Fail-Closed Boundary
+            Course Distribution Service
           </span>
           <Badge tone="joint" mono>
             <LockSimple size={13} aria-hidden="true" />
-            <span>Locked · Gates A–D</span>
+            <span>Unavailable</span>
           </Badge>
         </div>
 
         <div>
           <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-            5-Stage Scheduling Workbench
+            Committee Scheduling Workbench
           </h2>
           <p className="mt-1.5 text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            {gateA.reason} Live workbench persistence stays fail-closed until
-            Track 2 distribution read and correction contracts verify cleanly.
+            Course distribution ledger services are not active on this
+            environment yet. Use Routine Operations to manage published
+            timetables or upload a semester workbook directly.
           </p>
-        </div>
-
-        <div className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[12.5px] leading-[1.5] text-[var(--ink-secondary)]">
-          <strong className="font-semibold text-[var(--ink-primary)]">
-            Committee Review Option:{" "}
-          </strong>
-          Switch to isolated <strong>Design Preview</strong> to inspect the
-          reconciled 23-offering Course Distribution ledger, 5 policy pillars (R1–R16),
-          and preflight workflows without touching Supabase.
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Button variant="primary" size="md" onClick={onSwitchToPreview}>
-            <Eye size={15} aria-hidden="true" />
-            <span>Open Design Preview</span>
-          </Button>
         </div>
       </section>
     );
@@ -685,12 +670,12 @@ export function DistributionLedgerStage({
 
     return (
       <div className="space-y-4 text-[13px]">
-        {/* 1. Evidence (Original A-L) + 2. Effective Value */}
+        {/* 1. Original vs Effective Values */}
         <section className="space-y-2">
           <div className="text-[11px] font-semibold tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-            1–2. Evidence &amp; Effective Overlays (Cols A–L)
+            1–2. Original Values &amp; Course Adjustments
           </div>
-          <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
             {(
               [
                 ["A", "Batch"],
@@ -809,7 +794,7 @@ export function DistributionLedgerStage({
             <div className="flex items-center gap-2 rounded-[var(--r-control)] border border-[var(--sem-lab-border)] bg-[var(--sem-lab-bg)] p-2.5 text-[12px] text-[var(--sem-lab-ink)]">
               <CheckCircle size={15} weight="fill" aria-hidden="true" />
               <span>
-                Status: {status === "corrected" ? "Audited overlay ready" : "Verified"} — eligible for solver ingestion.
+                Status: {status === "corrected" ? "Adjusted for scheduling" : "Verified"} — eligible for schedule generation.
               </span>
             </div>
           )}
@@ -829,24 +814,20 @@ export function DistributionLedgerStage({
                 onClick={() => startCorrectionEdit(selectedRecord, "I")}
               >
                 <PencilSimple size={13} aria-hidden="true" />
-                <span>Append Overlay</span>
+                <span>Adjust Value</span>
               </Button>
             )}
           </div>
 
           {!canEditOverlays && (
             <div className="rounded-[var(--r-control)] border border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] px-3 py-2 text-[12px] text-[var(--sem-joint-ink)]">
-              Gate B locked: audited cell corrections require{" "}
-              <code className="font-mono-tabular">
-                append_course_distribution_correction
-              </code>
-              .
+              Course distribution editing is currently unavailable on this environment.
             </div>
           )}
 
           {selectedRecord.corrections.length === 0 ? (
             <p className="text-[12px] text-[var(--ink-muted)]">
-              No cell overlays appended to Row {selectedRecord.row}.
+              No adjustments recorded on Row {selectedRecord.row}.
             </p>
           ) : (
             <div className="space-y-2">
@@ -954,7 +935,7 @@ export function DistributionLedgerStage({
               {formError && (
                 <div
                   role="alert"
-                  className="rounded border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--sem-conflict-ink)]"
+                  className="shake-error rounded border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--sem-conflict-ink)]"
                 >
                   {formError}
                 </div>
@@ -972,14 +953,16 @@ export function DistributionLedgerStage({
                 >
                   Cancel
                 </Button>
-                <Button
+                <StatefulButton
                   type="submit"
                   variant="primary"
                   size="sm"
+                  state={isSavingCorrection ? "loading" : "idle"}
+                  loadingText="Saving..."
                   disabled={isSavingCorrection}
                 >
-                  {isSavingCorrection ? "Appending..." : "Save Overlay"}
-                </Button>
+                  Save Adjustment
+                </StatefulButton>
               </div>
             </form>
           )}
@@ -1023,49 +1006,29 @@ export function DistributionLedgerStage({
       {/* Filter Toolbar & Live Scope Switcher */}
       <div className="ledger-card space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div
-            role="tablist"
-            aria-label="Filter distribution offerings by verification status"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {(
-              [
-                { key: "all", label: `All (${statusCounts.all})` },
-                { key: "conflict", label: `Conflicts (${statusCounts.conflict})` },
-                {
-                  key: "pendingTeacher",
-                  label: `Pending (${statusCounts.pendingTeacher})`,
-                },
-                {
-                  key: "corrected",
-                  label: `Overlays (${statusCounts.corrected})`,
-                },
-                {
-                  key: "verified",
-                  label: `Verified (${statusCounts.verified})`,
-                },
-              ] as const
-            ).map((opt) => {
-              const active = statusFilter === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setStatusFilter(opt.key)}
-                  className={cn(
-                    "font-mono-tabular h-[32px] rounded-[6px] border px-2.5 text-[12px] whitespace-nowrap transition-colors",
-                    active
-                      ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[inset_0_-2px_0_var(--accent-brand)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+          <AnimatedTabs
+            value={statusFilter}
+            onValueChange={setStatusFilter}
+            ariaLabel="Filter distribution offerings by verification status"
+            idPrefix="dist-status"
+            variant="pill"
+            tabs={[
+              { value: "all", label: `All (${statusCounts.all})` },
+              { value: "conflict", label: `Conflicts (${statusCounts.conflict})` },
+              {
+                value: "pendingTeacher",
+                label: `Pending (${statusCounts.pendingTeacher})`,
+              },
+              {
+                value: "corrected",
+                label: `Edited (${statusCounts.corrected})`,
+              },
+              {
+                value: "verified",
+                label: `Verified (${statusCounts.verified})`,
+              },
+            ]}
+          />
 
           {!isPreview && revisionsList.length > 0 && (
             <div className="flex max-w-full flex-wrap items-center gap-2">
@@ -1131,28 +1094,18 @@ export function DistributionLedgerStage({
             ))}
           </select>
 
-          <div
-            role="group"
-            aria-label="Table density"
-            data-testid="table-density-toggle"
-            className="inline-flex h-[36px] items-center rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-0.5"
-          >
-            {(["comfortable", "compact"] as const).map((modeVal) => (
-              <button
-                key={modeVal}
-                type="button"
-                aria-pressed={density === modeVal}
-                onClick={() => handleDensityChange(modeVal)}
-                className={cn(
-                  "h-[28px] rounded-[5px] border px-2.5 text-[11.5px] font-medium capitalize transition-colors",
-                  density === modeVal
-                    ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                    : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
-                )}
-              >
-                {modeVal}
-              </button>
-            ))}
+          <div data-testid="table-density-toggle">
+            <AnimatedTabs<"comfortable" | "compact">
+              value={density}
+              onValueChange={handleDensityChange}
+              ariaLabel="Table density"
+              idPrefix="dist-density"
+              variant="pill"
+              tabs={[
+                { value: "comfortable", label: "Comfortable" },
+                { value: "compact", label: "Compact" },
+              ]}
+            />
           </div>
 
           <span className="font-mono-tabular ml-auto text-[12px] text-[var(--ink-muted)]">
@@ -1216,7 +1169,7 @@ export function DistributionLedgerStage({
                           </Badge>
                         ) : st === "corrected" ? (
                           <Badge tone="joint" mono>
-                            Overlay
+                            Edited
                           </Badge>
                         ) : (
                           <span className="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
@@ -1442,7 +1395,7 @@ export function DistributionLedgerStage({
                   : "Provenance Inspector"}
               </DialogTitle>
               <DialogDescription className="sr-only">
-                Distribution provenance and audited overlay controls
+                Course distribution details and adjustment controls
               </DialogDescription>
               {selectedRecord && (
                 <>

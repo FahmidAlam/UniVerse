@@ -76,13 +76,13 @@ describe("Phase 3 visual & UX fixes regression checks", () => {
   it("keeps active tab exclusive and renders live Upload Routine tab without stale Phase 3B gate badge", async () => {
     renderWithRouter("/admin/routine?tab=upload");
 
-    const uploadTab = screen.getByRole("tab", { name: /Upload Routine/i });
-    const generateTab = screen.getByRole("tab", { name: /Generate Routine/i });
+    const uploadTab = screen.getByRole("link", { name: /Upload Routine/i });
+    const generateTab = screen.getByRole("link", { name: /Generate Routine/i });
 
-    expect(uploadTab.getAttribute("aria-selected")).toBe("true");
+    expect(uploadTab.getAttribute("aria-current")).toBe("page");
     expect(uploadTab.className).toContain("bg-[var(--bg-raised)]");
     expect(uploadTab.className).not.toContain("bg-[var(--action-primary)]");
-    expect(generateTab.getAttribute("aria-selected")).toBe("false");
+    expect(generateTab.getAttribute("aria-current")).toBeNull();
     expect(generateTab.className).not.toContain("bg-[var(--bg-raised)]");
 
     expect(screen.queryByText("Phase 3B")).toBeNull();

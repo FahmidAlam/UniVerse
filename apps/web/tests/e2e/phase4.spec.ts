@@ -97,20 +97,20 @@ test.describe("UniVerse Academic Ledger — Phase 4B 5-Stage Committee Schedulin
       }),
     );
 
-    // 1. Live Mode default is fail-closed across Gates A-D
+    // 1. Live Mode default is fail-closed when scheduling services are unavailable
     await page.goto("/admin/scheduling?preview=admin", {
       waitUntil: "networkidle",
     });
 
     await expect(
-      page.getByRole("heading", { level: 2, name: "5-Stage Scheduling Workbench" }),
+      page.getByRole("heading", { level: 1, name: "Committee Scheduling Workbench" }),
     ).toBeVisible();
     await expect(page.getByTestId("live-gate-a-locked")).toBeVisible();
-    await expect(page.getByTestId("gate-pill-A")).toContainText("Locked");
-    await expect(page.getByTestId("gate-pill-C")).toContainText("Locked");
-    await expect(page.getByTestId("gate-pill-D")).toContainText("Locked");
+    await expect(
+      page.getByTestId("workbench-service-unavailable-notice"),
+    ).toBeVisible();
 
-    // Verify Gates C & D stay fail-closed even when stages are clicked in Live Mode
+    // Verify stages stay fail-closed even when stage tabs are clicked in Live Mode
     await page.getByTestId("workbench-stage-policy").click();
     await expect(page.getByTestId("live-gate-c-policy-locked")).toBeVisible();
     await page.getByTestId("workbench-stage-generate").click();
@@ -120,10 +120,12 @@ test.describe("UniVerse Academic Ledger — Phase 4B 5-Stage Committee Schedulin
     await expectNoHorizontalOverflow(page, "Phase 4 Live Gated 1440x900");
     await saveScreenshot(page, "05_p4_live_gated_1440x900.png", true);
 
-    // 2. Switch to Design Preview -> strict 23-offering watermarked workflow
-    await page.getByTestId("mode-preview-btn").click();
+    // 2. Open local sample preview harness -> strict 23-offering local workflow
+    await page.goto("/admin/scheduling?preview=admin&workbench=sample", {
+      waitUntil: "networkidle",
+    });
     await expect(page.getByTestId("design-preview-watermark")).toContainText(
-      "SIMULATED PREVIEW · 23 CSE sample offerings · ZERO DATABASE WRITES",
+      "LOCAL SAMPLE WORKSPACE · 23 CSE sample offerings · Changes stay local",
     );
     await expect(
       page.getByTestId("workbench-revision-provenance"),
@@ -148,7 +150,7 @@ test.describe("UniVerse Academic Ledger — Phase 4B 5-Stage Committee Schedulin
       "#correction-reason-input",
       "Committee assigned NJ for CSE-2202 Sec A lab",
     );
-    await page.getByRole("button", { name: "Save Overlay" }).click();
+    await page.getByRole("button", { name: "Save Adjustment" }).click();
     await expect(inspector).toContainText("NJ / LAB-STAFF");
     await page.keyboard.press("Escape");
     await expect(inspector).toBeHidden();

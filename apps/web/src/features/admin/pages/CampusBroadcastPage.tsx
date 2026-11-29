@@ -12,6 +12,7 @@ import { useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import {
   LedgerEmptyState,
   LedgerErrorRecovery,
@@ -21,11 +22,13 @@ import {
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { StatefulButton } from "@/components/ui/StatefulButton";
 import {
   DataLedgerTable,
   type BulkActionItem,
   type DataLedgerColumn,
 } from "@/components/ui/DataLedgerTable";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
 import {
   createBroadcast,
@@ -282,25 +285,22 @@ export function CampusBroadcastPage() {
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
-        <div>
-          <h1 className="font-editorial text-[26px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Campus Broadcasts
-          </h1>
-          <p className="mt-1 max-w-[68ch] text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            Compose targeted notices to student cohorts or faculty and audit sent
-            campus announcements.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
+      <AdminPageHeader
+        title="Campus Broadcasts"
+        subtitle="Compose targeted notices to student cohorts or faculty and audit sent campus announcements."
+        count={history.length}
+        countLabel="sent"
+        meta={
           <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
             Last checked {lastCheckedStr}
           </span>
+        }
+        actions={
           <Button
             variant="secondary"
             size="sm"
-            disabled={isFetching}
+            loading={isFetching}
+            loadingText="Refreshing..."
             onClick={() => void refetch()}
           >
             <ArrowsClockwise
@@ -310,45 +310,42 @@ export function CampusBroadcastPage() {
             />
             <span>Refresh</span>
           </Button>
-        </div>
-      </header>
-
-      <div
-        role="tablist"
-        aria-label="Campus broadcast views"
-        className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] pb-3"
+        }
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "compose"}
-          onClick={() => setActiveTab("compose")}
-          className={cn(
-            "inline-flex h-9 items-center gap-2 rounded-[var(--r-control)] border px-3 text-[13px] font-medium transition-colors",
-            activeTab === "compose"
-              ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[inset_0_-2px_0_var(--accent-brand)]"
-              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
-          )}
-        >
-          <PaperPlaneTilt size={15} aria-hidden="true" />
-          <span>Compose Broadcast</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "history"}
-          onClick={() => setActiveTab("history")}
-          className={cn(
-            "inline-flex h-9 items-center gap-2 rounded-[var(--r-control)] border px-3 text-[13px] font-medium transition-colors",
-            activeTab === "history"
-              ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[inset_0_-2px_0_var(--accent-brand)]"
-              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
-          )}
-        >
-          <Bell size={15} aria-hidden="true" />
-          <span>Sent History ({history.length})</span>
-        </button>
-      </div>
+        <AnimatedTabs<BroadcastTab>
+          idPrefix="broadcast-views"
+          ariaLabel="Campus broadcast views"
+          variant="underline"
+          value={activeTab}
+          onValueChange={setActiveTab}
+          className="border-b-0"
+          tabs={[
+            {
+              value: "compose",
+              label: "Compose Broadcast",
+              icon: (
+                <PaperPlaneTilt
+                  size={15}
+                  aria-hidden="true"
+                  className="icon-action-send"
+                />
+              ),
+            },
+            {
+              value: "history",
+              label: "Sent History",
+              badge: history.length,
+              icon: (
+                <Bell
+                  size={15}
+                  aria-hidden="true"
+                  className="icon-action-bell"
+                />
+              ),
+            },
+          ]}
+        />
+      </AdminPageHeader>
 
       {activeTab === "compose" ? (
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.9fr)]">
@@ -475,15 +472,31 @@ export function CampusBroadcastPage() {
             </div>
 
             <div className="flex justify-end">
-              <Button
+              <StatefulButton
                 type="submit"
                 variant="primary"
                 size="md"
+                className="group"
+                state={
+                  publishMutation.isPending
+                    ? "loading"
+                    : publishMutation.isError
+                      ? "error"
+                      : "idle"
+                }
+                loadingText="Publishing..."
+                errorText="Retry Publish"
+                idleIcon={
+                  <PaperPlaneTilt
+                    size={15}
+                    aria-hidden="true"
+                    className="icon-action-send"
+                  />
+                }
                 disabled={publishMutation.isPending}
               >
-                <PaperPlaneTilt size={15} aria-hidden="true" />
-                <span>Review &amp; Publish Notice</span>
-              </Button>
+                Review &amp; Publish Notice
+              </StatefulButton>
             </div>
           </form>
 
@@ -508,43 +521,26 @@ export function CampusBroadcastPage() {
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div
-              role="group"
-              aria-label="Filter announcements by type"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              <button
-                type="button"
-                aria-pressed={typeFilter === "all"}
-                onClick={() => setTypeFilter("all")}
-                className={cn(
-                  "inline-flex h-[36px] items-center gap-1.5 rounded-[var(--r-control)] border px-3 font-mono-tabular text-[12px]",
-                  typeFilter === "all"
-                    ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                    : "border-[var(--border-control)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]",
-                )}
-              >
-                <span>All ({typeCounts.all ?? 0})</span>
-              </button>
-              {NOTIFICATION_TYPES.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  aria-pressed={typeFilter === t}
-                  onClick={() => setTypeFilter(t)}
-                  className={cn(
-                    "inline-flex h-[36px] items-center gap-1.5 rounded-[var(--r-control)] border px-2.5 font-mono-tabular text-[12px]",
-                    typeFilter === t
-                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                      : "border-[var(--border-control)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]",
-                  )}
-                >
-                  <span>
-                    {NOTIFICATION_TYPE_LABELS[t]} ({typeCounts[t] ?? 0})
-                  </span>
-                </button>
-              ))}
-            </div>
+            <AnimatedTabs<TypeFilter>
+              idPrefix="broadcast-type-filter"
+              ariaLabel="Filter announcements by type"
+              variant="pill"
+              value={typeFilter}
+              onValueChange={setTypeFilter}
+              className="flex-wrap"
+              tabs={[
+                {
+                  value: "all",
+                  label: "All",
+                  badge: typeCounts.all ?? 0,
+                },
+                ...NOTIFICATION_TYPES.map((t) => ({
+                  value: t,
+                  label: NOTIFICATION_TYPE_LABELS[t],
+                  badge: typeCounts[t] ?? 0,
+                })),
+              ]}
+            />
 
             <div className="relative w-full sm:w-[260px]">
               <MagnifyingGlass

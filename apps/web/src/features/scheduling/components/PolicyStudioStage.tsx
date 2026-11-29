@@ -45,28 +45,28 @@ const PILLARS: readonly {
 }[] = [
   {
     id: "calendar",
-    title: "1. Term Grid & Section Calendar (R1–R3, R15)",
+    title: "1. Term Grid & Section Calendar",
     subtitle: "6- vs 7-slot daily grid, 7-day staggered weekends, and gap bounds.",
   },
   {
     id: "faculty",
-    title: "2. Faculty Workload, Categories & Compactness (R4–R9)",
+    title: "2. Faculty Workload, Categories & Compactness",
     subtitle: "Permanent off-day bounds, adjunct scaling, and blackout windows.",
   },
   {
     id: "facilities",
-    title: "3. Shared Labs & Dynamic Classroom Pools (R10, R11, R14)",
+    title: "3. Shared Labs & Dynamic Classroom Pools",
     subtitle: "EEE-shared ECL windows, Physics exclusivity, and capacity matching.",
   },
   {
     id: "distribution",
-    title: "4. Credit-Based Course Distribution Rules (R12, R13)",
+    title: "4. Credit-Based Course Distribution Rules",
     subtitle: "Sessional break boundaries and 3-credit non-adjacent day spacing.",
   },
   {
     id: "governance",
-    title: "5. UI Governance & Impact Warnings (R16)",
-    subtitle: "Revision hash snapshot integrity and impact guardrails.",
+    title: "5. Revision Governance & Impact Warnings",
+    subtitle: "Revision snapshot integrity and impact guardrails.",
   },
 ];
 
@@ -222,13 +222,13 @@ export function PolicyStudioStage({
       void queryClient.invalidateQueries({
         queryKey: ["scheduling-active-policy-snapshot"],
       });
-      toast.success(`Saved PolicySnapshot v${saved.version}`, {
-        description: `SHA-256 ${saved.policy_hash.slice(0, 12)}… · validation artifact marked stale.`,
+      toast.success(`Saved policy settings v${saved.version}`, {
+        description: "Preflight validation should be re-run before generating schedules.",
       });
     },
     onError: (err) => {
-      toast.error("Could not save policy snapshot", {
-        description: err instanceof Error ? err.message : "RPC save_policy_snapshot failed.",
+      toast.error("Could not save policy settings", {
+        description: err instanceof Error ? err.message : "Saving failed. Please try again.",
       });
     },
   });
@@ -257,35 +257,35 @@ export function PolicyStudioStage({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono-tabular text-[12px] font-medium text-[var(--accent-brand)]">
-            Stage 2 · Gate C Required
+            Policy Rules
           </span>
           <Badge tone="joint" mono>
             <LockSimple size={12} aria-hidden="true" />
-            <span>Locked · Gate C</span>
+            <span>Unavailable</span>
           </Badge>
         </div>
         <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
-          Revision-Bound Policy Studio Locked in Live Mode
+          Revision Policy Rules Unavailable
         </h2>
         <p className="text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-          {gateC.reason} Track 1 baseline settings remain active on{" "}
+          Revision-specific policy storage is not active on this environment yet.
+          Departmental baseline rules remain active on{" "}
           <span className="font-semibold text-[var(--ink-primary)]">
             Timetable Settings
           </span>
-          . Switch to Design Preview above to inspect the R1–R16 3-step policy
-          override studio.
+          .
         </p>
       </section>
     );
   }
 
-  // ── Live Mode Gate C Unlocked ────────────────────────────────────────────
+  // ── Live Mode Unlocked ──────────────────────────────────────────────────
   if (isLiveUnlocked) {
     if (snapshotQuery.isLoading) {
       return (
         <LedgerTableSkeleton
           rows={5}
-          label="Loading active PolicySnapshot from Supabase"
+          label="Loading departmental policy settings"
         />
       );
     }
@@ -324,11 +324,11 @@ export function PolicyStudioStage({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                  Persisted Committee PolicySnapshot (R1–R16)
+                  Departmental Policy Rules
                 </span>
                 {activeSnap ? (
                   <Badge tone="neutral" mono data-testid="policy-snapshot-provenance">
-                    v{activeSnap.version} · {activeSnap.policy_hash.slice(0, 10)}
+                    v{activeSnap.version}
                   </Badge>
                 ) : (
                   <Badge tone="joint" mono>
@@ -384,7 +384,7 @@ export function PolicyStudioStage({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
             <div>
               <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-                1. Term Grid &amp; Section Calendar (R1–R3, R15)
+                1. Term Grid &amp; Section Calendar
               </h2>
               <p className="text-[12px] text-[var(--ink-secondary)]">
                 Configure 6- vs 7-slot daily grid, default consecutive 2-day weekend, and batch parity bounds.
@@ -402,12 +402,12 @@ export function PolicyStudioStage({
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-1.5">
               <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                R15 Daily Regular Slots
+                Daily Regular Slots
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <div
                   role="group"
-                  aria-label="R15 daily slot count"
+                  aria-label="Daily slot count"
                   className="inline-flex h-[34px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
                 >
                   {([6, 7] as const).map((slots) => {
@@ -473,7 +473,7 @@ export function PolicyStudioStage({
                 htmlFor="live-default-weekend"
                 className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
-                R1 Default Consecutive Section Weekend
+                Default Consecutive Section Weekend
               </label>
               <select
                 id="live-default-weekend"
@@ -506,7 +506,7 @@ export function PolicyStudioStage({
                 htmlFor="live-r2-spread"
                 className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
-                R2 Batch Max Off-Day Spread (0–3)
+                Batch Max Off-Day Spread (0–3)
               </label>
               <input
                 id="live-r2-spread"
@@ -528,7 +528,7 @@ export function PolicyStudioStage({
                 htmlFor="live-r3-gap"
                 className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
-                R3 Max Consecutive Section Gap (0–3 slots)
+                Max Consecutive Section Gap (0–3 slots)
               </label>
               <input
                 id="live-r3-gap"
@@ -547,14 +547,14 @@ export function PolicyStudioStage({
           </div>
         </section>
 
-        {/* Pillar 2 & 3: Faculty Weights, R11 Physics Lab Codes & R12/D5 Break Crossing */}
+        {/* Pillar 2 & 3: Faculty Weights, Physics Lab Codes & Sessional Break Crossing */}
         <section className="ledger-card space-y-4 p-5">
           <div className="border-b border-[var(--border-subtle)] pb-3">
             <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-              2. Faculty Weights, R11 Physics Lab &amp; R12/D5 Sessional Break Permission
+              2. Faculty Weights, Physics Lab &amp; Sessional Break Permission
             </h2>
             <p className="text-[12px] text-[var(--ink-secondary)]">
-              D5 requires explicit admin authorization for 2-credit sessionals to span the midday break (defaults to disabled).
+              Requires explicit admin authorization for 2-credit sessionals to span the midday break (defaults to disabled).
             </p>
           </div>
 
@@ -576,15 +576,15 @@ export function PolicyStudioStage({
                   }
                   mono
                 >
-                  Hybrid R7 / R6
+                  Hybrid Resolution
                 </Badge>
                 <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                  Auto-Resolve Undeclared Faculty Off-Days (Hybrid R7/R6)
+                  Auto-Resolve Undeclared Faculty Off-Days
                 </span>
               </div>
               <p className="mt-0.5 text-[12px] text-[var(--ink-secondary)]">
                 {draft.policyPayload.auto_resolve_undeclared_off_days
-                  ? "Hybrid Default (ON): Permanent faculty with 0 or 1 declared off-days have remaining off-day(s) resolved by CP-SAT to 2; explicit declarations & unauthorized 3-day limits stay enforced."
+                  ? "Hybrid Default (ON): Permanent faculty with 0 or 1 declared off-days have remaining off-day(s) resolved automatically to 2; explicit declarations & unauthorized 3-day limits stay enforced."
                   : "Strict Explicit Mode (OFF): Every assigned permanent faculty must pre-declare 2 (or authorized 3) off-days before solving."}
               </p>
             </div>
@@ -619,7 +619,7 @@ export function PolicyStudioStage({
                   tone={draft.allowSessionalAcrossBreak ? "joint" : "neutral"}
                   mono
                 >
-                  R12 / D5
+                  Break Rule
                 </Badge>
                 <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
                   Allow 2-Credit Sessional Labs Across Midday Break
@@ -648,7 +648,7 @@ export function PolicyStudioStage({
                 htmlFor="live-physics-lab-input"
                 className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
-                R11 Bound Physics Lab Course Codes
+                Bound Physics Lab Course Codes
               </label>
               <div className="flex gap-2">
                 <input
@@ -715,7 +715,7 @@ export function PolicyStudioStage({
                   htmlFor="live-r8-pref-weight"
                   className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
-                  R8 Faculty Preference Weight
+                  Faculty Preference Weight
                 </label>
                 <input
                   id="live-r8-pref-weight"
@@ -743,7 +743,7 @@ export function PolicyStudioStage({
                   htmlFor="live-r9-max-gap"
                   className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
-                  R9 SUST Max Gap (slots)
+                  SUST Adjunct Max Gap (slots)
                 </label>
                 <input
                   id="live-r9-max-gap"
@@ -803,7 +803,7 @@ export function PolicyStudioStage({
           />
           <div>
             <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
-              Committee Policy Studio (R1–R16 · 5 Pillars)
+              Departmental Policy Rules (5 Pillars)
             </div>
             <p className="text-[12.5px] text-[var(--ink-secondary)]">
               Baseline rules remain quiet neutral until overridden. Any change
@@ -839,7 +839,7 @@ export function PolicyStudioStage({
             <div>
               <div className="flex items-center gap-2">
                 <Badge tone="pine" mono>
-                  R15
+                  Grid
                 </Badge>
                 <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
                   Daily Period Dimension &amp; Visual Break Strip
@@ -853,7 +853,7 @@ export function PolicyStudioStage({
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
-                aria-label="R15 daily slot count"
+                aria-label="Daily slot count"
                 className="inline-flex h-[34px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-0.5"
               >
                 {[6, 7].map((slots) => {
@@ -998,9 +998,6 @@ export function PolicyStudioStage({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Badge tone={overridden ? "joint" : "neutral"} mono>
-                            {item.ruleId}
-                          </Badge>
                           <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                             {item.label}
                           </span>

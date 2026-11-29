@@ -22,6 +22,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
@@ -694,8 +695,8 @@ export function DistributionStudioTab({
           </Badge>
           <span>
             Saved in this browser — export <code>.xlsx</code> or send directly
-            to CP-SAT solver; database revision archiving unlocks with Track 2
-            Gates A–B.
+            to the schedule generator. Saved revision history is available in the
+            Committee Scheduling Workbench.
           </span>
         </div>
         <div className="flex items-center gap-2 text-[12px]">
@@ -855,32 +856,26 @@ export function DistributionStudioTab({
 
         {/* Upfront Filter Counts */}
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                ["all", `All (${filterCounts.all})`],
-                ["unknown-faculty", `Unknown Faculty (${filterCounts.unknownFaculty})`],
-                ["tba", `Pending TBA (${filterCounts.tba})`],
-                ["joint", `Joint Cohorts (${filterCounts.joint})`],
-                ["co-taught", `Co-Taught (${filterCounts.coTaught})`],
-                ["service", `Service Dept (${filterCounts.service})`],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setFilter(key)}
-                className={cn(
-                  "h-[28px] rounded-[var(--r-pill)] border px-2.5 font-mono-tabular text-[11.5px] font-medium transition-colors",
-                  filter === key
-                    ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <AnimatedTabs<DistributionFilter>
+            idPrefix="dist-studio-filter"
+            ariaLabel="Filter course offerings"
+            variant="pill"
+            value={filter}
+            onValueChange={setFilter}
+            className="flex-wrap"
+            tabs={[
+              { value: "all", label: "All", badge: filterCounts.all },
+              {
+                value: "unknown-faculty",
+                label: "Unknown Faculty",
+                badge: filterCounts.unknownFaculty,
+              },
+              { value: "tba", label: "Pending TBA", badge: filterCounts.tba },
+              { value: "joint", label: "Joint Cohorts", badge: filterCounts.joint },
+              { value: "co-taught", label: "Co-Taught", badge: filterCounts.coTaught },
+              { value: "service", label: "Service Dept", badge: filterCounts.service },
+            ]}
+          />
           <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
             Showing {filteredRows.length} of {rows.length} offerings
             {!hasFacultyDirectory && " · Faculty directory empty (acronym check skipped)"}

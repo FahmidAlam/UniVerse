@@ -174,18 +174,19 @@ export function PreflightReadinessStage({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono-tabular text-[12px] font-medium text-[var(--accent-brand)]">
-            Stage 3 · Gate C Required
+            Preflight Checks
           </span>
           <Badge tone="joint" mono>
             <LockSimple size={12} aria-hidden="true" />
-            <span>Locked · Gate C</span>
+            <span>Unavailable</span>
           </Badge>
         </div>
         <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
-          Server Preflight Validation Awaits Stage 5A
+          Automated Preflight Checks Unavailable
         </h2>
         <p className="text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-          {gateC.reason} Track 1 validation diagnostics remain active in{" "}
+          Revision-based preflight checks are not enabled on this environment yet.
+          Standard validation checks remain active in{" "}
           <span className="font-semibold text-[var(--ink-primary)]">
             Routine Operations
           </span>
@@ -228,10 +229,10 @@ export function PreflightReadinessStage({
               />
               <div>
                 <div className="font-semibold text-[var(--ink-primary)]">
-                  Persisted validation artifact marked stale after correction or policy save
+                  Preflight validation needs a refresh after recent edits
                 </div>
                 <p className="mt-0.5">
-                  Re-run server preflight validation to bind a current report to the active revision and PolicySnapshot.
+                  Re-run preflight checks so results match your latest course distribution and policy settings.
                 </p>
               </div>
             </div>
@@ -264,16 +265,16 @@ export function PreflightReadinessStage({
               )}
               {report && (
                 <Badge tone="neutral" mono>
-                  D5 Break Cross:{" "}
-                  {report.allow_sessional_across_break ? "Enabled" : "Disabled"}
+                  Lab Across Break:{" "}
+                  {report.allow_sessional_across_break ? "Allowed" : "Restricted"}
                 </Badge>
               )}
             </div>
             <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-              Server-Authoritative Gate C Preflight Validation
+              Preflight Checks
             </h2>
             <p className="text-[12.5px] text-[var(--ink-secondary)]">
-              Evaluates R1–R15 rules, R5 guest windows, R7 off-days, R10/R11 lab slots, and CD1 distribution completeness on FastAPI.
+              Verifies departmental scheduling rules, faculty off-days, lab room availability windows, and course distribution completeness.
             </p>
           </div>
 
@@ -289,7 +290,7 @@ export function PreflightReadinessStage({
               <span>
                 {runPreflightMutation.isPending
                   ? "Validating..."
-                  : "Run Server Preflight Validation"}
+                  : "Run Preflight Checks"}
               </span>
             </Button>
             <Button
@@ -299,16 +300,16 @@ export function PreflightReadinessStage({
               title={
                 gateD?.unlocked
                   ? isGo
-                    ? "Advance to Stage 4 Revision Solve"
-                    : "Resolve blocking preflight items before advancing to Stage 4"
-                  : gateD?.reason ?? "Gate D solver pipeline locked."
+                    ? "Advance to schedule generation"
+                    : "Resolve blocking preflight items before generating"
+                  : "Schedule generation service is currently unavailable."
               }
               onClick={() => onJumpToStage("generate")}
             >
               <span>
                 {gateD?.unlocked
-                  ? "Proceed to Revision Solve"
-                  : "Proceed to Revision Solve (Gate D Locked)"}
+                  ? "Proceed to Solve"
+                  : "Proceed to Solve (Unavailable)"}
               </span>
               <ArrowRight size={15} aria-hidden="true" />
             </Button>
@@ -441,11 +442,11 @@ export function PreflightReadinessStage({
             />
             <div>
               <div className="font-semibold text-[var(--ink-primary)]">
-                Validation report marked stale after distribution/policy edits
+                Preflight checks need a refresh after recent edits
               </div>
               <p className="mt-0.5">
-                Re-run preflight verification so checks bind to the updated
-                revision overlay and R1–R16 configuration.
+                Re-run preflight checks so results match your updated
+                course adjustments and policy settings.
               </p>
             </div>
           </div>
@@ -480,8 +481,8 @@ export function PreflightReadinessStage({
               : "Resolve critical distribution blockers before running CP-SAT"}
           </h2>
           <p className="text-[12.5px] text-[var(--ink-secondary)]">
-            Verifies accepted revision rows, instructor completeness, R7
-            off-days, R10/R11 lab windows, and R14 room pool capacity.
+            Verifies accepted revision rows, instructor completeness, faculty
+            off-days, shared lab windows, and room pool capacity.
           </p>
         </div>
 

@@ -21,6 +21,7 @@ import {
   LedgerFilterEmpty,
   LedgerTableSkeleton,
 } from "@/components/ui/AsyncStates";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -34,6 +35,7 @@ import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   bulkSetCatalogCoursesActive,
   createCatalogCourse,
@@ -396,16 +398,16 @@ export function ManageCoursesPage() {
       id: "is_active",
       header: "Status",
       accessor: (c) => (c.is_active ? "Active" : "Inactive"),
-      cell: (c) => (
-        <span
-          className={cn(
-            "font-mono-tabular text-[12px] font-medium",
-            c.is_active ? "text-[var(--sem-lab-ink)]" : "text-[var(--ink-muted)]",
-          )}
-        >
-          {c.is_active ? "Active" : "Inactive"}
-        </span>
-      ),
+      cell: (c) =>
+        c.is_active ? (
+          <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
+            —
+          </span>
+        ) : (
+          <Badge tone="neutral" mono>
+            Inactive
+          </Badge>
+        ),
     },
   ];
 
@@ -531,28 +533,25 @@ export function ManageCoursesPage() {
             />
             <div>
               <strong className="font-semibold text-[var(--ink-primary)]">
-                Staged Catalog · Read-Only Reference Derived From Active Published Routine
+                Read-Only Course Reference · Derived From Active Published Routine
               </strong>
               <p className="mt-0.5 text-[12px]">
-                Native course catalog creation and editing await Stage 5A database
-                table promotion (`catalog_courses`). Rows below are derived read-only.
+                Course catalog editing is not enabled on this environment. Entries
+                below are derived read-only from the published schedule.
               </p>
             </div>
           </div>
           <Badge tone="neutral" mono>
-            Staged · No DB
+            Read-Only
           </Badge>
         </div>
 
-        <header className="border-b border-[var(--border-subtle)] pb-4">
-          <h1 className="font-editorial text-[24px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Courses Reference
-          </h1>
-          <p className="mt-1 max-w-[66ch] text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            Active courses, conducting classification, assigned faculty acronyms,
-            and weekly slot counts derived from the currently published routine.
-          </p>
-        </header>
+        <AdminPageHeader
+          title="Courses Reference"
+          subtitle="Active courses, conducting classification, assigned faculty acronyms, and weekly slot counts derived from the currently published routine."
+          count={derivedCourses.length}
+          countLabel="courses"
+        />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -676,6 +675,37 @@ export function ManageCoursesPage() {
 
   return (
     <div className="flex flex-col gap-5" data-testid="live-catalog-courses-page">
+      <AdminPageHeader
+        title="Courses Catalog"
+        subtitle="Manage institutional course credits, theory and lab formats, service tags, and weekly session defaults."
+        count={courses.length}
+        countLabel="courses"
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="md"
+              data-testid="seed-courses-from-routine-btn"
+              loading={seedMutation.isPending}
+              loadingText="Importing..."
+              onClick={() => seedMutation.mutate()}
+            >
+              <Sparkle size={15} aria-hidden="true" />
+              <span>Seed from Active Routine</span>
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              data-testid="add-catalog-course-btn"
+              onClick={() => openInspector("new")}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Add Course</span>
+            </Button>
+          </>
+        }
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <div className="relative flex w-full max-w-[260px] items-center">
@@ -695,57 +725,21 @@ export function ManageCoursesPage() {
             />
           </div>
 
-          <div role="group" aria-label="Filter catalog courses" className="flex flex-wrap gap-1.5">
-            {(
-              [
-                { key: "all", label: `All (${filterCounts.all})` },
-                { key: "theory", label: `Theory (${filterCounts.theory})` },
-                { key: "lab", label: `Lab (${filterCounts.lab})` },
-                { key: "service", label: `Service (${filterCounts.service})` },
-                { key: "physics_lab", label: `Physics Lab (${filterCounts.physics_lab})` },
-                { key: "inactive", label: `Inactive (${filterCounts.inactive})` },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                aria-pressed={filter === opt.key}
-                onClick={() => setFilter(opt.key)}
-                className={cn(
-                  "h-[36px] rounded-[var(--r-control)] border px-3 font-mono-tabular text-[12px] transition-colors whitespace-nowrap",
-                  filter === opt.key
-                    ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            size="md"
-            data-testid="seed-courses-from-routine-btn"
-            disabled={seedMutation.isPending}
-            onClick={() => seedMutation.mutate()}
-          >
-            <Sparkle size={15} aria-hidden="true" />
-            <span>
-              {seedMutation.isPending ? "Importing..." : "Seed from Active Routine"}
-            </span>
-          </Button>
-          <Button
-            variant="primary"
-            size="md"
-            data-testid="add-catalog-course-btn"
-            onClick={() => openInspector("new")}
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>Add Course</span>
-          </Button>
+          <AnimatedTabs
+            value={filter}
+            onValueChange={setFilter}
+            ariaLabel="Filter catalog courses"
+            idPrefix="courses-filter"
+            variant="pill"
+            tabs={[
+              { value: "all", label: `All (${filterCounts.all})` },
+              { value: "theory", label: `Theory (${filterCounts.theory})` },
+              { value: "lab", label: `Lab (${filterCounts.lab})` },
+              { value: "service", label: `Service (${filterCounts.service})` },
+              { value: "physics_lab", label: `Physics Lab (${filterCounts.physics_lab})` },
+              { value: "inactive", label: `Inactive (${filterCounts.inactive})` },
+            ]}
+          />
         </div>
       </div>
 
@@ -759,7 +753,7 @@ export function ManageCoursesPage() {
               ? `Edit ${selectedCourse.code}`
               : "Course Details"
         }
-        detailSubtitle="Canonical course credit, theory/lab pattern, service & R11 Physics Lab tags"
+        detailSubtitle="Course credit, theory/lab pattern, service & Physics lab classification"
         master={
           courses.length === 0 ? (
             <LedgerEmptyState

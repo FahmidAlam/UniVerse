@@ -260,19 +260,19 @@ export function ReviewDiffPublishStage({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono-tabular text-[12px] font-medium text-[var(--accent-brand)]">
-            Stage 5 · Gate D Required
+            Review &amp; Publish
           </span>
           <Badge tone="joint" mono>
             <LockSimple size={12} aria-hidden="true" />
-            <span>Locked · Gate D</span>
+            <span>Unavailable</span>
           </Badge>
         </div>
         <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
-          Candidate Diff &amp; Archiving Publication Locked in Live Mode
+          Candidate Comparison &amp; Publication Unavailable
         </h2>
         <p className="text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-          {gateD.reason} Track 1 direct schedule publication and published
-          routine management remain available on{" "}
+          Workbench comparison and archiving publication are not active on this
+          environment yet. Direct schedule publication remains available on{" "}
           <span className="font-semibold text-[var(--ink-primary)]">
             Routine Operations
           </span>
@@ -712,11 +712,11 @@ export function ReviewDiffPublishStage({
           <div className="flex items-start justify-between gap-3">
             <div>
               <DialogTitle className="text-[17px] font-semibold text-[var(--ink-primary)]">
-                Simulated Preview Publication Confirmation
+                Sample Preview Publication Confirmation
               </DialogTitle>
               <DialogDescription className="mt-1 text-[13px] text-[var(--ink-secondary)]">
-                Design Preview verifies the 3-step publication gate locally with
-                zero writes to Supabase.
+                Verifies the publication confirmation step locally without
+                modifying live schedules.
               </DialogDescription>
             </div>
             <button
@@ -735,8 +735,8 @@ export function ReviewDiffPublishStage({
               <span>Zero Database Writes Guarantee</span>
             </div>
             <p className="mt-1">
-              Confirming here closes the Design Preview walkthrough without
-              touching live active student or teacher schedules.
+              Confirming here closes this sample walkthrough without touching
+              published student or faculty schedules.
             </p>
           </div>
 

@@ -270,7 +270,9 @@ test.describe("UniVerse Academic Ledger v2 — 4-Layer Dual Theme, Dynamic Break
     });
     await saveScreenshot(page, "04_workbench_live_gated_dark_x_1440x900.png");
 
-    await page.getByTestId("mode-preview-btn").click();
+    await page.goto("/admin/scheduling?preview=admin&workbench=sample", {
+      waitUntil: "networkidle",
+    });
     await page.getByTestId("sidebar-collapse-toggle").click();
     await page.waitForTimeout(250);
 

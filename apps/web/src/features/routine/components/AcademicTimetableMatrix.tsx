@@ -15,8 +15,9 @@ import {
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Group, Panel, Separator } from "react-resizable-panels";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -1211,18 +1212,38 @@ export function AcademicTimetableMatrix({
                     aria-pressed={active}
                     onClick={() => setViewMode(value, true)}
                     className={cn(
-                      "inline-flex h-[30px] items-center gap-1.5 rounded-[5px] border px-2.5 text-[12px] whitespace-nowrap transition-colors sm:px-3 sm:text-[12.5px]",
+                      "relative inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors sm:px-3 sm:text-[12.5px]",
                       active
-                        ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                        : "border-transparent font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                        ? "font-semibold text-[var(--ink-primary)]"
+                        : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                     )}
                   >
+                    {active && (
+                      <motion.span
+                        layoutId="routine-matrix-view-pill"
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0 }
+                            : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
+                        }
+                        className="absolute inset-0 rounded-[5px] border border-[var(--border-strong)] bg-[var(--bg-raised)]"
+                        aria-hidden="true"
+                      />
+                    )}
                     <Icon
                       size={14}
-                      className={active ? "text-[var(--accent-brand)]" : undefined}
+                      className={cn(
+                        "relative z-10",
+                        active ? "text-[var(--accent-brand)]" : undefined,
+                      )}
                       aria-hidden="true"
                     />
-                    <span>{label}</span>
+                    <span
+                      className="reserved-bold relative z-10"
+                      data-label={label}
+                    >
+                      {label}
+                    </span>
                   </button>
                 );
               })}
@@ -1429,15 +1450,9 @@ export function AcademicTimetableMatrix({
         )}
       </section>
 
-      {/* Main Grid + Optional Closable 360px Docked Inspector (>= 1100px) */}
-      <div
-        className={cn(
-          "grid grid-cols-1 items-start gap-5",
-          inspector && isExpandedDesktop
-            ? "min-[1100px]:grid-cols-[minmax(0,1fr)_360px]"
-            : "",
-        )}
-      >
+      {/* Main Grid + Optional Closable Resizable Docked Inspector (>= 1100px) */}
+      {(() => {
+        const matrixBody = (
         <div className="min-w-0">
           {activeSourceRows.length === 0 ? (
             <LedgerEmptyState
@@ -1734,103 +1749,135 @@ export function AcademicTimetableMatrix({
             </div>
           )}
         </div>
+        );
 
-        {/* Desktop 360px Closable Docked Inspector (>= 1100px) */}
-        {isExpandedDesktop && (
-          <AnimatePresence initial={false}>
-            {inspector && (
-              <motion.aside
-                aria-label={inspectorTitle}
-                data-testid="matrix-docked-inspector"
-                initial={prefersReducedMotion ? false : { opacity: 0, x: 14 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={
-                  prefersReducedMotion
-                    ? undefined
-                    : {
-                        opacity: 0,
-                        x: 10,
-                        transition: { duration: 0.14, ease: [0.4, 0, 1, 1] },
-                      }
-                }
-                transition={{ duration: 0.19, ease: [0.16, 1, 0.3, 1] }}
-                className="ledger-sheet sticky top-4 flex max-h-[calc(100dvh-32px)] flex-col overflow-hidden"
-              >
-                <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-[15px] font-semibold text-[var(--ink-primary)]">
-                      {inspectorTitle}
-                    </h2>
-                    {inspectorSubtitle && (
-                      <p className="font-mono-tabular mt-0.5 truncate text-[11.5px] text-[var(--ink-secondary)]">
-                        {inspectorSubtitle}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="matrix-inspector-close"
-                    aria-label="Close slot inspector"
-                    onClick={() => setInspector(null)}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <X size={16} aria-hidden="true" />
-                  </button>
-                </div>
-                <div className="flex-1 overflow-y-auto px-4 py-4">
-                  {renderInspectorBody()}
-                </div>
-              </motion.aside>
-            )}
-          </AnimatePresence>
-        )}
-
-        {/* Compact / Tablet Radix Slide-Over Drawer (< 1100px) */}
-        {!isExpandedDesktop && (
-          <Dialog
-            open={inspector !== null}
-            onOpenChange={(open) => {
-              if (!open) setInspector(null);
-            }}
-          >
-            <DialogContent
-              aria-describedby={undefined}
-              className="fixed inset-y-0 right-0 flex w-full max-w-[420px] flex-col rounded-none border-l border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0"
+        if (isExpandedDesktop && inspector && typeof ResizeObserver === "function") {
+          return (
+            <Group
+              orientation="horizontal"
+              data-testid="matrix-split-group"
+              className="resizable-split-group items-start"
             >
-              <DialogTitle className="sr-only">{inspectorTitle}</DialogTitle>
-              {inspectorSubtitle && (
-                <DialogDescription className="sr-only">
-                  {inspectorSubtitle}
-                </DialogDescription>
-              )}
-              <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
-                <div className="min-w-0">
-                  <h2 className="truncate text-[15px] font-semibold text-[var(--ink-primary)]">
-                    {inspectorTitle}
-                  </h2>
-                  {inspectorSubtitle && (
-                    <p className="font-mono-tabular mt-0.5 truncate text-[11.5px] text-[var(--ink-secondary)]">
-                      {inspectorSubtitle}
-                    </p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  data-testid="matrix-inspector-close"
-                  aria-label="Close slot inspector"
-                  onClick={() => setInspector(null)}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              <Panel
+                id="matrix"
+                minSize="50%"
+                style={{ overflow: "visible" }}
+                className="min-w-0"
+              >
+                <div className="min-w-0">{matrixBody}</div>
+              </Panel>
+              <Separator
+                aria-label="Resize slot inspector"
+                data-testid="matrix-resize-handle"
+                className="resizable-split-separator no-print group relative mx-1 flex w-2.5 shrink-0 cursor-col-resize items-stretch justify-center self-stretch outline-none"
+              >
+                <span
+                  aria-hidden="true"
+                  className="my-2 w-[1px] rounded-full bg-[var(--border-subtle)] transition-all duration-150 group-hover:w-[2px] group-hover:bg-[var(--accent-brand)] group-focus-visible:w-[2px] group-focus-visible:bg-[var(--accent-brand)] group-data-[separator=active]:w-[2px] group-data-[separator=active]:bg-[var(--accent-brand)]"
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 h-8 w-1.5 -translate-y-1/2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] opacity-0 shadow-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[separator=active]:opacity-100"
+                />
+              </Separator>
+              <Panel
+                id="matrix-inspector"
+                defaultSize={360}
+                minSize={280}
+                maxSize={520}
+                style={{ overflow: "visible" }}
+                className="min-w-0"
+              >
+                <motion.aside
+                  aria-label={inspectorTitle}
+                  data-testid="matrix-docked-inspector"
+                  initial={prefersReducedMotion ? false : { opacity: 0, x: 14 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ duration: 0.19, ease: [0.16, 1, 0.3, 1] }}
+                  className="ledger-sheet no-print sticky top-4 flex max-h-[calc(100dvh-32px)] flex-col overflow-hidden"
                 >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="flex-1 overflow-y-auto px-4 py-4">
-                {renderInspectorBody()}
-              </div>
-            </DialogContent>
-          </Dialog>
-        )}
-      </div>
+                  <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[15px] font-semibold text-[var(--ink-primary)]">
+                        {inspectorTitle}
+                      </h2>
+                      {inspectorSubtitle && (
+                        <p className="font-mono-tabular mt-0.5 truncate text-[11.5px] text-[var(--ink-secondary)]">
+                          {inspectorSubtitle}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="matrix-inspector-close"
+                      aria-label="Close slot inspector"
+                      onClick={() => setInspector(null)}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto px-4 py-4">
+                    {renderInspectorBody()}
+                  </div>
+                </motion.aside>
+              </Panel>
+            </Group>
+          );
+        }
+
+        return (
+          <div className="min-w-0">
+            {matrixBody}
+
+            {/* Compact / Tablet Radix Slide-Over Drawer (< 1100px) */}
+            {!isExpandedDesktop && (
+              <Dialog
+                open={inspector !== null}
+                onOpenChange={(open) => {
+                  if (!open) setInspector(null);
+                }}
+              >
+                <DialogContent
+                  aria-describedby={undefined}
+                  className="fixed inset-y-0 right-0 flex w-full max-w-[420px] flex-col rounded-none border-l border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0"
+                >
+                  <DialogTitle className="sr-only">{inspectorTitle}</DialogTitle>
+                  {inspectorSubtitle && (
+                    <DialogDescription className="sr-only">
+                      {inspectorSubtitle}
+                    </DialogDescription>
+                  )}
+                  <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5">
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[15px] font-semibold text-[var(--ink-primary)]">
+                        {inspectorTitle}
+                      </h2>
+                      {inspectorSubtitle && (
+                        <p className="font-mono-tabular mt-0.5 truncate text-[11.5px] text-[var(--ink-secondary)]">
+                          {inspectorSubtitle}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="matrix-inspector-close"
+                      aria-label="Close slot inspector"
+                      onClick={() => setInspector(null)}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto px-4 py-4">
+                    {renderInspectorBody()}
+                  </div>
+                </DialogContent>
+              </Dialog>
+            )}
+          </div>
+        );
+      })()}
 
       <ConfirmDialog
         open={deleteTarget !== null}

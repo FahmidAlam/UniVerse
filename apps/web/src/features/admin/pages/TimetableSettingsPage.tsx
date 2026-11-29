@@ -15,11 +15,14 @@ import {
   LedgerErrorRecovery,
   LedgerTableSkeleton,
 } from "@/components/ui/AsyncStates";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { RulerSlider } from "@/components/ui/RulerSlider";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   applyMiddayBreakToPeriods,
   resolveMiddayBreak,
@@ -391,41 +394,57 @@ export function TimetableSettingsPage() {
     label: string;
     icon: typeof Clock;
   }> = [
-    { id: "clock", label: "Term Clock & R15 Grid", icon: Clock },
+    { id: "clock", label: "Term Clock & Daily Grid", icon: Clock },
     { id: "rules", label: "Committee Rules & Blocked Slots", icon: Lock },
     { id: "weights", label: "Optimization Weights", icon: Sliders },
   ];
 
   return (
     <div className={cn("space-y-4", isDirty && "pb-10")}>
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
-        <div>
-          <h1 className="font-editorial text-[26px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Timetable Settings
-          </h1>
-          <p className="mt-1 max-w-[68ch] text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            Singleton departmental schedule policy controlling term clocks, R15
-            daily on-campus slots, separate online slots, blocked windows, and
-            solver weights.
-          </p>
-        </div>
-
-        {draft && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="neutral" mono>
-              {regularPeriods.length}-Slot On-Campus
-            </Badge>
-            <Badge tone={draft.allow_online_periods ? "joint" : "neutral"} mono>
-              {draft.allow_online_periods
-                ? "Online Slot Enabled"
-                : "Online Slot Off"}
-            </Badge>
-            <Badge tone={draft.friday_no_p4 ? "pine" : "neutral"}>
-              {draft.friday_no_p4 ? "Friday P4 Locked" : "Friday P4 Open"}
-            </Badge>
-          </div>
+      <AdminPageHeader
+        title="Timetable Settings"
+        subtitle="Departmental schedule policy controlling term clocks, daily on-campus slots, optional online slots, blocked windows, and optimization weights."
+        actions={
+          draft ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="neutral" mono>
+                {regularPeriods.length}-Slot On-Campus
+              </Badge>
+              <Badge tone={draft.allow_online_periods ? "joint" : "neutral"} mono>
+                {draft.allow_online_periods
+                  ? "Online Slot Enabled"
+                  : "Online Slot Off"}
+              </Badge>
+              <Badge tone={draft.friday_no_p4 ? "pine" : "neutral"}>
+                {draft.friday_no_p4 ? "Friday P4 Locked" : "Friday P4 Open"}
+              </Badge>
+            </div>
+          ) : undefined
+        }
+      >
+        {!isLoading && draft && !isError && (
+          <AnimatedTabs<SettingsTabId>
+            value={activeTab}
+            onValueChange={setActiveTab}
+            ariaLabel="Timetable settings sections"
+            idPrefix="settings-sections"
+            variant="underline"
+            tabs={tabs.map((tab) => {
+              const Icon = tab.icon;
+              return {
+                value: tab.id,
+                label: tab.label,
+                icon: (
+                  <Icon
+                    size={15}
+                    className={tab.id === "weights" ? "icon-action-settings" : undefined}
+                  />
+                ),
+              };
+            })}
+          />
         )}
-      </header>
+      </AdminPageHeader>
 
       {isLoading || !draft ? (
         <LedgerTableSkeleton rows={5} label="Loading timetable settings" />
@@ -439,41 +458,10 @@ export function TimetableSettingsPage() {
         />
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-            <div
-              role="tablist"
-              aria-label="Timetable settings sections"
-              className="flex flex-wrap gap-1.5"
-            >
-              {tabs.map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={cn(
-                      "inline-flex h-9 items-center gap-2 rounded-[var(--r-control)] border px-3 text-[13px] font-medium transition-colors",
-                      active
-                        ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[inset_0_-2px_0_var(--accent-brand)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                    )}
-                  >
-                    <Icon size={15} aria-hidden="true" />
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
           {validationError && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3.5 py-2.5 text-[13px] text-[var(--sem-conflict-ink)]"
+              className="shake-error flex items-start gap-2.5 rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3.5 py-2.5 text-[13px] text-[var(--sem-conflict-ink)]"
             >
               <WarningCircle
                 size={16}
@@ -521,30 +509,20 @@ export function TimetableSettingsPage() {
                 </div>
 
                 <div>
-                  <label
-                    htmlFor="settings-weeks"
-                    className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
-                  >
-                    Teaching Weeks (1–52)
-                  </label>
-                  <input
+                  <RulerSlider
                     id="settings-weeks"
-                    type="number"
+                    label="Teaching Weeks (1–52)"
+                    unit="wks"
                     min={1}
                     max={52}
-                    value={draft.weeks_in_term}
-                    onChange={(e) => {
-                      const val = Number.parseInt(e.target.value, 10);
+                    step={1}
+                    majorEvery={10}
+                    value={Math.min(52, Math.max(1, draft.weeks_in_term || 1))}
+                    onChange={(next) =>
                       setDraft((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              weeks_in_term: Number.isFinite(val) ? val : 0,
-                            }
-                          : prev,
-                      );
-                    }}
-                    className="font-mono-tabular h-[38px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
+                        prev ? { ...prev, weeks_in_term: next } : prev,
+                      )
+                    }
                   />
                 </div>
 
@@ -1349,12 +1327,9 @@ export function TimetableSettingsPage() {
                       className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 p-4"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <label
-                          htmlFor={`weight-${item.key}`}
-                          className="text-[13.5px] font-semibold text-[var(--ink-primary)]"
-                        >
+                        <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                           {item.title}
-                        </label>
+                        </span>
                         <span className="font-mono-tabular rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] font-semibold text-[var(--accent-brand)]">
                           {val}
                         </span>
@@ -1364,7 +1339,7 @@ export function TimetableSettingsPage() {
                       </p>
                       <div
                         data-testid={`weight-bar-${item.key}`}
-                        className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]"
+                        className="mt-2.5 mb-3 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]"
                         aria-hidden="true"
                       >
                         <div
@@ -1374,30 +1349,27 @@ export function TimetableSettingsPage() {
                           }}
                         />
                       </div>
-                      <input
+                      <RulerSlider
                         id={`weight-${item.key}`}
-                        type="range"
+                        label={`${item.title} weight`}
                         min={0}
                         max={20}
                         step={1}
+                        majorEvery={5}
                         value={val}
-                        onChange={(e) => {
-                          const parsed = Number.parseInt(e.target.value, 10);
+                        onChange={(next) => {
                           setDraft((prev) =>
                             prev
                               ? {
                                   ...prev,
                                   weights: {
                                     ...prev.weights,
-                                    [item.key]: Number.isFinite(parsed)
-                                      ? parsed
-                                      : 0,
+                                    [item.key]: next,
                                   },
                                 }
                               : prev,
                           );
                         }}
-                        className="mt-3 w-full accent-[var(--accent-brand)]"
                       />
                     </div>
                   );

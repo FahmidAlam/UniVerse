@@ -15,6 +15,7 @@ import { useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import {
   LedgerEmptyState,
   LedgerErrorRecovery,
@@ -37,7 +38,9 @@ import {
   DialogTitle,
 } from "@/components/ui/Dialog";
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
+import { StatefulButton } from "@/components/ui/StatefulButton";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
 import {
   FACULTY_DESIGNATIONS,
@@ -329,7 +332,7 @@ export function ManageUsersPage() {
         description:
           err instanceof Error
             ? err.message
-            : "Could not reach invite-admin Edge Function.",
+            : "Could not reach the administrator invitation service.",
       });
     },
   });
@@ -524,106 +527,75 @@ export function ManageUsersPage() {
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
-        <div>
-          <h1 className="font-editorial text-[26px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Authorized Users &amp; Invites
-          </h1>
-          <p className="mt-1 max-w-[68ch] text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            Inspect active institutional accounts, manage pre-approved role
-            whitelists, and send server-verified administrator invitations.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            size="md"
-            onClick={() => {
-              inviteAdminMutation.reset();
-              setInviteOpen(true);
-            }}
-          >
-            <UserPlus size={15} aria-hidden="true" />
-            <span>Invite Administrator</span>
-          </Button>
-          {tab === "whitelists" && (
+      <AdminPageHeader
+        title="Authorized Users & Invites"
+        subtitle="Inspect active institutional accounts, manage pre-approved role whitelists, and send server-verified administrator invitations."
+        count={tab === "directory" ? profiles.length : whitelists.length}
+        countLabel={tab === "directory" ? "accounts" : "whitelisted"}
+        actions={
+          <>
             <Button
-              variant="secondary"
+              variant="primary"
               size="md"
-              onClick={() => openWhitelistInspector("new")}
+              onClick={() => {
+                inviteAdminMutation.reset();
+                setInviteOpen(true);
+              }}
             >
-              <Plus size={15} aria-hidden="true" />
-              <span>Add Whitelist Entry</span>
+              <UserPlus size={15} aria-hidden="true" />
+              <span>Invite Administrator</span>
             </Button>
-          )}
-        </div>
-      </header>
-
-      <div
-        role="tablist"
-        aria-label="User governance sections"
-        className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] pb-3"
+            {tab === "whitelists" && (
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => openWhitelistInspector("new")}
+              >
+                <Plus size={15} aria-hidden="true" />
+                <span>Add Whitelist Entry</span>
+              </Button>
+            )}
+          </>
+        }
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "directory"}
-          onClick={() => setTab("directory")}
-          className={cn(
-            "inline-flex h-9 items-center gap-2 rounded-[var(--r-control)] border px-3 text-[13px] font-medium transition-colors",
-            tab === "directory"
-              ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[inset_0_-2px_0_var(--accent-brand)]"
-              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-          )}
-        >
-          <UsersThree size={15} aria-hidden="true" />
-          <span>Directory ({dirCounts.all})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "whitelists"}
-          onClick={() => setTab("whitelists")}
-          className={cn(
-            "inline-flex h-9 items-center gap-2 rounded-[var(--r-control)] border px-3 text-[13px] font-medium transition-colors",
-            tab === "whitelists"
-              ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[inset_0_-2px_0_var(--accent-brand)]"
-              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-          )}
-        >
-          <EnvelopeSimple size={15} aria-hidden="true" />
-          <span>Whitelists &amp; Invites ({wlCounts.all})</span>
-        </button>
-      </div>
+        <AnimatedTabs<UsersTab>
+          idPrefix="users-governance-tabs"
+          ariaLabel="User governance sections"
+          variant="underline"
+          value={tab}
+          onValueChange={setTab}
+          className="border-b-0"
+          tabs={[
+            {
+              value: "directory",
+              label: "Directory",
+              badge: dirCounts.all,
+              icon: <UsersThree size={15} aria-hidden="true" />,
+            },
+            {
+              value: "whitelists",
+              label: "Whitelists & Invites",
+              badge: wlCounts.all,
+              icon: <EnvelopeSimple size={15} aria-hidden="true" />,
+            },
+          ]}
+        />
+      </AdminPageHeader>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="group"
-          aria-label="Filter by role"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {roleChips.map((chip) => {
-            const active = roleFilter === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setRoleFilter(chip.id)}
-                className={cn(
-                  "inline-flex h-[36px] items-center gap-1.5 rounded-[var(--r-control)] border px-3 font-mono-tabular text-[12px] transition-colors",
-                  active
-                    ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                    : "border-[var(--border-control)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
-                )}
-              >
-                <span>{chip.label}</span>
-                <span>({chip.count})</span>
-              </button>
-            );
-          })}
-        </div>
+        <AnimatedTabs<RoleFilter>
+          idPrefix="users-role-filter"
+          ariaLabel="Filter by role"
+          variant="pill"
+          value={roleFilter}
+          onValueChange={setRoleFilter}
+          className="flex-wrap"
+          tabs={roleChips.map((chip) => ({
+            value: chip.id,
+            label: chip.label,
+            badge: chip.count,
+          }))}
+        />
 
         <div className="relative w-full sm:w-[270px]">
           <MagnifyingGlass
@@ -700,30 +672,32 @@ export function ManageUsersPage() {
           detail={
             selectedProfile && (
               <div className="space-y-4">
-                <div className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3.5 text-[12.5px] space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--ink-muted)]">Current Role</span>
-                    <Badge tone={roleBadgeTone(selectedProfile.role)} mono>
-                      {selectedProfile.role.toUpperCase()}
-                    </Badge>
+                <dl className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] text-[12.5px]">
+                  <div className="flex items-center justify-between gap-2 py-2.5">
+                    <dt className="text-[var(--ink-muted)]">Current Role</dt>
+                    <dd>
+                      <Badge tone={roleBadgeTone(selectedProfile.role)} mono>
+                        {selectedProfile.role.toUpperCase()}
+                      </Badge>
+                    </dd>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--ink-muted)]">Department</span>
-                    <span className="font-mono-tabular text-[var(--ink-primary)]">
+                  <div className="flex items-center justify-between gap-2 py-2.5">
+                    <dt className="text-[var(--ink-muted)]">Department</dt>
+                    <dd className="font-mono-tabular text-[var(--ink-primary)]">
                       {selectedProfile.department ?? "—"}
-                    </span>
+                    </dd>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--ink-muted)]">
+                  <div className="flex items-center justify-between gap-2 py-2.5">
+                    <dt className="text-[var(--ink-muted)]">
                       Institutional Code / ID
-                    </span>
-                    <span className="font-mono-tabular text-[var(--ink-primary)]">
+                    </dt>
+                    <dd className="font-mono-tabular text-[var(--ink-primary)]">
                       {selectedProfile.teacher_code ||
                         selectedProfile.student_id ||
                         "—"}
-                    </span>
+                    </dd>
                   </div>
-                </div>
+                </dl>
 
                 <div className="space-y-2">
                   <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
@@ -1084,9 +1058,8 @@ export function ManageUsersPage() {
             Invite Administrator
           </DialogTitle>
           <DialogDescription className="mt-1 text-[13px] leading-[1.5] text-[var(--ink-secondary)]">
-            Issues a server-verified administrator invite email via Edge Function{" "}
-            <code className="font-mono-tabular">invite-admin</code> anchored to
-            this web origin.
+            Issues a server-verified administrator invite email anchored to this
+            web origin.
           </DialogDescription>
 
           <form
@@ -1100,7 +1073,7 @@ export function ManageUsersPage() {
               <div
                 role="alert"
                 data-testid="invite-admin-error-alert"
-                className="flex items-start gap-2 rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3 py-2.5 text-[12.5px] text-[var(--sem-conflict-ink)]"
+                className="shake-error flex items-start gap-2 rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3 py-2.5 text-[12.5px] text-[var(--sem-conflict-ink)]"
               >
                 <WarningCircle
                   size={16}
@@ -1166,16 +1139,22 @@ export function ManageUsersPage() {
               >
                 Cancel
               </Button>
-              <Button
+              <StatefulButton
                 type="submit"
                 variant="primary"
                 size="md"
-                disabled={inviteAdminMutation.isPending}
+                state={
+                  inviteAdminMutation.isPending
+                    ? "loading"
+                    : inviteAdminMutation.isError
+                      ? "error"
+                      : "idle"
+                }
+                loadingText="Sending Invite..."
+                errorText="Retry Invite"
               >
-                {inviteAdminMutation.isPending
-                  ? "Sending Invite..."
-                  : "Send Admin Invite"}
-              </Button>
+                Send Admin Invite
+              </StatefulButton>
             </div>
           </form>
         </DialogContent>

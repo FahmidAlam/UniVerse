@@ -23,22 +23,24 @@ import {
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
-import { useEffect, useState, type ComponentType } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type CSSProperties,
+} from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
+import { CommandPalette } from "@/components/ui/CommandPalette";
 import {
   Dialog,
   DialogContent,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/Dialog";
-import { CommandPalette } from "@/components/ui/CommandPalette";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/Tooltip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,6 +48,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/DropdownMenu";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/Tooltip";
 import {
   CAPABILITY_GROUP_LABELS,
   getCapabilitiesByGroup,
@@ -61,6 +68,8 @@ import type { SchedulingGateState } from "@/features/scheduling/types";
 import { cn } from "@/lib/utils";
 import { EngineHealthBadge } from "@/shared/components/EngineHealthBadge";
 import { LedgerMark } from "@/shared/components/LedgerMark";
+import { TOUCH_TAP_CLASS } from "@/shared/lib/touch";
+import { EASE_DRAWER, EASE_OUT, SPRING_LAYOUT } from "@/shared/motion/tokens";
 import { ThemeSwitcher } from "@/shared/theme/ThemeSwitcher";
 
 const SIDEBAR_STORAGE_KEY = "universe-sidebar-collapsed";
@@ -72,9 +81,9 @@ const GROUP_ORDER: readonly CapabilityGroup[] = [
 ];
 
 const NAV_TOOLTIP_BY_ID: Record<string, string> = {
-  "admin.routine": "Manage published slots, inspect matrix, and run CP-SAT solver",
+  "admin.routine": "Manage published slots, weekly matrix, and schedule generation",
   "admin.routine-grid": "Full-screen 2D weekly timetable grid by section, faculty, or room",
-  "admin.scheduling": "5-Stage Scheduling Workbench",
+  "admin.scheduling": "Committee Scheduling Workbench",
 };
 
 const ICON_BY_KEY: Record<
@@ -117,6 +126,17 @@ function readInitialCollapsed(): boolean {
   }
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  return (
+    tag === "input" ||
+    tag === "textarea" ||
+    tag === "select" ||
+    target.isContentEditable
+  );
+}
+
 function SidebarContent({
   onNavigate,
   layoutGroupId,
@@ -144,7 +164,6 @@ function SidebarContent({
     directory: false,
   });
 
-  // Automatically keep the active route's group expanded
   useEffect(() => {
     if (!activeCap) return;
     setCollapsedGroups((prev) =>
@@ -189,14 +208,18 @@ function SidebarContent({
         </Link>
 
         {onToggleCollapse && !collapsed && (
-          <Tooltip delayDuration={200}>
+          <Tooltip delayDuration={400}>
             <TooltipTrigger asChild>
               <button
                 type="button"
                 onClick={onToggleCollapse}
                 data-testid="sidebar-collapse-toggle"
-                aria-label="Collapse sidebar ([)"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--r-control)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                aria-expanded="true"
+                aria-label="Collapse sidebar"
+                className={cn(
+                  TOUCH_TAP_CLASS,
+                  "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--r-control)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+                )}
               >
                 <SidebarSimple size={16} aria-hidden="true" />
               </button>
@@ -240,7 +263,7 @@ function SidebarContent({
                     type="button"
                     onClick={() => toggleGroup(group)}
                     aria-expanded={!isGroupCollapsed}
-                    className="flex items-center justify-between rounded-[4px] px-2 py-1 text-left text-[11px] font-semibold tracking-[0.04em] text-[var(--ink-muted)] uppercase hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+                    className="flex cursor-pointer items-center justify-between rounded-[4px] px-2 py-1 text-left text-[11px] font-semibold tracking-[0.04em] text-[var(--ink-muted)] uppercase hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                   >
                     <span>{CAPABILITY_GROUP_LABELS[group]}</span>
                     <CaretDown
@@ -278,13 +301,15 @@ function SidebarContent({
                           to={cap.path}
                           onClick={onNavigate}
                           aria-label={cap.label}
+                          aria-current={isActive ? "page" : undefined}
                           className={cn(
-                            "relative flex items-center rounded-[var(--r-control)] text-[12.5px] no-underline transition-colors",
+                            TOUCH_TAP_CLASS,
+                            "group relative flex items-center rounded-[var(--r-control)] text-[12.5px] no-underline transition-colors",
                             collapsed
                               ? "mx-auto h-[40px] w-[40px] justify-center px-0"
                               : "min-h-[36px] justify-between gap-1.5 px-2",
                             isActive
-                              ? "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-semibold text-[var(--ink-primary)] shadow-[var(--highlight-top)]"
+                              ? "border border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[var(--highlight-top)]"
                               : "border border-transparent font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
                           )}
                         >
@@ -294,7 +319,7 @@ function SidebarContent({
                               transition={
                                 prefersReducedMotion
                                   ? { duration: 0 }
-                                  : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
+                                  : SPRING_LAYOUT
                               }
                               className="absolute bottom-[7px] left-0 top-[7px] w-[3px] rounded-r-[3px] bg-[var(--accent-brand)]"
                               aria-hidden="true"
@@ -308,11 +333,13 @@ function SidebarContent({
                           >
                             <Icon
                               size={collapsed ? 20 : 18}
-                              className={
+                              className={cn(
                                 isActive
                                   ? "shrink-0 text-[var(--accent-brand)]"
-                                  : "shrink-0 text-[var(--ink-muted)]"
-                              }
+                                  : "shrink-0 text-[var(--ink-muted)]",
+                                cap.iconKey === "settings" && "icon-action-settings",
+                                cap.iconKey === "broadcast" && "icon-action-bell",
+                              )}
                               aria-hidden={true}
                             />
                             {!collapsed && (
@@ -343,19 +370,15 @@ function SidebarContent({
                           )}
 
                           {!collapsed &&
-                            (cap.sidebarBadge === "LOCKED" ||
-                              cap.sidebarBadge === "STAGED" ||
-                              cap.sidebarBadge === "GATED") && (
+                            liveGates &&
+                            (cap.status === "fail-closed-gate" ||
+                              cap.status === "staged-no-db") && (
                               <Badge
-                                tone={
-                                  cap.status === "fail-closed-gate"
-                                    ? "joint"
-                                    : "neutral"
-                                }
+                                tone="neutral"
                                 mono
                                 className="shrink-0 px-1.5 py-[1px] text-[10px]"
                               >
-                                {cap.sidebarBadge}
+                                Unavailable
                               </Badge>
                             )}
                         </NavLink>
@@ -364,7 +387,7 @@ function SidebarContent({
                       const tooltipText = NAV_TOOLTIP_BY_ID[cap.id];
                       const wrappedLink =
                         collapsed || tooltipText ? (
-                          <Tooltip key={cap.id} delayDuration={200}>
+                          <Tooltip key={cap.id} delayDuration={400}>
                             <TooltipTrigger asChild>{navLink}</TooltipTrigger>
                             <TooltipContent side="right">
                               <div className="flex items-center gap-1.5">
@@ -373,11 +396,6 @@ function SidebarContent({
                                     ? cap.label
                                     : tooltipText ?? cap.pageTitle}
                                 </span>
-                                {collapsed && cap.sidebarBadge && (
-                                  <span className="font-mono-tabular text-[10px] opacity-80">
-                                    · {cap.sidebarBadge}
-                                  </span>
-                                )}
                               </div>
                             </TooltipContent>
                           </Tooltip>
@@ -387,7 +405,10 @@ function SidebarContent({
 
                       if (!collapsed && firstStagedIdx > 0 && idx === firstStagedIdx) {
                         return (
-                          <div key={cap.id} className="mt-1 border-t border-[var(--border-subtle)] pt-1.5">
+                          <div
+                            key={cap.id}
+                            className="mt-1 border-t border-[var(--border-subtle)] pt-1.5"
+                          >
                             {wrappedLink}
                           </div>
                         );
@@ -405,14 +426,18 @@ function SidebarContent({
 
       {onToggleCollapse && collapsed && (
         <div className="mt-2 border-t border-[var(--border-subtle)] pt-2.5">
-          <Tooltip delayDuration={200}>
+          <Tooltip delayDuration={400}>
             <TooltipTrigger asChild>
               <button
                 type="button"
                 onClick={onToggleCollapse}
                 data-testid="sidebar-collapse-toggle"
-                aria-label="Expand sidebar ([)"
-                className="mx-auto flex h-[40px] w-[40px] items-center justify-center rounded-[var(--r-control)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                aria-expanded="false"
+                aria-label="Expand sidebar"
+                className={cn(
+                  TOUCH_TAP_CLASS,
+                  "mx-auto flex h-[40px] w-[40px] cursor-pointer items-center justify-center rounded-[var(--r-control)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+                )}
               >
                 <SidebarSimple size={20} aria-hidden="true" />
               </button>
@@ -435,8 +460,9 @@ const COMPACT_MOBILE_TITLES: Record<string, string> = {
 };
 
 /**
- * Light-first UniVerse Academic Ledger Admin Shell.
- * Collapsible left rail (240px <-> 68px) on >=1100px, single-row 52px header bar, single Account Popover.
+ * UniVerse Academic Ledger Admin Shell.
+ * Desktop (`>= 1100px`): collapsible grid rail (240px <-> 68px, 220ms EASE_DRAWER).
+ * Mobile/Tablet (`< 1100px`): GPU translateX slide-over drawer with focus restore.
  */
 export function AdminShell() {
   const location = useLocation();
@@ -448,8 +474,10 @@ export function AdminShell() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     readInitialCollapsed,
   );
+  const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
 
-  const toggleSidebar = () => {
+  const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
       try {
@@ -459,34 +487,40 @@ export function AdminShell() {
       }
       return next;
     });
-  };
+  }, []);
 
-  // Dismiss stale toasts when switching routes, ?tab=, or ?stage=
   useEffect(() => {
     toast.dismiss();
   }, [location.pathname, location.search]);
 
-  // `[` shortcut toggles desktop sidebar collapse when not typing in an input
+  // Global keyboard shortcuts: `[` collapses desktop rail; `/` opens Quick Jump
+  // unless an editable element is focused or the active page owns `[data-page-search="true"]`.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "[" || e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      if (
-        tag === "input" ||
-        tag === "textarea" ||
-        tag === "select" ||
-        target?.isContentEditable
-      ) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
+
+      if (e.key === "[") {
+        if (paletteOpen || drawerOpen) return;
+        e.preventDefault();
+        toggleSidebar();
         return;
       }
-      if (paletteOpen || drawerOpen) return;
-      e.preventDefault();
-      toggleSidebar();
+
+      if (e.key === "/") {
+        if (drawerOpen) return;
+        const pageSearchInput = document.querySelector<HTMLElement>(
+          '[data-page-search="true"]',
+        );
+        if (pageSearchInput) return;
+        e.preventDefault();
+        setPaletteOpen(true);
+      }
     };
+
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerOpen, paletteOpen]);
+  }, [drawerOpen, paletteOpen, toggleSidebar]);
 
   const overviewQuery = useQuery({
     queryKey: ["admin-dashboard-counts", isDevPreview],
@@ -521,28 +555,24 @@ export function AdminShell() {
     location.pathname.startsWith("/admin/routine") ||
     location.pathname.startsWith("/admin/timetable/grid") ||
     location.pathname.startsWith("/admin/scheduling");
-  const topbarSectionTitle =
-    currentCap?.id === "admin.routine-grid"
-      ? "Track 1 · Weekly Matrix"
-      : currentCap?.id === "admin.routine"
-        ? "Track 1 · Operational Console"
-        : pageTitle;
+  const topbarSectionTitle = pageTitle;
+
+  const gridStyle = {
+    "--sb-w": sidebarCollapsed ? "68px" : "240px",
+  } as CSSProperties;
 
   return (
     <div
-      className="flex min-h-dvh bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+      style={gridStyle}
+      className="admin-shell-grid flex min-h-dvh flex-col bg-[var(--bg-surface)] text-[var(--ink-primary)] min-[1100px]:grid"
       data-testid="admin-shell-academic-ledger"
     >
-      {/* Desktop Left Navigation Rail (240px expanded <-> 68px compact icon rail) */}
+      {/* Desktop Left Navigation Rail (240px <-> 68px grid column on >= 1100px) */}
       <aside
         data-testid="desktop-admin-sidebar"
         data-collapsed={sidebarCollapsed ? "true" : "false"}
-        className={cn(
-          "hidden shrink-0 border-r border-[var(--border-subtle)] min-[1100px]:block",
-          !prefersReducedMotion &&
-            "transition-[width] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)]",
-          sidebarCollapsed ? "w-[68px]" : "w-[240px]",
-        )}
+        style={{ contain: "layout style" }}
+        className="hidden border-r border-[var(--border-subtle)] min-[1100px]:block"
       >
         <div className="sticky top-0 h-dvh">
           <SidebarContent
@@ -556,8 +586,11 @@ export function AdminShell() {
       </aside>
 
       {/* Main Fluid Workspace */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Single-Row 52px Top Instrument Bar (non-sticky so scrolled fullPage captures never slice page headings) */}
+      <div
+        style={{ contain: "layout style" }}
+        className="flex min-w-0 flex-1 flex-col"
+      >
+        {/* Single-Row 52px Top Instrument Bar */}
         <header
           data-admin-topbar="true"
           className="no-print relative z-20 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 sm:px-6"
@@ -566,30 +599,65 @@ export function AdminShell() {
             <Dialog open={drawerOpen} onOpenChange={setDrawerOpen}>
               <DialogTrigger asChild>
                 <button
+                  ref={drawerTriggerRef}
                   type="button"
                   aria-label="Open navigation sidebar"
-                  className="btn-secondary !h-[36px] !w-[44px] shrink-0 !px-0 min-[1100px]:hidden"
+                  aria-expanded={drawerOpen}
+                  className={cn(
+                    TOUCH_TAP_CLASS,
+                    "btn-secondary !h-[36px] !w-[44px] shrink-0 !px-0 min-[1100px]:hidden",
+                  )}
                 >
                   <List size={18} aria-hidden="true" />
                 </button>
               </DialogTrigger>
-              <DialogContent className="fixed inset-y-0 left-0 w-[264px] rounded-none border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0">
+              <DialogContent
+                onOpenAutoFocus={(e) => {
+                  e.preventDefault();
+                  drawerCloseRef.current?.focus();
+                }}
+                onCloseAutoFocus={(e) => {
+                  e.preventDefault();
+                  drawerTriggerRef.current?.focus();
+                }}
+                className="fixed inset-y-0 left-0 w-[264px] rounded-none border-r border-[var(--border-subtle)] bg-transparent p-0 shadow-none"
+              >
                 <DialogTitle className="sr-only">
                   Administrator Navigation
                 </DialogTitle>
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  aria-label="Close navigation sidebar"
-                  className="btn-secondary absolute right-3 top-3 z-10 !h-[32px] !w-[32px] !px-0"
+                <motion.div
+                  initial={prefersReducedMotion ? false : { x: "-100%" }}
+                  animate={{ x: 0 }}
+                  exit={
+                    prefersReducedMotion
+                      ? undefined
+                      : {
+                          x: "-100%",
+                          transition: { duration: 0.16, ease: EASE_DRAWER },
+                        }
+                  }
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0 }
+                      : { duration: 0.2, ease: EASE_DRAWER }
+                  }
+                  className="relative h-full w-full border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)] shadow-[var(--shadow-popover)]"
                 >
-                  <X size={15} aria-hidden="true" />
-                </button>
-                <SidebarContent
-                  layoutGroupId="drawer-admin-nav"
-                  onNavigate={() => setDrawerOpen(false)}
-                  liveGates={liveGatesQuery.data}
-                />
+                  <button
+                    ref={drawerCloseRef}
+                    type="button"
+                    onClick={() => setDrawerOpen(false)}
+                    aria-label="Close navigation sidebar"
+                    className="btn-secondary absolute right-3 top-3 z-10 !h-[32px] !w-[32px] !px-0"
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                  <SidebarContent
+                    layoutGroupId="drawer-admin-nav"
+                    onNavigate={() => setDrawerOpen(false)}
+                    liveGates={liveGatesQuery.data}
+                  />
+                </motion.div>
               </DialogContent>
             </Dialog>
 
@@ -605,14 +673,17 @@ export function AdminShell() {
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              aria-label="Quick navigate (Ctrl+K)"
-              data-testid="cmdk-trigger-btn"
-              className="hidden h-[34px] items-center gap-2 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] md:inline-flex"
+              aria-label="Quick jump (/ or Ctrl+K)"
+              data-testid="admin-quick-jump-trigger"
+              className={cn(
+                TOUCH_TAP_CLASS,
+                "hidden h-[34px] cursor-pointer items-center gap-2 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] md:inline-flex",
+              )}
             >
               <MagnifyingGlass size={14} aria-hidden="true" />
-              <span className="hidden lg:inline">Jump</span>
-              <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono-tabular text-[10px] text-[var(--ink-muted)]">
-                ⌘K
+              <span className="hidden lg:inline">Quick jump</span>
+              <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--ink-muted)]">
+                /
               </kbd>
             </button>
 
@@ -640,7 +711,10 @@ export function AdminShell() {
                   type="button"
                   aria-label="Administrator account menu"
                   data-testid="admin-account-menu-btn"
-                  className="inline-flex h-[36px] items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                  className={cn(
+                    TOUCH_TAP_CLASS,
+                    "inline-flex h-[36px] cursor-pointer items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]",
+                  )}
                 >
                   <span className="font-mono-tabular">
                     {initialsFrom(profile?.name ?? "AD")}
@@ -685,9 +759,20 @@ export function AdminShell() {
           </div>
         </header>
 
-        {/* Main Workspace Canvas */}
+        {/* Main Workspace Canvas — 160ms route-change fade/translate continuity */}
         <main className="mx-auto w-full min-w-0 max-w-[1920px] flex-1 p-4 sm:p-6">
-          <Outlet />
+          <motion.div
+            key={location.pathname}
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={
+              prefersReducedMotion
+                ? { duration: 0 }
+                : { duration: 0.16, ease: EASE_OUT }
+            }
+          >
+            <Outlet />
+          </motion.div>
         </main>
       </div>
 

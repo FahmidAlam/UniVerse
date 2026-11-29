@@ -434,7 +434,10 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
       .first()
       .getByRole("link", { name: "Routine Operations" })
       .click();
-    await page.getByRole("tab", { name: "Manage Published" }).click();
+    await page
+      .getByRole("navigation", { name: "Routine operations" })
+      .getByRole("link", { name: "Manage Published" })
+      .click();
     await expect(page).toHaveURL(/\/admin\/routine\?tab=manage/);
     await expect(page.getByTestId("f23-manual-edit-disclosure")).toBeVisible();
     await expect(page.getByTestId("f23-manual-edit-disclosure")).not.toContainText(
@@ -484,7 +487,10 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
     await page.getByLabel("Select all visible rows").click();
 
     // --- 3. GENERATE ROUTINE TAB (?tab=generate): 404 RESTART, CO-TEACHER BLOCK, CLEAN SOLVE & PUBLISH ---
-    await page.getByRole("tab", { name: "Generate Routine" }).click();
+    await page
+      .getByRole("navigation", { name: "Routine operations" })
+      .getByRole("link", { name: "Generate Routine" })
+      .click();
     await expect(page).toHaveURL(/\/admin\/routine\?tab=generate/);
 
     await page
@@ -546,25 +552,31 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
     await expect(page.getByTestId("candidate-preview-banner")).toBeVisible();
 
     // Return to Generate & execute 3-step guarded publish modal
-    await page.getByRole("tab", { name: "Generate Routine" }).click();
+    await page
+      .getByRole("navigation", { name: "Routine operations" })
+      .getByRole("link", { name: "Generate Routine" })
+      .click();
     await page.getByRole("button", { name: "Publish to Active Routine" }).click();
     await expect(
       page.getByRole("heading", { name: "Confirm Atomic Routine Publication" }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Publish Now" }).click();
+    const confirmPublishBtn = page.getByRole("button", { name: "Publish Now" });
+    await expect(confirmPublishBtn).toBeVisible();
+    await confirmPublishBtn.focus();
+    await page.keyboard.press("Enter");
     await expect(page.getByTestId("publish-outcome-banner")).toContainText(
       "Routine is live (3 slots published)",
     );
 
     // --- 4. UPLOAD ROUTINE LIVE TAB (?tab=upload) ---
-    await page.getByRole("tab", { name: /Upload Routine/i }).click();
+    await page.getByRole("link", { name: /Upload Routine/i }).click();
     await expect(page).toHaveURL(/\/admin\/routine\?tab=upload/);
     await expect(
-      page.getByRole("tab", { name: /Upload Routine/i }),
-    ).toHaveAttribute("aria-selected", "true");
+      page.getByRole("link", { name: /Upload Routine/i }),
+    ).toHaveAttribute("aria-current", "page");
     await expect(
-      page.getByRole("tab", { name: /Generate Routine/i }),
-    ).toHaveAttribute("aria-selected", "false");
+      page.getByRole("link", { name: /Generate Routine/i }),
+    ).not.toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("upload-routine-view")).toBeVisible();
     await expect(page.getByTestId("upload-routine-file-input")).toHaveCount(1);
     await page.evaluate(() => window.scrollTo(0, 0));

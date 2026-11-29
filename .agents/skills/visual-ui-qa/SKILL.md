@@ -33,7 +33,7 @@ QA verification MUST evaluate **content-aware canvas width (`LayoutBuilder`)** a
 ### A. Visual & Aesthetic Quality (Anti-Slop Audit)
 - **Contrast Check:** Verify primary (`#F3F4F6`), secondary (`#B8BCC6`), and muted (`#8A909E`) text meet >= 4.5:1 WCAG AA contrast against dark surfaces (`#0B0C0E`–`#1F2229`).
 - **Anti-Slop Checks (Zero "Vibe Code" Tells):**
-  - NO gratuitous glassmorphism, background blurs, or heavy neon glow shadows.
+  - NO gratuitous glassmorphism, `filter: blur(...)` animations, or heavy neon glow shadows (prohibiting glass/blur over dense admin data and neon glows; scoped React Web Tactile Academic Instrument patterns — the `/` translucent sticky masthead at `<= 12px` blur, calibrated pointer-tracking specular sheen at `<= 18%` Dark / `<= 12%` Light, scoped `/` 3D-to-flat `AcademicLedgerPreview` stage at `rotateX/rotateY` max `±6°–8°` flattening cleanly on interaction/focus, CSS `@property` state-tone morphing, `BentoGauge`, `@number-flow/react` `RollingNumber`, `HoldToConfirmButton`, reduced-motion-safe `canvas-confetti`, and WAAPI View Transitions theme reveal — are authorized and MUST be QA-verified for WCAG AA contrast, zero CSP console warnings, and clean `prefers-reduced-motion` static fallback instead of being flagged as violations).
   - NO casual emojis as interface icons (must use unified vector icons).
   - NO nested card containers (cards inside cards inside cards).
   - NO mechanical all-caps titles or trailing periods on headers.

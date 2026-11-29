@@ -27,6 +27,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
 import { useHorizontalScrollCue } from "@/core/hooks/useHorizontalScrollCue";
 import { cn } from "@/lib/utils";
+import { TOUCH_TAP_CLASS } from "@/shared/lib/touch";
+import { SPRING_SWAP } from "@/shared/motion/tokens";
 
 const LEDGER_FEATURES = tableFeatures({
   rowSelectionFeature,
@@ -77,11 +79,13 @@ export function HoverCopyButton({
   label: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const prefersReducedMotion = useReducedMotion() ?? false;
 
   return (
     <button
       type="button"
       aria-label={`Copy ${label}: ${value}`}
+      data-copied={copied ? "true" : "false"}
       onClick={(e) => {
         e.stopPropagation();
         if (navigator.clipboard?.writeText) {
@@ -91,13 +95,28 @@ export function HoverCopyButton({
         toast.success(`Copied ${value}`);
         window.setTimeout(() => setCopied(false), 1400);
       }}
-      className="row-reveal-action inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] border border-transparent text-[var(--ink-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)]"
-    >
-      {copied ? (
-        <Check size={13} className="text-[var(--accent-brand)]" aria-hidden="true" />
-      ) : (
-        <Copy size={13} aria-hidden="true" />
+      className={cn(
+        TOUCH_TAP_CLASS,
+        "row-actions-reveal row-reveal-action group/copy inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border border-transparent text-[var(--ink-muted)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)]",
+        copied && "border-[var(--accent-brand-border)] text-[var(--accent-brand)]",
       )}
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.span
+          key={copied ? "copied" : "idle"}
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 3 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReducedMotion ? undefined : { opacity: 0, y: -3 }}
+          transition={prefersReducedMotion ? { duration: 0 } : SPRING_SWAP}
+          className="inline-flex items-center justify-center"
+        >
+          {copied ? (
+            <Check size={13} weight="bold" className="text-[var(--accent-brand)]" aria-hidden="true" />
+          ) : (
+            <Copy size={13} className="icon-action-copy" aria-hidden="true" />
+          )}
+        </motion.span>
+      </AnimatePresence>
     </button>
   );
 }
@@ -174,7 +193,7 @@ export function DataLedgerTable<T extends RowData>({
         header: () => <span className="sr-only">Actions</span>,
         cell: ({ row }) => (
           <div
-            className="row-reveal-action flex items-center justify-end gap-1"
+            className="row-actions-reveal row-reveal-action flex items-center justify-end gap-1"
             onClick={(e) => e.stopPropagation()}
           >
             {renderRowActions(row.original)}

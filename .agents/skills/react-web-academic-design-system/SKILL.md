@@ -50,12 +50,22 @@ description: Governs OKLCH color architecture, X-Grade Carbon Obsidian Dark + Cr
 4. **Custom 2D Timetable, Dynamic Break & Landscape A4 Print:**
    - Use custom CSS Grid scheduling matrices (`AcademicTimetableMatrix`, `CommitteeDaySheetView`) with dynamic midday break positioning (`breakAfterSlot` / `friday_no_p4` Jummah lock) and dedicated `@media print` Landscape A4 single-sheet pagination — never a Gregorian calendar library.
 5. **Icons:** Use **`@phosphor-icons/react`** (`Regular` weight); no Lucide defaults or decorative sparkles.
+6. **Approved Expressive Utility Packages (`apps/web/`):**
+   - `@number-flow/react` (rolling numeric readouts via `RollingNumber` with `tabular-nums` and reduced-motion / jsdom fallback).
+   - `canvas-confetti` + `@types/canvas-confetti` (reduced-motion-safe milestone celebrations strictly on genuine user wins via `celebrateMilestone`).
+   - `react-resizable-panels` (draggable desktop split panes for Matrix / Archive ↔ Docked Inspector at `>= 1100px`).
+   - Duplicate UI/icon/motion kits (`framer-motion`, `lucide-react`, `@remixicon/react`, `next-themes`, `@base-ui/react`, `react-aria-components`) remain strictly banned.
 
 ---
 
 ## 5. Mandatory Anti-Slop Gate
 Verify **ZERO** violations before completing any `apps/web/` UI change:
 - Zero filler badges (`Active`, `Verified`, `Default Baseline`, `Standard 3x/Wk`).
-- Zero `SECTION 01 · ALL CAPS` eyebrows, trailing title periods, emojis in headings, 3D tilt (`rotateX/rotateY`), fluted glass, or orbital rings.
+- Zero `SECTION 01 · ALL CAPS` eyebrows, trailing title periods, emojis in headings, fluted glass, orbital rings, or 3D tilt inside `/admin/*`.
 - Zero Lorem Ipsum, fake testimonials, or unbacked AI claims.
 - Zero automated WCAG AA opaque-sRGB contrast failures (`npm --prefix apps/web test`).
+
+**Tactile Academic Instrument Craft Tier (Authorized Scope):** While retired Spatial Orbit 3D tilted admin timetable planes, fluted glass, neon purple/cyan glows, `filter: blur(...)` animations, and glassmorphism over dense admin tables remain strictly prohibited, the **Tactile Academic Instrument** craft tier is explicitly authorized inside `apps/web/` within documented boundaries:
+- **Scoped `/` Storytelling (`universe-web-landing-storytelling`):** Translucent `/` masthead (`<= 12px` blur), 3D perspective-projected Hero `RelationalNodeField`, scoped `/` 3D-to-flat `AcademicLedgerPreview` stage (`rotateX/rotateY` max `±6°–8°`, flattening cleanly to `0°` on interaction/focus), 3-stop X-Azure `ChromaticTextReveal`, single toned Hero `MetallicHeroButton`, `AcademicBentoGrid`/`BentoLight`/`MagicCard` calibrated border spotlight (`14%–20%` Dark / `10%–14%` Light), `BentoGauge` (48-tick radial dial), and borderless monochrome ink-engraved (`InkPortraitEntry`) team colophon.
+- **Dashboard & Telemetry (`universe-web-dashboard-telemetry`):** Calibrated pointer-tracking specular highlights (`12%–18%` Dark / `8%–12%` Light in Theme v3 X-Azure/neutral tokens), CSS `@property` smooth state-tone morphing (`--tone-rim`, `--tone-glow`, `--tone-intensity`) on hero and telemetry surfaces, compact `BentoGauge` for Room Coverage, and `@number-flow/react` rolling KPI readouts — while keeping dense `/admin/*` CRUD tables clean, flat, and `0ms` stagger.
+- **Cross-App Tactile Primitives (`universe-web-tactile-interactions`):** Compact `28–32px` active-solver `IntersectingRings` in `motion/react`, paired `RulerSlider`, `HoldToConfirmButton` (800ms press-and-hold ring + keyboard fallback), `.icon-action-*` micro-keyframes, origin-aware popovers, `react-resizable-panels` split panes, and reduced-motion-safe `canvas-confetti` milestone wins.

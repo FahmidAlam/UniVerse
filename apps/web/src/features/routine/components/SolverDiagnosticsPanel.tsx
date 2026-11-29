@@ -72,7 +72,7 @@ function getOutcomeMeta(
       return {
         title: "Optimal Schedule Found",
         description:
-          "All mandatory R1–R16 academic constraints are satisfied with minimal soft preference penalty.",
+          "All mandatory departmental scheduling rules are satisfied with minimal soft preference penalty.",
         toneClass:
           "border-[var(--sem-lab-border)] bg-[var(--sem-lab-bg)] text-[var(--sem-lab-ink)]",
         badgeTone: "lab",
@@ -83,8 +83,8 @@ function getOutcomeMeta(
         title: "Feasible Schedule Found",
         description:
           diagnostics.termination_reason === "time_limit_with_incumbent"
-            ? "Returned the best feasible incumbent when the solver budget elapsed; independently verified against R1–R16."
-            : "All mandatory R1–R16 academic constraints are satisfied.",
+            ? "Returned the best feasible schedule within the time limit; all departmental rules verified."
+            : "All mandatory departmental scheduling rules are satisfied.",
         toneClass:
           "border-[var(--sem-theory-border)] bg-[var(--sem-theory-bg)] text-[var(--sem-theory-ink)]",
         badgeTone: "theory",

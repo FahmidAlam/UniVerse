@@ -20,6 +20,8 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/Dialog";
+import { HoldToConfirmButton } from "@/components/ui/HoldToConfirmButton";
+import { celebrateMilestone } from "@/shared/lib/celebrateMilestone";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { AcademicTimetableMatrix } from "@/features/routine/components/AcademicTimetableMatrix";
 import { fetchBaselineConfigAndBuild } from "@/features/routine/services/buildEngineConfig";
@@ -266,6 +268,7 @@ export function UploadRoutineTab() {
 
       setPublishOutcome(outcome);
       setPublishStep("done");
+      celebrateMilestone("publish");
       setPublishModalOpen(false);
 
       void queryClient.invalidateQueries({ queryKey: ["admin-routines"] });
@@ -336,9 +339,9 @@ export function UploadRoutineTab() {
             <p className="mt-0.5 max-w-[70ch] text-[12.5px] leading-[1.5] text-[var(--ink-secondary)]">
               Upload a Leading University 7-day rendered{" "}
               <code className="font-mono-tabular">.xlsx</code> routine or
-              tabular routine sheet (max 15 MB). The FastAPI Phase 3B parser
-              validates clocks, aliases, and clashes read-only before anything
-              is published.
+              tabular routine sheet (max 15 MB). The workbook parser validates
+              clocks, aliases, and clashes read-only before anything is
+              published.
             </p>
           </div>
           {isDevPreview && (
@@ -350,6 +353,7 @@ export function UploadRoutineTab() {
 
         {/* Drag & Drop File Zone */}
         <div
+          data-dragging={isDragging ? "true" : "false"}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
@@ -361,9 +365,9 @@ export function UploadRoutineTab() {
             handleSelectFile(e.dataTransfer.files?.[0]);
           }}
           className={cn(
-            "flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-dashed px-4 py-4 transition-colors",
+            "dropzone-tactile flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-dashed px-4 py-4",
             isDragging
-              ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]/60"
+              ? "border-[var(--accent-brand)]"
               : "border-[var(--border-control)] bg-[var(--bg-surface)]",
           )}
         >
@@ -906,26 +910,30 @@ export function UploadRoutineTab() {
               >
                 Cancel
               </Button>
-              <Button
-                type="button"
+              <HoldToConfirmButton
                 variant="primary"
                 size="sm"
+                holdDurationMs={800}
                 data-testid="upload-confirm-publish-btn"
+                label={
+                  publishStep === "uploading"
+                    ? "1/3 Uploading .xlsx…"
+                    : publishStep === "publishing"
+                      ? "2/3 Publishing Slots…"
+                      : publishStep === "recording"
+                        ? "3/3 Recording Audit…"
+                        : "Publish Now"
+                }
+                holdingLabel="Keep holding to publish…"
+                confirmedLabel="Publishing…"
+                cancelHint="Hold 0.8s or press Enter"
                 disabled={
                   publishStep === "uploading" ||
                   publishStep === "publishing" ||
                   publishStep === "recording"
                 }
-                onClick={() => void handleConfirmPublish()}
-              >
-                {publishStep === "uploading"
-                  ? "1/3 Uploading .xlsx…"
-                  : publishStep === "publishing"
-                    ? "2/3 Publishing Slots…"
-                    : publishStep === "recording"
-                      ? "3/3 Recording Audit…"
-                      : "Publish Now"}
-              </Button>
+                onConfirm={handleConfirmPublish}
+              />
             </div>
           </div>
         </DialogContent>

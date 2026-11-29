@@ -36,7 +36,7 @@ Do **not** read the entire master plan or all specialist references before every
     - [`02-workbook-and-rules.md`](docs/timetable-audit-2026-10-20/02-workbook-and-rules.md) (workbook structure, formulas, anomalies).
   - Subsystem references when editing that subsystem: [`engine/README.md`](engine/README.md), [`docs/backend-setup.md`](docs/backend-setup.md), [`PROJECT_STRUCTURE.md`](PROJECT_STRUCTURE.md), [`docs/architecture/WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md`](docs/architecture/WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md), and [`docs/deployment/CLOUDFLARE_PAGES_AND_CUTOVER_RUNBOOK.md`](docs/deployment/CLOUDFLARE_PAGES_AND_CUTOVER_RUNBOOK.md).
 - **Step 4 — Task-Scoped Skills (Before Any Work):**
-  - Thirteen active skills live in `.agents/skills/`. Do **not** load all of them. Consult the **Skill-Routing Table** in §5, load only the matching row, and read each relevant skill's `SKILL.md` before writing code or proposing UI changes.
+  - Sixteen active skills live in `.agents/skills/`. Do **not** load all of them. Consult the **Skill-Routing Table** in §5, load only the matching row, and read each relevant skill's `SKILL.md` before writing code or proposing UI changes.
 - **Step 5 — Historical / On-Demand Only:**
   - `docs/archive/**` and historical audit checkpoints `docs/timetable-audit-2026-10-20/01`–`15`. Do not load during routine implementation.
 
@@ -76,7 +76,7 @@ From `engine/`:
 
 ## 5. UI/UX & Engineering Skills (`.agents/skills/`)
 
-Thirteen active repository-local skills live in `.agents/skills/` (the retired `flutter-web-responsive-ui` skill is archived under `docs/archive/agent_skills_history/`). Read only the specific `SKILL.md` combination matching your task:
+Sixteen active repository-local skills live in `.agents/skills/` (the retired `flutter-web-responsive-ui` skill is archived under `docs/archive/agent_skills_history/`). Read only the specific `SKILL.md` combination matching your task:
 
 1. [`system-security-and-hardening`](.agents/skills/system-security-and-hardening/SKILL.md) — Zero-trust Auth/PKCE/invite-bridge, Edge Functions, Postgres `SET search_path = ''` + RLS, Storage bounds, untrusted `.xlsx` safety, FastAPI `429`/CORS, CSP `_headers`, and CI secret hygiene.
 2. [`backend-evolution-and-resilience`](.agents/skills/backend-evolution-and-resilience/SKILL.md) — Expand–contract SQL migrations, `supabase/reconciliation/` rollbacks, 4-layer serialization contracts, durable Postgres solver jobs, direct Storage downloads, and pure `engine/` domain boundaries.
@@ -91,6 +91,9 @@ Thirteen active repository-local skills live in `.agents/skills/` (the retired `
 11. [`flutter-interaction-motion`](.agents/skills/flutter-interaction-motion/SKILL.md) — Flutter Mobile (`lib/`) `AppMotion` timing, tactile press feedback, and reduced-motion safeguards.
 12. [`accessibility-performance`](.agents/skills/accessibility-performance/SKILL.md) — Flutter Mobile (`lib/`) WCAG AA contrast, `Semantics`, keyboard traversal, and rebuild minimization.
 13. [`visual-ui-qa`](.agents/skills/visual-ui-qa/SKILL.md) — Dual-client evidence-based visual QA (Playwright/DevTools for `apps/web/`, widget/golden checks for `lib/`).
+14. [`universe-web-landing-storytelling`](.agents/skills/universe-web-landing-storytelling/SKILL.md) — Public `/` 5-act storyboard, Architectural U-Bridge `LedgerMark`, personalized hero/bento/topology craft, and placeholder team colophon.
+15. [`universe-web-dashboard-telemetry`](.agents/skills/universe-web-dashboard-telemetry/SKILL.md) — Dynamic `/admin/dashboard` widgets, verified 9-field metric contracts (Room Coverage, Configured Inputs Present), native Recharts v3 keyboard readout, and zero-fabrication guardrails.
+16. [`universe-web-tactile-interactions`](.agents/skills/universe-web-tactile-interactions/SKILL.md) — Shared `motion/react` tokens, CSP-safe WAAPI View Transitions theme switch, `AnimatedTabs` vs. `<NavLink>` semantics, `StatefulButton`/`ActionSwapCascade`, paired `RulerSlider`, compact active-solver `IntersectingRings`, global `/` search, and 3-zone `/admin/profile`.
 
 ### Skill-Routing Table (Sync in `AGENTS.md` §4 & `CLAUDE.md` §5)
 
@@ -104,6 +107,9 @@ Thirteen active repository-local skills live in `.agents/skills/` (the retired `
 | **Flutter Mobile (`lib/`) UI, tokens, motion, or accessibility** | `universe-visual-design-system` + `flutter-interaction-motion` + `accessibility-performance` |
 | **Full-stack testing, fixture parity, SQL negative RLS checks, or CI pipelines** | `fullstack-verification-and-ci` |
 | **Visual/DOM screenshot & responsive QA (`apps/web/` or `lib/`)** | `visual-ui-qa` + active client design skill |
+| **React Web public landing (`/`), 5-act storyboard, logo (`LedgerMark`), or team colophon** | `universe-web-landing-storytelling` + `react-web-academic-design-system` + `react-web-motion-and-craft` |
+| **React Web `/admin/dashboard` telemetry, Recharts analytics, coverage ring, or baseline input presence** | `universe-web-dashboard-telemetry` + `react-web-academic-design-system` + `react-admin-backend-contracts` |
+| **React Web tactile primitives (`AnimatedTabs`, `StatefulButton`, `RulerSlider`, View-Transition theme toggle), sidebar, active-solver indicator, or `/admin/profile`** | `universe-web-tactile-interactions` + `react-web-academic-design-system` + `react-web-motion-and-craft` |
 
 > **Context Efficiency Rule:** Do **not** load all skills for every task. Load only the specific row matching the active work type.
 

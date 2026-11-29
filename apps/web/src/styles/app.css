@@ -1,6 +1,29 @@
 @import "tailwindcss";
 @import "./tokens.css";
 
+/* ============================================================================
+   CSS HOUDINI @property STATE-TONE MORPHING TOKENS
+   Enables smooth 600ms transitions between healthy X-Azure, warning Amber,
+   and conflict Rose states on hero and telemetry surfaces.
+   ============================================================================ */
+@property --tone-rim {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --tone-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --tone-intensity {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
 @layer base {
   html {
     background-color: var(--bg-surface);
@@ -222,15 +245,37 @@
     pointer-events: none;
   }
 
-  /* Invisible UI: reveal secondary row actions on hover or keyboard focus on desktop */
+  /* Invisible UI: reveal secondary row actions on hover, keyboard focus, or touch */
   @media (min-width: 640px) and (hover: hover) {
-    .row-reveal-action {
+    .row-reveal-action,
+    .row-actions-reveal {
       opacity: 0;
       transition: opacity var(--dur-in) var(--ease-out);
     }
     .group:hover .row-reveal-action,
-    .group:focus-within .row-reveal-action {
+    .group:focus-within .row-reveal-action,
+    .group:hover .row-actions-reveal,
+    .group:focus-within .row-actions-reveal {
       opacity: 1;
+    }
+  }
+  @media (hover: none), (pointer: coarse) {
+    .row-reveal-action,
+    .row-actions-reveal {
+      opacity: 1;
+    }
+  }
+
+  /* Scoped Desktop Sidebar Grid Reflow Exception (>= 1100px) */
+  @media (min-width: 1100px) {
+    .admin-shell-grid {
+      display: grid;
+      grid-template-columns: var(--sb-w, 240px) minmax(0, 1fr);
+    }
+  }
+  @media (min-width: 1100px) and (prefers-reduced-motion: no-preference) {
+    .admin-shell-grid {
+      transition: grid-template-columns 220ms cubic-bezier(0.32, 0.72, 0, 1);
     }
   }
 
@@ -247,6 +292,292 @@
     overflow: hidden;
     pointer-events: none;
     user-select: none;
+  }
+
+  /* Scoped Public Hero Backdrop Radial Dissolution */
+  .mask-radial-fade {
+    mask-image: radial-gradient(ellipse 78% 72% at 50% 44%, black 34%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 78% 72% at 50% 44%, black 34%, transparent 100%);
+  }
+
+  /* Scoped Hero Primary CTA (Strictly Act I Hero only — zero blur animations) */
+  .metallic-hero-btn {
+    position: relative;
+    overflow: hidden;
+    border-radius: 8px;
+    border: 1.5px solid var(--action-primary);
+    background: linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--action-primary) 92%, white 8%),
+      var(--action-primary)
+    );
+    color: var(--action-primary-ink);
+    box-shadow:
+      inset 0 1px 0 oklch(1 0 0 / 0.24),
+      0 1px 3px oklch(0.18 0.01 250 / 0.16);
+    transition:
+      background-color var(--dur-in) var(--ease-out),
+      border-color var(--dur-in) var(--ease-out),
+      transform var(--dur-press) var(--ease-out);
+  }
+  :root[data-theme="dark"] .metallic-hero-btn {
+    border-color: color-mix(in oklab, var(--accent-brand) 62%, white 18%);
+    box-shadow:
+      inset 0 1px 0 oklch(1 0 0 / 0.22),
+      0 2px 10px oklch(0.08 0.002 250 / 0.45);
+  }
+  .metallic-hero-btn:hover {
+    background: var(--action-primary-hover);
+    border-color: var(--accent-brand);
+  }
+  :root[data-theme="dark"] .metallic-hero-btn:active {
+    background: var(--action-primary-active);
+  }
+
+  /* Architectural 32x32 Blueprint Grid Utility (scoped hero / stage depth) */
+  .academic-grid-backdrop {
+    background-image:
+      linear-gradient(
+        to right,
+        color-mix(in oklab, var(--ink-primary) 4%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        color-mix(in oklab, var(--ink-primary) 4%, transparent) 1px,
+        transparent 1px
+      );
+    background-size: 32px 32px;
+  }
+  :root[data-theme="dark"] .academic-grid-backdrop {
+    background-image:
+      linear-gradient(
+        to right,
+        color-mix(in oklab, var(--ink-primary) 5%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        color-mix(in oklab, var(--ink-primary) 5%, transparent) 1px,
+        transparent 1px
+      );
+  }
+
+  /* Smooth @property state-tone morphing surface (healthy / warning / conflict) */
+  .state-tone-surface {
+    --tone-rim: color-mix(in oklab, var(--accent-brand) 36%, transparent);
+    --tone-glow: color-mix(in oklab, var(--accent-brand) 12%, transparent);
+    --tone-intensity: 1;
+    transition:
+      --tone-rim 600ms cubic-bezier(0.16, 1, 0.3, 1),
+      --tone-glow 600ms cubic-bezier(0.16, 1, 0.3, 1),
+      --tone-intensity 600ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 220ms var(--ease-out);
+  }
+  .state-tone-surface[data-tone="warning"] {
+    --tone-rim: color-mix(in oklab, var(--sem-joint-bar) 44%, transparent);
+    --tone-glow: color-mix(in oklab, var(--sem-joint-bar) 14%, transparent);
+    --tone-intensity: 1;
+  }
+  .state-tone-surface[data-tone="conflict"] {
+    --tone-rim: color-mix(in oklab, var(--sem-conflict-bar) 48%, transparent);
+    --tone-glow: color-mix(in oklab, var(--sem-conflict-bar) 16%, transparent);
+    --tone-intensity: 1;
+  }
+
+  /* Calibrated fine-pointer 280px radial sheen (14% Dark / 9% Light) */
+  .dashboard-hero-sheen,
+  .observatory-sheen {
+    position: relative;
+  }
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    .dashboard-hero-sheen::after,
+    .observatory-sheen::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      border-radius: inherit;
+      opacity: 0;
+      transition: opacity 220ms var(--ease-out);
+      background: radial-gradient(
+        280px circle at var(--mx, 50%) var(--my, 0%),
+        color-mix(in oklab, var(--accent-brand) 9%, transparent),
+        transparent 72%
+      );
+    }
+    :root[data-theme="dark"] .dashboard-hero-sheen::after,
+    :root[data-theme="dark"] .observatory-sheen::after {
+      background: radial-gradient(
+        280px circle at var(--mx, 50%) var(--my, 0%),
+        color-mix(in oklab, var(--accent-brand) 14%, transparent),
+        transparent 72%
+      );
+    }
+    .dashboard-hero-sheen:hover::after,
+    .observatory-sheen:hover::after {
+      opacity: 1;
+    }
+
+    .tactile-card-lift {
+      transition:
+        transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+        border-color 200ms ease;
+    }
+    .tactile-card-lift:hover {
+      transform: translateY(-2px);
+      border-color: var(--border-strong);
+    }
+  }
+
+  /* Tactile File Dropzone (responsive drag-over border + tint + subtle lift) */
+  .dropzone-tactile {
+    transition:
+      border-color 180ms var(--ease-out),
+      background-color 180ms var(--ease-out),
+      transform 180ms var(--ease-out);
+  }
+  .dropzone-tactile[data-dragging="true"] {
+    border-color: var(--accent-brand);
+    background-color: color-mix(in oklab, var(--accent-brand) 8%, var(--bg-surface));
+    transform: scale(1.005);
+  }
+
+  /* Crisp Horizontal Shake for Inline Validation Feedback (260ms, zero bounce) */
+  @keyframes shake-error-x {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-4px); }
+    40% { transform: translateX(4px); }
+    60% { transform: translateX(-4px); }
+    80% { transform: translateX(3px); }
+  }
+  .shake-error {
+    animation: shake-error-x 260ms var(--ease-out);
+  }
+
+  /* Dashboard Distribution Interactive Scrubber Track (Theme v3 X-Azure) */
+  .distribution-scrubber {
+    accent-color: var(--accent-brand);
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-raised);
+    cursor: pointer;
+  }
+  .distribution-scrubber:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 3px;
+  }
+
+  /* Expressive Action Icon Micro-Keyframes (GPU transform-only, zero blur) */
+  @keyframes action-send {
+    0% { transform: translate(0, 0); }
+    45% { transform: translate(2.5px, -2.5px); }
+    100% { transform: translate(0, 0); }
+  }
+  @keyframes action-copy {
+    0% { transform: translateY(0) scale(1); }
+    45% { transform: translateY(-1.5px) scale(1.06); }
+    100% { transform: translateY(0) scale(1); }
+  }
+  @keyframes action-download {
+    0% { transform: translateY(0); }
+    45% { transform: translateY(2.5px); }
+    100% { transform: translateY(0); }
+  }
+  @keyframes action-archive {
+    0% { transform: translateY(0) scale(1); }
+    45% { transform: translateY(-1.5px) scale(1.05); }
+    100% { transform: translateY(0) scale(1); }
+  }
+  @keyframes action-bell {
+    0% { transform: rotate(0deg); }
+    25% { transform: rotate(12deg); }
+    55% { transform: rotate(-10deg); }
+    80% { transform: rotate(5deg); }
+    100% { transform: rotate(0deg); }
+  }
+  @keyframes action-settings {
+    0% { transform: rotate(0deg); }
+    50% { transform: rotate(38deg); }
+    100% { transform: rotate(0deg); }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .group:hover .icon-action-send,
+    .group:focus-visible .icon-action-send {
+      animation: action-send 360ms var(--ease-out);
+    }
+    .group:hover .icon-action-copy,
+    .group:focus-visible .icon-action-copy {
+      animation: action-copy 320ms var(--ease-out);
+    }
+    .group:hover .icon-action-download,
+    .group:focus-visible .icon-action-download {
+      animation: action-download 340ms var(--ease-out);
+    }
+    .group:hover .icon-action-archive,
+    .group:focus-visible .icon-action-archive {
+      animation: action-archive 320ms var(--ease-out);
+    }
+    .group:hover .icon-action-bell,
+    .group:focus-visible .icon-action-bell {
+      transform-origin: 50% 18%;
+      animation: action-bell 440ms var(--ease-out);
+    }
+    .group:hover .icon-action-settings,
+    .group:focus-visible .icon-action-settings {
+      animation: action-settings 460ms var(--ease-out);
+    }
+  }
+
+  /* Origin-Aware Radix Dropdown / Popover Entrance & Exit (160ms in / 120ms out) */
+  @keyframes popover-origin-in {
+    from {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @keyframes popover-origin-out {
+    from {
+      opacity: 1;
+      transform: scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+
+  .popover-origin-motion[data-side="top"] { transform-origin: bottom center; }
+  .popover-origin-motion[data-side="bottom"] { transform-origin: top center; }
+  .popover-origin-motion[data-side="left"] { transform-origin: right center; }
+  .popover-origin-motion[data-side="right"] { transform-origin: left center; }
+
+  /* Monochrome ink-engraved portrait polarity parity across Light & Dark themes */
+  :root[data-theme="dark"] img[data-ink-polarity="dark-ink"],
+  :root[data-theme="dark"] img[data-ink-polarity="dark-on-light"],
+  :root:not([data-theme="dark"]) img[data-ink-polarity="light-ink"],
+  :root:not([data-theme="dark"]) img[data-ink-polarity="light-on-dark"] {
+    filter: grayscale(1) invert(1) contrast(1.08);
+  }
+  :root:not([data-theme="dark"]) img[data-ink-polarity="dark-ink"],
+  :root:not([data-theme="dark"]) img[data-ink-polarity="dark-on-light"],
+  :root[data-theme="dark"] img[data-ink-polarity="light-ink"],
+  :root[data-theme="dark"] img[data-ink-polarity="light-on-dark"] {
+    filter: grayscale(1) contrast(1.12);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .popover-origin-motion[data-state="open"] {
+      animation: popover-origin-in 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    .popover-origin-motion[data-state="closed"] {
+      animation: popover-origin-out 120ms cubic-bezier(0.4, 0, 1, 1) forwards;
+    }
   }
 }
 
@@ -266,16 +597,89 @@
 
   .animate-pulse,
   .animate-bounce,
-  .animate-ping {
+  .animate-ping,
+  .icon-action-send,
+  .icon-action-copy,
+  .icon-action-download,
+  .icon-action-archive,
+  .icon-action-bell,
+  .icon-action-settings,
+  .popover-origin-motion,
+  .shake-error {
     animation: none !important;
+  }
+
+  .state-tone-surface,
+  .tactile-card-lift,
+  .dropzone-tactile {
+    transition: none !important;
+    transform: none !important;
   }
 }
 
-/* Crisp single-frame theme switch without staggered surface lag */
+/* Crisp single-frame theme switch & View Transitions capture freeze without mid-reveal lag */
 .theme-switching *,
 .theme-switching *::before,
-.theme-switching *::after {
+.theme-switching *::after,
+.theme-transitioning,
+.theme-transitioning *,
+.theme-transitioning *::before,
+.theme-transitioning *::after {
   transition: none !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2147483646;
+}
+
+@media (forced-colors: active) {
+  .btn-primary,
+  .btn-secondary,
+  .ledger-sheet,
+  .ledger-card,
+  .ledger-popover {
+    border: 1px solid ButtonBorder !important;
+  }
+
+  .btn-primary {
+    background: ButtonFace !important;
+    color: ButtonText !important;
+  }
+
+  [role="tab"][aria-selected="true"],
+  [role="radio"][aria-checked="true"],
+  [aria-current="page"] {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [role="tab"]:focus-visible,
+  [role="radio"]:focus-visible,
+  [role="slider"]:focus-visible,
+  [data-separator]:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+
+  .resizable-split-separator > span:first-child {
+    background: ButtonBorder !important;
+  }
 }
 
 /* Diagonal hatching for Friday P4 Jummah & hard-blocked cells in both Light & Dark themes */
@@ -340,12 +744,37 @@
     print-color-adjust: exact;
   }
 
+  .admin-shell-grid {
+    display: block !important;
+    width: 100% !important;
+    min-height: 0 !important;
+  }
+
+  .admin-shell-grid > div {
+    display: block !important;
+    width: 100% !important;
+    contain: none !important;
+  }
+
   .no-print,
   aside,
   header[data-admin-topbar="true"],
   nav[aria-label="Primary public navigation"],
-  [data-sonner-toaster] {
+  [data-sonner-toaster],
+  .resizable-split-separator,
+  [data-separator] {
     display: none !important;
+  }
+
+  .resizable-split-group,
+  .resizable-split-group > [data-panel],
+  [data-group],
+  [data-group] > [data-panel] {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    flex: none !important;
+    overflow: visible !important;
   }
 
   main,

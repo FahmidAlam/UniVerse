@@ -119,7 +119,9 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
     expect(Math.round(railBox!.width)).toBe(240);
 
     await expect(page.locator("aside").first()).not.toContainText("READ-ONLY");
-    await expect(page.getByText("Engine · Preview")).toBeVisible();
+    await expect(
+      page.getByRole("banner").getByText("Engine · Preview"),
+    ).toBeVisible();
 
     // Readiness CTA buttons must stay visible (not hidden by row-reveal-action opacity: 0)
     const readinessCta = page.getByRole("link", { name: "Configure Rooms" });
@@ -130,22 +132,25 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
     expect(ctaOpacity).toBe(1);
 
     // Charts on Dashboard (Recharts v3 batch load rendered + honest empty fallback on rooms)
+    await page.getByRole("tab", { name: "By Batch" }).click();
     await expect(
       page.getByTestId("dashboard-batch-load-chart"),
     ).toContainText("Batch 56");
     await expect(
       page.getByTestId("dashboard-batch-load-chart").locator("svg").first(),
     ).toBeVisible();
-    await expect(
-      page.getByTestId("dashboard-room-breakdown-chart"),
-    ).toContainText("0 rooms configured in baseline inventory.");
+    await expect(page.getByTestId("room-coverage-ring")).toBeVisible();
 
     await expectNoHorizontalOverflow(page, "Dashboard 1440x900");
     await saveScreenshot(page, "01_dashboard_1440x900.png");
 
-    // 4. Dashboard Feature Governance ledger shows "Rendered Routine Upload" as Live Persisted (Phase 3B unlocked)
-    await expect(page.getByText("Rendered Routine Upload")).toBeVisible();
+    // 4. Dashboard right-rail displays Latest Solver Run & Governance links without stale developer chrome
+    await expect(page.getByText("Latest Solver Run")).toBeVisible();
+    await expect(
+      page.getByText("Governance & Campus Communications"),
+    ).toBeVisible();
     await expect(page.getByText("Gated · Phase 3B")).toHaveCount(0);
+    await expect(page.getByText("Live Persisted")).toHaveCount(0);
 
     expect(remoteRequests).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -278,7 +283,7 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
       .getByRole("link", { name: "Timetable Settings" })
       .click();
     await expect(
-      page.getByRole("tab", { name: /Term Clock & R15 Grid/i }),
+      page.getByRole("tab", { name: /Term Clock & Daily Grid/i }),
     ).toBeVisible();
 
     await page.getByRole("button", { name: "6-Slot Grid" }).click();
@@ -318,41 +323,39 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
       .click();
     await expect(page.getByTestId("sticky-dirty-bar")).toBeHidden();
 
-    // --- 5. COMMAND PALETTE (`Ctrl+K`) + STAGED ROUTES ---
+    // --- 5. COMMAND PALETTE (`Ctrl+K`) + GATE C CATALOG ROUTES ---
     await page.keyboard.press("Control+k");
     const palette = page.getByTestId("command-palette-dialog");
     await expect(palette).toBeVisible();
-    await palette.getByPlaceholder(/Jump to rooms/i).fill("Courses");
+    await palette.getByPlaceholder(/Jump to dashboard/i).fill("Courses");
     await palette.locator('[cmdk-item]').first().click();
     await expect(page).toHaveURL(/\/admin\/timetable\/courses/);
-    await expect(page.locator("main")).toContainText("Staged · No DB");
+    await expect(page.getByTestId("live-catalog-courses-page")).toBeVisible();
 
     await page
       .locator("aside nav")
       .first()
-      .getByRole("link", { name: "Batches" })
+      .getByRole("link", { name: /Batches & Sections/i })
       .click();
-    await expect(page.locator("main")).toContainText("Staged · No DB");
+    await expect(page.getByTestId("live-section-policies-page")).toBeVisible();
 
     // Navigate back to Dashboard via Command Palette (`Ctrl+K`)
     await page.keyboard.press("Control+k");
-    await palette.getByPlaceholder(/Jump to rooms/i).fill("Dashboard");
+    await palette.getByPlaceholder(/Jump to dashboard/i).fill("Dashboard");
     await palette.locator('[cmdk-item]').first().click();
-    await expect(
-      page.getByTestId("dashboard-room-breakdown-chart"),
-    ).toContainText("0 rooms configured in baseline inventory.");
+    await expect(page.getByTestId("room-coverage-ring")).toBeVisible();
 
     // --- 6. RESPONSIVE TABLET (1024x768) & MOBILE (390x844) CHECKS ---
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.keyboard.press("Control+k");
-    await palette.getByPlaceholder(/Jump to rooms/i).fill("Timetable Settings");
+    await palette.getByPlaceholder(/Jump to dashboard/i).fill("Timetable Settings");
     await palette.locator('[cmdk-item]').first().click();
     await expectNoHorizontalOverflow(page, "Settings 1024x768");
     await saveScreenshot(page, "08_settings_1024x768.png");
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.keyboard.press("Control+k");
-    await palette.getByPlaceholder(/Jump to rooms/i).fill("Room Pools");
+    await palette.getByPlaceholder(/Jump to dashboard/i).fill("Room Pools");
     await palette.locator('[cmdk-item]').first().click();
     await expectNoHorizontalOverflow(page, "Rooms 390x844");
     await saveScreenshot(page, "09_rooms_390x844.png");

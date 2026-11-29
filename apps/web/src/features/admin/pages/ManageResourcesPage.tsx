@@ -12,6 +12,7 @@ import { useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import {
   LedgerEmptyState,
   LedgerErrorRecovery,
@@ -28,6 +29,7 @@ import {
 } from "@/components/ui/DataLedgerTable";
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
 import { createBroadcast } from "@/features/admin/services/broadcastService";
 import {
@@ -41,7 +43,6 @@ import {
   type ResourceRecord,
 } from "@/features/admin/services/resourcesService";
 import { useAuth } from "@/features/auth/AuthProvider";
-import { cn } from "@/lib/utils";
 
 type CategoryFilter = "all" | ResourceCategory;
 
@@ -97,6 +98,7 @@ export function ManageResourcesPage() {
   const [semesterFilter, setSemesterFilter] = useState<number | "all">("all");
   const [sheetOpen, setSheetOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ResourceRecord | null>(null);
 
   const {
@@ -338,64 +340,41 @@ export function ManageResourcesPage() {
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
-        <div>
-          <h1 className="font-editorial text-[26px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Academic Resources
-          </h1>
-          <p className="mt-1 max-w-[66ch] text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            Publish official PYQs, notes, lecture slides, and assignments to
-            student and teacher mobile feeds.
-          </p>
-        </div>
-
-        <Button
-          variant="primary"
-          size="md"
-          onClick={() => setSheetOpen(true)}
-        >
-          <Plus size={15} aria-hidden="true" />
-          <span>Add Resource</span>
-        </Button>
-      </header>
+      <AdminPageHeader
+        title="Academic Resources"
+        subtitle="Publish official PYQs, notes, lecture slides, and assignments to student and teacher mobile feeds."
+        count={resources.length}
+        countLabel="resources"
+        actions={
+          <Button
+            variant="primary"
+            size="md"
+            onClick={() => setSheetOpen(true)}
+          >
+            <Plus size={15} aria-hidden="true" />
+            <span>Add Resource</span>
+          </Button>
+        }
+      />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="group"
-            aria-label="Filter resources by category"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            <button
-              type="button"
-              aria-pressed={catFilter === "all"}
-              onClick={() => setCatFilter("all")}
-              className={cn(
-                "h-[36px] rounded-[var(--r-control)] border px-3 font-mono-tabular text-[12px]",
-                catFilter === "all"
-                  ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                  : "border-[var(--border-control)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]",
-              )}
-            >
-              All ({counts.all ?? 0})
-            </button>
-            {RESOURCE_CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                aria-pressed={catFilter === cat}
-                onClick={() => setCatFilter(cat)}
-                className={cn(
-                  "h-[36px] rounded-[var(--r-control)] border px-3 font-mono-tabular text-[12px]",
-                  catFilter === cat
-                    ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                    : "border-[var(--border-control)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]",
-                )}
-              >
-                {cat} ({counts[cat] ?? 0})
-              </button>
-            ))}
-          </div>
+          <AnimatedTabs<CategoryFilter>
+            idPrefix="resources-category-filter"
+            ariaLabel="Filter resources by category"
+            variant="pill"
+            value={catFilter}
+            onValueChange={setCatFilter}
+            className="flex-wrap"
+            tabs={[
+              { value: "all", label: "All", badge: counts.all ?? 0 },
+              ...RESOURCE_CATEGORIES.map((cat) => ({
+                value: cat,
+                label: cat,
+                badge: counts[cat] ?? 0,
+              })),
+            ]}
+          />
 
           <select
             aria-label="Filter by semester"
@@ -580,11 +559,25 @@ export function ManageResourcesPage() {
               </label>
               <label
                 htmlFor="res-file"
-                className="flex cursor-pointer items-center gap-2.5 rounded-[var(--r-control)] border border-dashed border-[var(--border-control)] bg-[var(--bg-canvas)]/60 px-3.5 py-2.5 text-[12.5px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                data-dragging={isDraggingFile}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingFile(true);
+                }}
+                onDragLeave={() => setIsDraggingFile(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingFile(false);
+                  const file = e.dataTransfer.files?.[0] ?? null;
+                  if (file) setSelectedFile(file);
+                }}
+                className="dropzone-tactile flex cursor-pointer items-center gap-2.5 rounded-[var(--r-control)] border border-dashed border-[var(--border-control)] bg-[var(--bg-canvas)]/60 px-3.5 py-2.5 text-[12.5px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               >
                 <FileArrowUp size={18} className="shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
                 <span className="truncate">
-                  {selectedFile ? selectedFile.name : "Choose file from computer..."}
+                  {selectedFile
+                    ? selectedFile.name
+                    : "Drag & drop or choose file from computer..."}
                 </span>
                 <input
                   id="res-file"
@@ -656,7 +649,7 @@ export function ManageResourcesPage() {
           if (!open) setDeleteTarget(null);
         }}
         title={`Delete "${deleteTarget?.title ?? ""}"?`}
-        description="Removes the resource entry from public.resources and performs best-effort cleanup of uploaded bucket files."
+        description="Removes the resource entry and performs best-effort cleanup of any uploaded bucket files."
         confirmLabel="Delete Resource"
         tone="destructive"
         isPending={deleteMutation.isPending}
