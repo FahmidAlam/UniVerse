@@ -273,7 +273,8 @@ void main() {
       await tester.pump();
       expect(requests.length, 1);
       requests[0].complete([entry('302')]);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       expect(
           tester
               .widget<WeeklyScheduleView>(find.byType(WeeklyScheduleView))
@@ -295,9 +296,11 @@ void main() {
       await tester.pump();
       expect(requests.length, 3);
       requests[2].complete([entry('304')]);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       requests[1].complete([entry('303')]);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       expect(
           tester
               .widget<WeeklyScheduleView>(find.byType(WeeklyScheduleView))
@@ -306,14 +309,16 @@ void main() {
               .subject,
           'Subject 304');
       router.go(path);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       expect(find.textContaining('selected'), findsOneWidget);
       expect(requests.length, 3);
       router.go('$path?$parameter=305');
       await tester.pump();
       expect(requests.length, 4);
       requests[3].complete([entry('305')]);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       expect(
           tester
               .widget<WeeklyScheduleView>(find.byType(WeeklyScheduleView))

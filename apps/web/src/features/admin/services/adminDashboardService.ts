@@ -1,8 +1,14 @@
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import {
   aggregateRoomLoad,
+  computeBatchSectionBreakdown,
+  computeFullRoomLoad,
+  computeTeacherWeeklyLoad,
   deriveRoomCoverageMetrics,
+  type BatchSectionBreakdownResult,
+  type FullRoomLoadDatum,
   type RoomLoadDatum,
+  type TeacherWeeklyLoadResult,
 } from "@/features/admin/services/dashboardMetrics";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
@@ -51,6 +57,9 @@ export interface AdminDashboardCounts {
   tbaRoomEntriesCount?: number;
   roomCoveragePct?: number | null;
   roomLoadSummary?: RoomLoadDatum[];
+  fullRoomLoad?: FullRoomLoadDatum[];
+  teacherWeeklyLoad?: TeacherWeeklyLoadResult;
+  batchSectionBreakdown?: BatchSectionBreakdownResult;
   whitelists?: number;
   resources?: number;
   latestSolverRun?: LatestSolverRunSummary | null;
@@ -100,6 +109,41 @@ export function getDevPreviewCounts(): AdminDashboardCounts {
       { room: "ECL-1", classes: 34 },
       { room: "G-101", classes: 28 },
     ],
+    fullRoomLoad: [
+      { room: "RAB-302", classes: 74, category: "theory", activeDays: 6, dayCounts: { Sunday: 14, Monday: 14, Tuesday: 14, Wednesday: 12, Thursday: 12, Friday: 4, Saturday: 4 }, isUnscheduled: false },
+      { room: "RAB-304", classes: 68, category: "theory", activeDays: 6, dayCounts: { Sunday: 12, Monday: 14, Tuesday: 12, Wednesday: 12, Thursday: 10, Friday: 4, Saturday: 4 }, isUnscheduled: false },
+      { room: "ACL-1", classes: 62, category: "lab", activeDays: 6, dayCounts: { Sunday: 12, Monday: 12, Tuesday: 10, Wednesday: 10, Thursday: 10, Friday: 4, Saturday: 4 }, isUnscheduled: false },
+      { room: "ACL-2", classes: 58, category: "lab", activeDays: 6, dayCounts: { Sunday: 10, Monday: 12, Tuesday: 10, Wednesday: 10, Thursday: 8, Friday: 4, Saturday: 4 }, isUnscheduled: false },
+      { room: "RKB-201", classes: 52, category: "theory", activeDays: 5, dayCounts: { Sunday: 12, Monday: 10, Tuesday: 10, Wednesday: 10, Thursday: 10, Friday: 0, Saturday: 0 }, isUnscheduled: false },
+      { room: "RKB-202", classes: 48, category: "theory", activeDays: 5, dayCounts: { Sunday: 10, Monday: 10, Tuesday: 10, Wednesday: 10, Thursday: 8, Friday: 0, Saturday: 0 }, isUnscheduled: false },
+      { room: "ECL-1", classes: 34, category: "lab", activeDays: 5, dayCounts: { Sunday: 8, Monday: 8, Tuesday: 6, Wednesday: 6, Thursday: 6, Friday: 0, Saturday: 0 }, isUnscheduled: false },
+      { room: "G-101", classes: 28, category: "gallery", activeDays: 4, dayCounts: { Sunday: 8, Monday: 8, Tuesday: 6, Wednesday: 6, Thursday: 0, Friday: 0, Saturday: 0 }, isUnscheduled: false },
+      { room: "RAB-305", classes: 24, category: "theory", activeDays: 4, dayCounts: { Sunday: 6, Monday: 6, Tuesday: 6, Wednesday: 6, Thursday: 0, Friday: 0, Saturday: 0 }, isUnscheduled: false },
+      { room: "ACL-3", classes: 20, category: "lab", activeDays: 4, dayCounts: { Sunday: 5, Monday: 5, Tuesday: 5, Wednesday: 5, Thursday: 0, Friday: 0, Saturday: 0 }, isUnscheduled: false },
+    ],
+    teacherWeeklyLoad: {
+      departmentMean: 12.5,
+      teachers: [
+        { code: "EBH", fullName: "Dr. Ehsanul Bari", dept: "CSE", totalClasses: 16, theoryCount: 10, labCount: 6, jointCount: 2, activeDays: 5, dayCounts: { Sunday: 4, Monday: 3, Tuesday: 3, Wednesday: 3, Thursday: 3, Friday: 0, Saturday: 0 }, configuredOffDays: ["Friday", "Saturday"] },
+        { code: "STA", fullName: "Sadia Tasnim", dept: "CSE", totalClasses: 14, theoryCount: 8, labCount: 6, jointCount: 0, activeDays: 4, dayCounts: { Sunday: 4, Monday: 4, Tuesday: 3, Wednesday: 3, Thursday: 0, Friday: 0, Saturday: 0 }, configuredOffDays: ["Thursday", "Friday"] },
+        { code: "KJH", fullName: "Kamrul Hasan", dept: "CSE", totalClasses: 12, theoryCount: 12, labCount: 0, jointCount: 2, activeDays: 4, dayCounts: { Sunday: 3, Monday: 3, Tuesday: 3, Wednesday: 0, Thursday: 3, Friday: 0, Saturday: 0 }, configuredOffDays: ["Friday", "Saturday"] },
+        { code: "NSD", fullName: "Nafisa Sultana", dept: "GED", totalClasses: 8, theoryCount: 8, labCount: 0, jointCount: 0, activeDays: 3, dayCounts: { Sunday: 3, Monday: 3, Tuesday: 2, Wednesday: 0, Thursday: 0, Friday: 0, Saturday: 0 }, configuredOffDays: ["Friday", "Saturday"] },
+      ],
+    },
+    batchSectionBreakdown: {
+      batches: ["61", "60"],
+      byBatch: {
+        "61": [
+          { batch: "61", section: "A", key: "61-A", count: 18, theoryCount: 12, labCount: 6, activeDays: 4, dayCounts: { Sunday: 5, Monday: 5, Tuesday: 4, Wednesday: 4, Thursday: 0, Friday: 0, Saturday: 0 }, isJoint: false },
+          { batch: "61", section: "B", key: "61-B", count: 16, theoryCount: 10, labCount: 6, activeDays: 4, dayCounts: { Sunday: 4, Monday: 4, Tuesday: 4, Wednesday: 4, Thursday: 0, Friday: 0, Saturday: 0 }, isJoint: false },
+          { batch: "61", section: "B+C", key: "61-B+C", count: 6, theoryCount: 6, labCount: 0, activeDays: 2, dayCounts: { Sunday: 3, Monday: 3, Tuesday: 0, Wednesday: 0, Thursday: 0, Friday: 0, Saturday: 0 }, isJoint: true },
+        ],
+        "60": [
+          { batch: "60", section: "A", key: "60-A", count: 15, theoryCount: 9, labCount: 6, activeDays: 4, dayCounts: { Sunday: 4, Monday: 4, Tuesday: 4, Wednesday: 3, Thursday: 0, Friday: 0, Saturday: 0 }, isJoint: false },
+          { batch: "60", section: "B", key: "60-B", count: 14, theoryCount: 8, labCount: 6, activeDays: 4, dayCounts: { Sunday: 4, Monday: 4, Tuesday: 3, Wednesday: 3, Thursday: 0, Friday: 0, Saturday: 0 }, isJoint: false },
+        ],
+      },
+    },
     whitelists: 6,
     resources: 12,
     latestSolverRun: {
@@ -276,10 +320,10 @@ export async function fetchAdminDashboardCounts(
       .maybeSingle(),
     supabase
       .from("routines")
-      .select("batch, day, room, is_active")
+      .select("day, batch, section, room, teacher_code, teacher_name, subject_code, subject, is_service, is_active")
       .eq("is_active", true),
-    supabase.from("timetable_rooms").select("is_lab, is_gallery, is_active"),
-    supabase.from("timetable_faculty").select("off_days, is_active"),
+    supabase.from("timetable_rooms").select("name, is_lab, is_gallery, is_active, dept"),
+    supabase.from("timetable_faculty").select("acronym, full_name, dept, designation, off_days, is_active"),
     safeCountTable("whitelists"),
     safeCountTable("resources"),
     fetchLatestSolverRunSafe(),
@@ -299,6 +343,8 @@ export async function fetchAdminDashboardCounts(
   }
 
   const activeRoutineRows = routinesLoadResp.data ?? [];
+  const catalogRooms = roomsSummaryResp.data ?? [];
+  const catalogFaculty = facultySummaryResp.data ?? [];
   const coverage = deriveRoomCoverageMetrics(activeRoutineRows, timetableRooms);
 
   return {
@@ -315,14 +361,17 @@ export async function fetchAdminDashboardCounts(
     checkedAt: new Date().toISOString(),
     source: "supabase",
     batchLoadSummary: aggregateBatchLoad(activeRoutineRows),
-    roomCategorySummary: aggregateRoomCategories(roomsSummaryResp.data ?? []),
+    roomCategorySummary: aggregateRoomCategories(catalogRooms),
     dailySlotLoadSummary: aggregateDailySlotLoad(activeRoutineRows),
-    r7AdvisoryCount: countR7Advisories(facultySummaryResp.data ?? []),
+    r7AdvisoryCount: countR7Advisories(catalogFaculty),
     activeRoutineEntries: coverage.activeEntriesCount,
     distinctNonTbaRooms: coverage.distinctNonTbaRooms,
     tbaRoomEntriesCount: coverage.tbaRoomEntriesCount,
     roomCoveragePct: coverage.roomCoveragePct,
     roomLoadSummary: aggregateRoomLoad(activeRoutineRows),
+    fullRoomLoad: computeFullRoomLoad(activeRoutineRows, catalogRooms),
+    teacherWeeklyLoad: computeTeacherWeeklyLoad(activeRoutineRows, catalogFaculty, catalogRooms),
+    batchSectionBreakdown: computeBatchSectionBreakdown(activeRoutineRows, catalogRooms),
     whitelists,
     resources,
     latestSolverRun,

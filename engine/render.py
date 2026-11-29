@@ -2,15 +2,98 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 import openpyxl
 from openpyxl.formatting.formatting import ConditionalFormattingList
-from openpyxl.styles import Border, Side
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 TEMPLATE = Path(__file__).parent / "templates" / "CSE_Routine_TEMPLATE.xlsx"
 
 DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+DAY_SHORT = {
+    "Sunday": "Sun",
+    "Monday": "Mon",
+    "Tuesday": "Tue",
+    "Wednesday": "Wed",
+    "Thursday": "Thu",
+    "Friday": "Fri",
+    "Saturday": "Sat",
+}
+_SEMESTER_RE = re.compile(
+    r"(?<![A-Za-z])(Spring|Summer|Fall|Autumn|Winter)[\s_-]*(20\d{2}|\d{2})(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_EXPLICIT_SEASON_YEAR_RE = re.compile(
+    r"^(Spring|Summer|Fall|Autumn|Winter)[\s_-]+(20\d{2})$",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_TEACHERS = {"", "TBA", "FACULTY-PENDING", "PENDING", "NONE", "NULL"}
+
+
+def _normalize_semester_match(season: str, year_raw: str) -> str:
+    year = f"20{year_raw}" if len(year_raw) == 2 else year_raw
+    return f"{season.strip().capitalize()}-{year}"
+
+
+def resolve_semester_label(
+    explicit_label: str | None = None,
+    distribution_workbook: bytes | openpyxl.Workbook | None = None,
+    filename: str | None = None,
+) -> str:
+    """Resolve semester/session label with 3-tier priority:
+
+    1. Explicit non-empty caller/frontend label (trimmed & normalized).
+    2. Auto-detected from top ~6 rows of uploaded distribution workbook or filename.
+    3. Neutral fallback ``"Current Semester"`` (never hardcoded Summer-2025).
+    """
+    if isinstance(explicit_label, str) and explicit_label.strip():
+        cleaned = re.sub(r"\s+", " ", explicit_label.strip())
+        m = _EXPLICIT_SEASON_YEAR_RE.match(cleaned)
+        if m:
+            return _normalize_semester_match(m.group(1), m.group(2))
+        return cleaned
+
+    if distribution_workbook is not None:
+        wb_dist: openpyxl.Workbook | None = None
+        close_after = False
+        try:
+            if isinstance(distribution_workbook, (bytes, bytearray)):
+                wb_dist = openpyxl.load_workbook(
+                    io.BytesIO(distribution_workbook),
+                    read_only=True,
+                    data_only=True,
+                )
+                close_after = True
+            elif isinstance(distribution_workbook, openpyxl.Workbook):
+                wb_dist = distribution_workbook
+
+            if wb_dist is not None:
+                for sheet_name in wb_dist.sheetnames:
+                    ws_dist = wb_dist[sheet_name]
+                    for row in ws_dist.iter_rows(min_row=1, max_row=6, max_col=15, values_only=True):
+                        for val in row:
+                            if not isinstance(val, str):
+                                continue
+                            m = _SEMESTER_RE.search(val)
+                            if m:
+                                return _normalize_semester_match(m.group(1), m.group(2))
+        except Exception:
+            pass
+        finally:
+            if close_after and wb_dist is not None:
+                try:
+                    wb_dist.close()
+                except Exception:
+                    pass
+
+    if isinstance(filename, str) and filename.strip():
+        m = _SEMESTER_RE.search(filename)
+        if m:
+            return _normalize_semester_match(m.group(1), m.group(2))
+
+    return "Current Semester"
 HEADER_ROW = 2
 DATA_FIRST_ROW = 3
 #: Bottom of the template's designed cohort block, and therefore the maximum
@@ -99,12 +182,16 @@ def _batch_cell(batch: str):
 
 def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
                  template_path: Path | None = None,
-                 source_contract: dict | None = None) -> bytes:
+                 source_contract: dict | None = None,
+                 semester_label: str | None = None) -> bytes:
     tpl = template_path or TEMPLATE
     if not Path(tpl).exists():
         raise FileNotFoundError(
             f"Template not found at {tpl}. Run tools/make_template.py once.")
     wb = openpyxl.load_workbook(tpl)
+    resolved_semester = resolve_semester_label(
+        semester_label or (config.get("semester_label") if isinstance(config, dict) else None)
+    )
 
     pcol = {int(p["idx"]): openpyxl.utils.column_index_from_string(p["col"])
             for p in config["periods"]}
@@ -155,6 +242,7 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
                 f"number of sections.")
 
         _clear_break_merges(ws, config, last_data)
+        _write_day_banner(ws, resolved_semester)
         _write_period_headers(ws, day, config)
         _normalize_live_formatting(ws, last_data)
 
@@ -204,6 +292,8 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
             cell.font = Font(name="Times New Roman", size=11, bold=True, color="FF000000")
             cell.alignment = Alignment(vertical="center", horizontal="left")
 
+    _rebuild_student_day_off_sheet(wb, cohorts, rows, config, resolved_semester)
+    _rebuild_teacher_day_off_sheet(wb, rows, config, resolved_semester)
     _strip_legacy_scaffolding(wb)
     if source_contract is not None:
         source_hash = source_contract['source_sha256']
@@ -466,11 +556,25 @@ def _write_period_headers(ws, day: str, config: dict) -> None:
     for p in day_periods:
         col = openpyxl.utils.column_index_from_string(p["col"])
         _set_header_value(ws, HEADER_ROW, col, _period_label(p["start"], p["end"]))
-    for a, b in zip(day_periods, day_periods[1:]):
+
+    before_break = [
+        p for p in day_periods
+        if openpyxl.utils.column_index_from_string(p["col"]) < break_col
+    ]
+    after_break = [
+        p for p in day_periods
+        if openpyxl.utils.column_index_from_string(p["col"]) > break_col
+    ]
+    if before_break and after_break:
+        a = before_break[-1]
+        b = after_break[0]
         if a["end"] != b["start"]:
             _set_header_value(ws, HEADER_ROW, break_col,
                               _period_label(a["end"], b["start"]))
-            break
+        else:
+            _set_header_value(ws, HEADER_ROW, break_col, "Break")
+    else:
+        _set_header_value(ws, HEADER_ROW, break_col, "Break")
 
 
 def _break_span(day: str, config: dict) -> int:
@@ -661,6 +765,227 @@ def _apply_cohort_borders(ws, groups: list[dict], n_cohorts: int,
                 continue
             left, right = _vertical_sides(col)
             cell.border = Border(left=left, right=right, top=top, bottom=bottom)
+
+
+def _write_day_banner(ws, semester_label: str) -> None:
+    """Write the uniform 3-line institutional banner at row 1 (A1:K1) on every day sheet."""
+    from openpyxl.cell.cell import MergedCell
+
+    for m in list(ws.merged_cells.ranges):
+        if m.min_row <= 1 <= m.max_row:
+            ws.unmerge_cells(str(m))
+    for col in range(1, 12):
+        cell = ws.cell(row=1, column=col)
+        if not isinstance(cell, MergedCell):
+            cell.value = None
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=11)
+    banner = ws.cell(row=1, column=1)
+    banner.value = (
+        "Leading University\n"
+        "Department of Computer Science & Engineering\n"
+        f"Class Routine, {semester_label}"
+    )
+    banner.font = Font(name="Times New Roman", size=12, bold=True, color="FF000000")
+    banner.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[1].height = 60.75
+    ws.row_dimensions[1].hidden = False
+
+
+def _clear_summary_sheet(ws, max_cols: int = 15) -> None:
+    """Completely wipe template rows, merges, fills, borders, and tables on a summary sheet."""
+    from openpyxl.cell.cell import MergedCell
+
+    for m in list(ws.merged_cells.ranges):
+        ws.unmerge_cells(str(m))
+    blank_fill = PatternFill(fill_type=None)
+    blank_border = Border()
+    black = Font(color="FF000000").color
+    limit = ws.max_row or 1
+    width = max(ws.max_column or max_cols, max_cols)
+    for r in range(1, limit + 1):
+        ws.row_dimensions[r].hidden = False
+        for c in range(1, width + 1):
+            cell = ws.cell(row=r, column=c)
+            if isinstance(cell, MergedCell):
+                continue
+            if cell.value is not None:
+                cell.value = None
+            if cell.fill.patternType is not None:
+                cell.fill = blank_fill
+            b = cell.border
+            if any(s is not None and s.style for s in (b.left, b.right, b.top, b.bottom)):
+                cell.border = blank_border
+            f = cell.font
+            rgb = f.color.rgb if (f.color and f.color.type == "rgb") else None
+            if isinstance(rgb, str) and rgb.upper() not in ("FF000000", "00000000"):
+                cell.font = Font(name=f.name or "Times New Roman", size=f.size or 11, color=black)
+
+
+def _rebuild_student_day_off_sheet(
+    wb,
+    cohorts: list[str],
+    rows: list[dict],
+    config: dict,
+    semester_label: str,
+) -> None:
+    """Rebuild 'Student Day Off' dynamically from current run cohorts & solved rows."""
+    sheet_name = "Student Day Off"
+    ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.create_sheet(title=sheet_name)
+    _clear_summary_sheet(ws)
+
+    ws.merge_cells(start_row=2, start_column=2, end_row=2, end_column=11)
+    title_cell = ws.cell(row=2, column=2, value=f"Student Class Days — {semester_label}")
+    title_cell.font = Font(name="Times New Roman", size=13, bold=True, color="FF000000")
+    title_cell.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[2].height = 24
+
+    headers = ["Batch", "Section", *DAYS, "Off Days"]
+    header_fill = PatternFill(fill_type="solid", start_color="FFF1F5F9", end_color="FFF1F5F9")
+    for idx, text in enumerate(headers):
+        col = 2 + idx
+        c = ws.cell(row=4, column=col, value=text)
+        c.font = Font(name="Times New Roman", size=11, bold=True, color="FF000000")
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.fill = header_fill
+        c.border = Border(left=_THIN, right=_THIN, top=_THICK, bottom=_THICK)
+
+    days_by_cohort: dict[str, set[str]] = {}
+    for r in rows:
+        key = f"{r['batch']}-{r['section']}" if r.get("section") else str(r["batch"])
+        days_by_cohort.setdefault(key, set()).add(r["day"])
+
+    policy = config.get("committee_policy") if isinstance(config, dict) else None
+    if isinstance(policy, dict):
+        min_off_days = int(policy.get("student_min_off_days", 2) or 0)
+    elif policy is not None:
+        min_off_days = int(getattr(policy, "student_min_off_days", 2) or 0)
+    else:
+        min_off_days = 2
+    warn_fill = PatternFill(fill_type="solid", start_color="FFFCE8E6", end_color="FFFCE8E6")
+    warn_font = Font(name="Times New Roman", size=11, bold=True, color="FF991B1B")
+    body_font = Font(name="Times New Roman", size=11, color="FF000000")
+    groups = cohort_groups(cohorts)
+    last_of_batch = {g["last"] for g in groups}
+
+    for i, cohort in enumerate(cohorts):
+        rr = 5 + i
+        batch, _, section = cohort.partition("-")
+        bottom = _THICK if (i == len(cohorts) - 1 or i in last_of_batch) else _THIN
+        row_border = Border(left=_THIN, right=_THIN, top=_THIN, bottom=bottom)
+
+        b_cell = ws.cell(row=rr, column=2, value=_batch_cell(batch))
+        b_cell.font = body_font
+        b_cell.alignment = Alignment(horizontal="center", vertical="center")
+        b_cell.border = row_border
+
+        s_cell = ws.cell(row=rr, column=3, value=section or None)
+        s_cell.font = body_font
+        s_cell.alignment = Alignment(horizontal="center", vertical="center")
+        s_cell.border = row_border
+
+        active_days = days_by_cohort.get(cohort, set())
+        off_days: list[str] = []
+        for d_idx, day in enumerate(DAYS):
+            has_class = day in active_days
+            if not has_class:
+                off_days.append(DAY_SHORT[day])
+            d_cell = ws.cell(row=rr, column=4 + d_idx, value=has_class)
+            d_cell.font = body_font
+            d_cell.alignment = Alignment(horizontal="center", vertical="center")
+            d_cell.border = row_border
+
+        summary_text = f"{', '.join(off_days)} ({len(off_days)})" if off_days else "None (0)"
+        o_cell = ws.cell(row=rr, column=11, value=summary_text)
+        o_cell.alignment = Alignment(horizontal="center", vertical="center")
+        o_cell.border = row_border
+        if len(off_days) < min_off_days:
+            o_cell.fill = warn_fill
+            o_cell.font = warn_font
+        else:
+            o_cell.font = body_font
+
+    for r in range(5 + len(cohorts), (ws.max_row or 5) + 1):
+        ws.row_dimensions[r].hidden = True
+
+
+def _rebuild_teacher_day_off_sheet(
+    wb,
+    rows: list[dict],
+    config: dict,
+    semester_label: str,
+) -> None:
+    """Rebuild 'Teacher Day Off' dynamically from current run teachers & solved rows."""
+    sheet_name = "Teacher Day Off"
+    ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.create_sheet(title=sheet_name)
+    _clear_summary_sheet(ws)
+
+    ws.merge_cells(start_row=2, start_column=2, end_row=2, end_column=11)
+    title_cell = ws.cell(row=2, column=2, value=f"Teacher Off Days — {semester_label}")
+    title_cell.font = Font(name="Times New Roman", size=13, bold=True, color="FF000000")
+    title_cell.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[2].height = 24
+
+    headers = ["Teacher", *DAYS, "Off Days", "Off Day Names"]
+    header_fill = PatternFill(fill_type="solid", start_color="FFF1F5F9", end_color="FFF1F5F9")
+    for idx, text in enumerate(headers):
+        col = 2 + idx
+        c = ws.cell(row=4, column=col, value=text)
+        c.font = Font(name="Times New Roman", size=11, bold=True, color="FF000000")
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.fill = header_fill
+        c.border = Border(left=_THIN, right=_THIN, top=_THICK, bottom=_THICK)
+
+    teaching_days: dict[str, set[str]] = {}
+    for r in rows:
+        day = r["day"]
+        codes: list[str] = []
+        raw_codes = r.get("teacher_codes")
+        if isinstance(raw_codes, list):
+            codes.extend(str(x).strip() for x in raw_codes if x)
+        raw_single = r.get("teacher_code")
+        if raw_single:
+            codes.append(str(raw_single).strip())
+        for code in codes:
+            if code.upper() in _PLACEHOLDER_TEACHERS:
+                continue
+            teaching_days.setdefault(code, set()).add(day)
+
+    teachers = sorted(teaching_days.keys())
+    body_font = Font(name="Times New Roman", size=11, color="FF000000")
+
+    for i, teacher in enumerate(teachers):
+        rr = 5 + i
+        bottom = _THICK if i == len(teachers) - 1 else _THIN
+        row_border = Border(left=_THIN, right=_THIN, top=_THIN, bottom=bottom)
+
+        t_cell = ws.cell(row=rr, column=2, value=teacher)
+        t_cell.font = body_font
+        t_cell.alignment = Alignment(horizontal="center", vertical="center")
+        t_cell.border = row_border
+
+        active_days = teaching_days[teacher]
+        off_days: list[str] = []
+        for d_idx, day in enumerate(DAYS):
+            is_off = day not in active_days
+            if is_off:
+                off_days.append(DAY_SHORT[day])
+            d_cell = ws.cell(row=rr, column=3 + d_idx, value=is_off)
+            d_cell.font = body_font
+            d_cell.alignment = Alignment(horizontal="center", vertical="center")
+            d_cell.border = row_border
+
+        cnt_cell = ws.cell(row=rr, column=10, value=len(off_days))
+        cnt_cell.font = body_font
+        cnt_cell.alignment = Alignment(horizontal="center", vertical="center")
+        cnt_cell.border = row_border
+
+        names_cell = ws.cell(row=rr, column=11, value=", ".join(off_days) if off_days else "None")
+        names_cell.font = body_font
+        names_cell.alignment = Alignment(horizontal="center", vertical="center")
+        names_cell.border = row_border
+
+    for r in range(5 + len(teachers), (ws.max_row or 5) + 1):
+        ws.row_dimensions[r].hidden = True
 
 
 if __name__ == "__main__":

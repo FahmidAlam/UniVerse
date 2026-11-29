@@ -19,6 +19,7 @@ import { DashboardCommandHero } from "@/features/admin/components/DashboardComma
 import { GovernanceLedgerCard } from "@/features/admin/components/GovernanceLedgerCard";
 import { RoomCoverageRing } from "@/features/admin/components/RoomCoverageRing";
 import { RoutineDistributionExplorer } from "@/features/admin/components/RoutineDistributionExplorer";
+import { ScheduleComparisonCard } from "@/features/admin/components/ScheduleComparisonCard";
 import { ThresholdMeter } from "@/features/admin/components/ThresholdMeter";
 import {
   fetchAdminDashboardCounts,
@@ -423,6 +424,9 @@ export function AdminDashboardView({
           <GovernanceLedgerCard data={data} liveGates={liveGates} />
         </div>
       </div>
+
+      {/* Full-Width Side-by-Side Visual Comparison Studio */}
+      <ScheduleComparisonCard data={data} />
     </div>
   );
 }

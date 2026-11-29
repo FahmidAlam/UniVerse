@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
+import { SolverExecutionConduit } from "@/features/routine/components/SolverExecutionConduit";
 import { fetchBaselineConfigAndBuild } from "@/features/routine/services/buildEngineConfig";
 import {
   buildCourseDistributionFile,
@@ -273,6 +274,7 @@ export function RevisionSolveStage({
           revisionId: revision?.revisionId ?? null,
           revisionVersion: revision?.revisionVersion ?? null,
           policySnapshotId: activeSnap?.id ?? null,
+          semesterLabel: revision?.semester ?? null,
           signal: abort.signal,
         });
 
@@ -467,42 +469,19 @@ export function RevisionSolveStage({
           </div>
         </section>
 
-        {/* Live 4-Node Execution Timeline */}
+        {/* Live 4-Stage Connected Solver Conduit */}
         {(liveJobPhase !== "idle" || liveSolverResult) && (
-          <section
-            data-tone={
-              liveJobPhase === "failed"
-                ? "conflict"
-                : liveJobPhase === "done"
-                  ? "healthy"
-                  : reconnectNotice
-                    ? "warning"
-                    : undefined
-            }
-            className="ledger-card state-tone-surface space-y-4 p-5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                  CP-SAT Execution Progress
-                </h3>
-                {liveJobId && (
-                  <Badge tone="neutral" mono>
-                    Job {liveJobId}
-                  </Badge>
-                )}
-                {reconnectNotice && (
-                  <Badge tone="joint" mono>
-                    Reconnecting ({reconnectNotice.attempt}/{reconnectNotice.maxAttempts})
-                  </Badge>
-                )}
-                {isLiveBusy && (
-                  <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
-                    {(liveJobElapsedMs / 1000).toFixed(1)}s elapsed
-                  </span>
-                )}
-              </div>
-              {liveSolvedOk && (
+          <SolverExecutionConduit
+            title="CP-SAT Execution Progress"
+            jobId={liveJobId}
+            activeStageIdx={liveStepIdx}
+            isBusy={isLiveBusy}
+            isDone={liveJobPhase === "done"}
+            isError={liveJobPhase === "failed"}
+            elapsedText={`${(liveJobElapsedMs / 1000).toFixed(1)}s`}
+            reconnectingInfo={reconnectNotice}
+            headerActions={
+              liveSolvedOk ? (
                 <Button
                   type="button"
                   variant="secondary"
@@ -513,40 +492,9 @@ export function RevisionSolveStage({
                   <span>Proceed to Review &amp; Diff</span>
                   <ArrowRight size={14} aria-hidden="true" />
                 </Button>
-              )}
-            </div>
-
-            <ol className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {SOLVER_TIMELINE_NODES.map((node, idx) => {
-                const completed = liveStepIdx > idx;
-                const current = isLiveBusy && liveStepIdx === idx;
-                return (
-                  <li
-                    key={node.step}
-                    className={cn(
-                      "flex items-center gap-2 rounded-[var(--r-control)] border px-3 py-2 text-[12px]",
-                      completed
-                        ? "border-[var(--sem-lab-border)] bg-[var(--sem-lab-bg)] text-[var(--sem-lab-ink)]"
-                        : current
-                          ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
-                    )}
-                  >
-                    {completed ? (
-                      <CheckCircle size={15} weight="fill" aria-hidden="true" />
-                    ) : current ? (
-                      <CircleNotch size={15} className="animate-spin" aria-hidden="true" />
-                    ) : (
-                      <span className="font-mono-tabular flex h-4 w-4 items-center justify-center rounded-full border border-current text-[10px]">
-                        {node.step}
-                      </span>
-                    )}
-                    <span>{node.label}</span>
-                  </li>
-                );
-              })}
-            </ol>
-
+              ) : undefined
+            }
+          >
             {liveSolverError && (
               <div
                 role="alert"
@@ -560,7 +508,7 @@ export function RevisionSolveStage({
             {liveSolverDiagnostics && (
               <SolverDiagnosticsPanel diagnostics={liveSolverDiagnostics} />
             )}
-          </section>
+          </SolverExecutionConduit>
         )}
 
         {/* Recent Durable Solver Jobs (`public.solver_jobs`) */}
