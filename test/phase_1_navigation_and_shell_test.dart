@@ -273,7 +273,8 @@ void main() {
       await tester.pump();
       expect(requests.length, 1);
       requests[0].complete([entry('302')]);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       expect(
           tester
               .widget<WeeklyScheduleView>(find.byType(WeeklyScheduleView))
