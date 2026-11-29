@@ -1,11 +1,15 @@
-import { CircleNotch } from "@phosphor-icons/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Button } from "@/components/ui/Button";
+import {
+  StatefulButton,
+  type StatefulButtonState,
+} from "@/components/ui/StatefulButton";
 import { cn } from "@/lib/utils";
 
 interface StickyDirtyBarProps {
   isDirty: boolean;
   isSaving?: boolean;
+  saveState?: StatefulButtonState;
   message?: string;
   saveLabel?: string;
   discardLabel?: string;
@@ -19,6 +23,7 @@ interface StickyDirtyBarProps {
 export function StickyDirtyBar({
   isDirty,
   isSaving = false,
+  saveState,
   message = "Unsaved changes ready to review",
   saveLabel = "Save Changes",
   discardLabel = "Discard",
@@ -29,6 +34,8 @@ export function StickyDirtyBar({
   className,
 }: StickyDirtyBarProps) {
   const prefersReducedMotion = useReducedMotion() ?? false;
+  const resolvedState: StatefulButtonState =
+    saveState ?? (isSaving ? "loading" : "idle");
 
   return (
     <AnimatePresence initial={false}>
@@ -59,28 +66,25 @@ export function StickyDirtyBar({
             <Button
               variant="secondary"
               size="sm"
-              disabled={isSaving}
+              disabled={isSaving || resolvedState === "loading"}
               onClick={onDiscard}
             >
               {discardLabel}
             </Button>
-            <Button
+            <StatefulButton
               variant="primary"
               size="sm"
+              state={resolvedState}
+              loadingText="Saving..."
+              successText="Saved"
+              errorText="Retry Save"
               type={formId ? "submit" : "button"}
               form={formId}
               disabled={isSaving}
               onClick={formId ? undefined : onSave}
             >
-              {isSaving && (
-                <CircleNotch
-                  size={14}
-                  className="animate-spin"
-                  aria-hidden="true"
-                />
-              )}
-              <span>{saveLabel}</span>
-            </Button>
+              {saveLabel}
+            </StatefulButton>
           </div>
         </motion.div>
       )}

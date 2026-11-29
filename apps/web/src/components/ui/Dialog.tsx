@@ -26,11 +26,14 @@ export function DialogOverlay({
 
 export function DialogContent({
   className,
+  overlayClassName,
   ...props
-}: ComponentPropsWithoutRef<typeof DialogPrimitive.Content>) {
+}: ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+  overlayClassName?: string;
+}) {
   return (
     <DialogPortal>
-      <DialogOverlay />
+      <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
         className={cn("ledger-popover z-[61]", className)}
         {...props}

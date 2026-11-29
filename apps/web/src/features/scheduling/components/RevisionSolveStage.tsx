@@ -178,19 +178,19 @@ export function RevisionSolveStage({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono-tabular text-[12px] font-medium text-[var(--accent-brand)]">
-            Stage 4 · Gate D Required
+            Schedule Generation
           </span>
           <Badge tone="joint" mono>
             <LockSimple size={12} aria-hidden="true" />
-            <span>Locked · Gate D</span>
+            <span>Unavailable</span>
           </Badge>
         </div>
         <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
-          Revision-Bound Solver Pipeline Locked in Live Mode
+          Workbench Schedule Generation Unavailable
         </h2>
         <p className="text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-          {gateD.reason} Track 1 manual workbook CP-SAT generation remains
-          operational in{" "}
+          Revision-based schedule generation is not active on this environment yet.
+          Standard workbook schedule generation remains operational in{" "}
           <span className="font-semibold text-[var(--ink-primary)]">
             Routine Operations
           </span>
@@ -399,16 +399,13 @@ export function RevisionSolveStage({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                  Gate D Revision-Bound CP-SAT Solver
+                  Automated Schedule Generator
                 </span>
-                <Badge tone="lab" mono>
-                  Durable Jobs Active
-                </Badge>
               </div>
               <div className="font-mono-tabular mt-0.5 text-[12px] text-[var(--ink-secondary)]">
                 {revision
-                  ? `Rev #${revision.revisionNumber} (v${revision.revisionVersion}) · ${liveRecords.length} ledger rows · hash ${revision.sourceHash.slice(0, 10)}`
-                  : "No live accepted revision selected yet"}
+                  ? `Rev #${revision.revisionNumber} (v${revision.revisionVersion}) · ${liveRecords.length} course rows`
+                  : "No active course distribution selected yet"}
               </div>
             </div>
           </div>
@@ -472,7 +469,18 @@ export function RevisionSolveStage({
 
         {/* Live 4-Node Execution Timeline */}
         {(liveJobPhase !== "idle" || liveSolverResult) && (
-          <section className="ledger-card space-y-4 p-5">
+          <section
+            data-tone={
+              liveJobPhase === "failed"
+                ? "conflict"
+                : liveJobPhase === "done"
+                  ? "healthy"
+                  : reconnectNotice
+                    ? "warning"
+                    : undefined
+            }
+            className="ledger-card state-tone-surface space-y-4 p-5"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
@@ -563,10 +571,10 @@ export function RevisionSolveStage({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                Recent Durable Solver Jobs
+                Recent Solver Runs
               </h3>
               <p className="text-[12px] text-[var(--ink-secondary)]">
-                Persisted in <code className="font-mono-tabular">public.solver_jobs</code> &amp; Storage — recover completed runs even after Render restarts.
+                Saved securely in the scheduling database — recover completed runs even after engine restarts.
               </p>
             </div>
             <Button
@@ -660,8 +668,8 @@ export function RevisionSolveStage({
             </div>
             <div className="font-mono-tabular mt-0.5 text-[12px] text-[var(--ink-secondary)]">
               Rev #{previewRevision.revisionNumber} (v{previewRevision.revisionVersion}) ·{" "}
-              {previewRevision.totalRows} offerings · hash{" "}
-              {previewRevision.sourceHash.slice(0, 10)}
+              {previewRevision.totalRows} offerings · ref{" "}
+              {previewRevision.sourceHash.slice(0, 8)}
             </div>
           </div>
         </div>
@@ -678,7 +686,7 @@ export function RevisionSolveStage({
               Tiered Soft-Objective Weights &amp; Budget
             </h2>
             <p className="text-[12.5px] text-[var(--ink-secondary)]">
-              Hard constraints (R1–R7, R10–R13) are non-relaxable. Tune tiered
+              Core timetable rules are non-relaxable. Tune tiered
               preference penalties below.
             </p>
           </div>
@@ -692,19 +700,19 @@ export function RevisionSolveStage({
             [
               {
                 key: "cohortCompactnessWeight",
-                label: "Tier 1 · Cohort Compactness (R3 / R9)",
+                label: "Tier 1 · Cohort Compactness",
               },
               {
                 key: "facultyPreferenceWeight",
-                label: "Tier 2 · Faculty Preferred Windows (R8)",
+                label: "Tier 2 · Faculty Preferred Windows",
               },
               {
                 key: "theorySpreadWeight",
-                label: "Tier 3 · Theory Non-Adjacent Spread (R13)",
+                label: "Tier 3 · Theory Non-Adjacent Spread",
               },
               {
                 key: "latePeriodAvoidanceWeight",
-                label: "Tier 4 · Late Period Avoidance (R15)",
+                label: "Tier 4 · Late Period Avoidance",
               },
             ] as const
           ).map((slider) => {

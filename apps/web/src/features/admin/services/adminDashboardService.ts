@@ -1,4 +1,9 @@
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
+import {
+  aggregateRoomLoad,
+  deriveRoomCoverageMetrics,
+  type RoomLoadDatum,
+} from "@/features/admin/services/dashboardMetrics";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 export interface BatchLoadDatum {
@@ -19,6 +24,14 @@ export interface RoomCategoryDatum {
   total: number;
 }
 
+export interface LatestSolverRunSummary {
+  id: string;
+  semesterLabel: string | null;
+  status: string | null;
+  rowCount: number | null;
+  createdAt: string;
+}
+
 export interface AdminDashboardCounts {
   profiles: number;
   routines: number;
@@ -33,6 +46,14 @@ export interface AdminDashboardCounts {
   roomCategorySummary: RoomCategoryDatum[];
   dailySlotLoadSummary?: DailySlotLoadDatum[];
   r7AdvisoryCount?: number;
+  activeRoutineEntries?: number;
+  distinctNonTbaRooms?: number;
+  tbaRoomEntriesCount?: number;
+  roomCoveragePct?: number | null;
+  roomLoadSummary?: RoomLoadDatum[];
+  whitelists?: number;
+  resources?: number;
+  latestSolverRun?: LatestSolverRunSummary | null;
 }
 
 export function getDevPreviewCounts(): AdminDashboardCounts {
@@ -65,6 +86,29 @@ export function getDevPreviewCounts(): AdminDashboardCounts {
       { day: "Saturday", shortDay: "Sat", slots: 88 },
     ],
     r7AdvisoryCount: 0,
+    activeRoutineEntries: 796,
+    distinctNonTbaRooms: 18,
+    tbaRoomEntriesCount: 0,
+    roomCoveragePct: null,
+    roomLoadSummary: [
+      { room: "RAB-302", classes: 74 },
+      { room: "RAB-304", classes: 68 },
+      { room: "ACL-1", classes: 62 },
+      { room: "ACL-2", classes: 58 },
+      { room: "RKB-201", classes: 52 },
+      { room: "RKB-202", classes: 48 },
+      { room: "ECL-1", classes: 34 },
+      { room: "G-101", classes: 28 },
+    ],
+    whitelists: 6,
+    resources: 12,
+    latestSolverRun: {
+      id: "preview-run",
+      semesterLabel: "Spring 2026 · v2026.2",
+      status: "done",
+      rowCount: 796,
+      createdAt: new Date().toISOString(),
+    },
   };
 }
 
@@ -108,6 +152,40 @@ async function countTable(table: string): Promise<number> {
     .select("*", { count: "exact", head: true });
   if (error) throw new Error(`${table}: ${error.message}`);
   return count ?? 0;
+}
+
+async function safeCountTable(table: string): Promise<number> {
+  try {
+    return await countTable(table);
+  } catch {
+    return 0;
+  }
+}
+
+async function fetchLatestSolverRunSafe(): Promise<LatestSolverRunSummary | null> {
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase
+      .from("timetable_runs")
+      .select("id, semester_label, status, row_count, created_at")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data) return null;
+    return {
+      id: String(data.id),
+      semesterLabel:
+        typeof data.semester_label === "string" ? data.semester_label : null,
+      status: typeof data.status === "string" ? data.status : null,
+      rowCount: typeof data.row_count === "number" ? data.row_count : null,
+      createdAt:
+        typeof data.created_at === "string"
+          ? data.created_at
+          : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function aggregateBatchLoad(
@@ -158,7 +236,8 @@ export function aggregateRoomCategories(
 
 /**
  * Queries live production/staging Supabase counts matching `AdminService.counts()`,
- * plus compact chart aggregates strictly derived from `routines` and `timetable_rooms`.
+ * plus compact chart & room-coverage aggregates strictly derived from `routines`
+ * and `timetable_rooms`.
  */
 export async function fetchAdminDashboardCounts(
   isDevPreview: boolean,
@@ -178,6 +257,9 @@ export async function fetchAdminDashboardCounts(
     routinesLoadResp,
     roomsSummaryResp,
     facultySummaryResp,
+    whitelists,
+    resources,
+    latestSolverRun,
   ] = await Promise.all([
     countTable("profiles"),
     countTable("routines"),
@@ -192,9 +274,15 @@ export async function fetchAdminDashboardCounts(
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
-    supabase.from("routines").select("batch, day, is_active").eq("is_active", true),
+    supabase
+      .from("routines")
+      .select("batch, day, room, is_active")
+      .eq("is_active", true),
     supabase.from("timetable_rooms").select("is_lab, is_gallery, is_active"),
     supabase.from("timetable_faculty").select("off_days, is_active"),
+    safeCountTable("whitelists"),
+    safeCountTable("resources"),
+    fetchLatestSolverRunSafe(),
   ]);
 
   if (activeVerResp.error) {
@@ -210,6 +298,9 @@ export async function fetchAdminDashboardCounts(
     throw new Error(`timetable_faculty: ${facultySummaryResp.error.message}`);
   }
 
+  const activeRoutineRows = routinesLoadResp.data ?? [];
+  const coverage = deriveRoomCoverageMetrics(activeRoutineRows, timetableRooms);
+
   return {
     profiles,
     routines,
@@ -223,9 +314,17 @@ export async function fetchAdminDashboardCounts(
         : null,
     checkedAt: new Date().toISOString(),
     source: "supabase",
-    batchLoadSummary: aggregateBatchLoad(routinesLoadResp.data ?? []),
+    batchLoadSummary: aggregateBatchLoad(activeRoutineRows),
     roomCategorySummary: aggregateRoomCategories(roomsSummaryResp.data ?? []),
-    dailySlotLoadSummary: aggregateDailySlotLoad(routinesLoadResp.data ?? []),
+    dailySlotLoadSummary: aggregateDailySlotLoad(activeRoutineRows),
     r7AdvisoryCount: countR7Advisories(facultySummaryResp.data ?? []),
+    activeRoutineEntries: coverage.activeEntriesCount,
+    distinctNonTbaRooms: coverage.distinctNonTbaRooms,
+    tbaRoomEntriesCount: coverage.tbaRoomEntriesCount,
+    roomCoveragePct: coverage.roomCoveragePct,
+    roomLoadSummary: aggregateRoomLoad(activeRoutineRows),
+    whitelists,
+    resources,
+    latestSolverRun,
   };
 }

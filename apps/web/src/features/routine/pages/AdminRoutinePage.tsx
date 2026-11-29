@@ -15,6 +15,7 @@ import { lazy, Suspense } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { LedgerTableSkeleton } from "@/components/ui/AsyncStates";
 import { Badge } from "@/components/ui/Badge";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { AcademicTimetableMatrix } from "@/features/routine/components/AcademicTimetableMatrix";
 import { DistributionStudioTab } from "@/features/routine/components/DistributionStudioTab";
@@ -23,6 +24,8 @@ import { ManagePublishedTab } from "@/features/routine/components/ManagePublishe
 import { useRoutineOperationsStore } from "@/features/routine/store/routineOperationsStore";
 import { probeLiveSchedulingCapabilities } from "@/features/scheduling/services/schedulingCapabilities";
 import { cn } from "@/lib/utils";
+import { TOUCH_TAP_CLASS } from "@/shared/lib/touch";
+import { SPRING_LAYOUT } from "@/shared/motion/tokens";
 
 const RoutineArchiveTab = lazy(
   () => import("@/features/routine/components/RoutineArchiveTab"),
@@ -90,14 +93,10 @@ export function AdminRoutinePage() {
   const gatesABLive = Boolean(gates?.gateA.unlocked && gates?.gateB.unlocked);
   const gateAOnlyLive = Boolean(gates?.gateA.unlocked && !gates?.gateB.unlocked);
   const workbenchBadgeLabel = gatesABCDLive
-    ? "Gates A–D Live"
-    : gatesABCLive
-      ? "Gates A–C Live · D Locked"
-      : gatesABLive
-        ? "Gates A–B Live · C–D Locked"
-        : gateAOnlyLive
-          ? "Gate A Live · B–D Locked"
-          : "Locked · Gates A–D";
+    ? "Ready"
+    : gatesABCLive || gatesABLive || gateAOnlyLive
+      ? "Partial"
+      : "Unavailable";
 
   const selectTab = (tab: RoutineTabId) => {
     setSearchParams({ tab }, { replace: false });
@@ -105,110 +104,111 @@ export function AdminRoutinePage() {
 
   return (
     <div className="space-y-4">
-      <header className="no-print flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
-        <div>
-          <h1 className="font-editorial text-[24px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Routine Operations
-          </h1>
-          <p className="mt-1 max-w-[68ch] text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            Track 1 operational console for inspecting the 2D weekly timetable,
-            managing published class slots, uploading rendered workbooks, and
-            running CP-SAT schedule generation.
-          </p>
-        </div>
-
-        {/* Compact truthful Track 2 Workbench gate status link */}
-        <Link
-          to="/admin/scheduling"
-          data-testid="track2-workbench-status-link"
-          className="inline-flex h-[34px] items-center gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--ink-secondary)] no-underline hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          {gatesABCDLive ? (
-            <ShieldCheck size={13} className="text-[var(--sem-lab-bar)]" aria-hidden="true" />
-          ) : (
-            <LockSimple size={13} aria-hidden="true" />
-          )}
-          <span>Track 2 Workbench</span>
-          <Badge
-            tone={gatesABCDLive ? "lab" : gatesABLive || gateAOnlyLive ? "theory" : "joint"}
-            dot={false}
-            mono
-            data-testid="track2-workbench-gate-badge"
+      <AdminPageHeader
+        title="Routine Operations"
+        subtitle="Inspect the weekly timetable grid, manage published class slots, upload rendered workbooks, and generate semester schedules."
+        noPrint
+        actions={
+          <Link
+            to="/admin/scheduling"
+            data-testid="track2-workbench-status-link"
+            className="btn-secondary group !h-[36px] !text-[12.5px] no-underline"
           >
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                gatesABCDLive
-                  ? "bg-[var(--sem-lab-bar)]"
-                  : gatesABLive || gateAOnlyLive
-                    ? "bg-[var(--sem-pine-bar)]"
-                    : "bg-[var(--sem-joint-bar)]",
-              )}
-              aria-hidden="true"
-            />
-            {workbenchBadgeLabel}
-          </Badge>
-        </Link>
-      </header>
-
-      {/* URL-Synced Tab Strip (Lazy mounts ONLY the active tab) */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-        <div
-          role="tablist"
-          aria-label="Routine operations workspaces"
-          className="flex flex-wrap gap-1.5"
-        >
-          {ROUTINE_TABS.map(({ id, label, Icon, badge }) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectTab(id)}
+            {gatesABCDLive ? (
+              <ShieldCheck size={14} className="text-[var(--sem-lab-bar)]" aria-hidden="true" />
+            ) : (
+              <LockSimple size={14} aria-hidden="true" />
+            )}
+            <span>Scheduling Workbench</span>
+            <Badge
+              tone={gatesABCDLive ? "lab" : gatesABLive || gateAOnlyLive ? "theory" : "joint"}
+              dot={false}
+              mono
+              data-testid="track2-workbench-gate-badge"
+            >
+              <span
                 className={cn(
-                  "inline-flex h-9 items-center gap-2 rounded-[var(--r-control)] border px-3 text-[13px] whitespace-nowrap transition-colors",
-                  active
-                    ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[inset_0_-2px_0_var(--accent-brand)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+                  "h-1.5 w-1.5 rounded-full",
+                  gatesABCDLive
+                    ? "bg-[var(--sem-lab-bar)]"
+                    : gatesABLive || gateAOnlyLive
+                      ? "bg-[var(--sem-pine-bar)]"
+                      : "bg-[var(--sem-joint-bar)]",
                 )}
-              >
-                <Icon
-                  size={15}
-                  className={active ? "text-[var(--accent-brand)]" : undefined}
-                  aria-hidden="true"
-                />
-                <span>{label}</span>
-                {id === "generate" &&
-                  (solverPhase === "submitting" ||
-                    solverPhase === "polling") && (
-                    <span
-                      className="h-2 w-2 animate-pulse rounded-full bg-[var(--sem-joint-bar)]"
-                      aria-label="Solver running"
+                aria-hidden="true"
+              />
+              {workbenchBadgeLabel}
+            </Badge>
+          </Link>
+        }
+      >
+        {/* URL-Synced Route Strip (Semantic <nav> + <Link aria-current="page">, lazy mounts active view) */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <nav
+            aria-label="Routine operations"
+            className="flex flex-wrap gap-1.5"
+          >
+            {ROUTINE_TABS.map(({ id, label, Icon, badge }) => {
+              const active = activeTab === id;
+              return (
+                <Link
+                  key={id}
+                  to={`/admin/routine?tab=${id}`}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    TOUCH_TAP_CLASS,
+                    "relative inline-flex h-9 items-center gap-2 rounded-[var(--r-control)] border px-3 text-[13px] whitespace-nowrap no-underline transition-colors",
+                    active
+                      ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+                  )}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="routine-route-underline"
+                      transition={
+                        prefersReducedMotion ? { duration: 0 } : SPRING_LAYOUT
+                      }
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-1.5 -bottom-[1px] h-[2px] rounded-full bg-[var(--accent-brand)]"
                     />
                   )}
-                {badge && (
-                  <span className="font-mono-tabular inline-flex items-center gap-1 rounded-[var(--r-pill)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--ink-secondary)]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-joint-bar)]" aria-hidden="true" />
-                    {badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+                  <Icon
+                    size={15}
+                    className={active ? "text-[var(--accent-brand)]" : undefined}
+                    aria-hidden="true"
+                  />
+                  <span>{label}</span>
+                  {id === "generate" &&
+                    (solverPhase === "submitting" ||
+                      solverPhase === "polling") && (
+                      <span
+                        className="h-2 w-2 rounded-full bg-[var(--accent-brand)]"
+                        aria-label="Solver running"
+                      />
+                    )}
+                  {badge && (
+                    <span className="font-mono-tabular inline-flex items-center gap-1 rounded-[var(--r-pill)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--ink-secondary)]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--sem-joint-bar)]" aria-hidden="true" />
+                      {badge}
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
+          </nav>
 
-        {activeTab === "grid" && (
-          <Link
-            to="/admin/timetable/grid"
-            className="btn-secondary !h-[34px] !px-3 !text-[12px] no-underline"
-          >
-            <span>Full-Screen Matrix</span>
-            <ArrowUpRight size={14} aria-hidden="true" />
-          </Link>
-        )}
-      </div>
+          {activeTab === "grid" && (
+            <Link
+              to="/admin/timetable/grid"
+              className="btn-secondary !h-[34px] !px-3 !text-[12px] no-underline"
+            >
+              <span>Full-Screen Matrix</span>
+              <ArrowUpRight size={14} aria-hidden="true" />
+            </Link>
+          )}
+        </div>
+      </AdminPageHeader>
 
       {/* Lazy-Mounted Active Tab Content */}
       <motion.div

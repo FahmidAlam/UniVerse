@@ -41,7 +41,7 @@ As documented across the repository and inspected in source (`CLAUDE.md`, `AGENT
 |---|---|---|---|
 | **Students** | **Flutter Mobile** (`lib/`) | Daily student dashboard (live/next class hero cards), weekly matrix & swipeable day agenda, live room vacancy lookup, faculty directory lookup, semester resources, class cancellation alerts, profile. | **Obsidian Orbit** (`#0B0C0E` + `#FF7A00`, unchanged) |
 | **Teachers / Faculty** | **Flutter Mobile** (`lib/`) | Teaching dashboard (`teacher_code` matching), faculty routine, date-scoped class cancellation & restoration (`ManageClassesScreen` with 2-step notification recovery), room/faculty lookup, resources, profile. | **Obsidian Orbit** (unchanged) |
-| **Administrators & Routine Committee** | **React Web** (`apps/web/`) | Public institutional portal, admin sign-in & invite onboarding, Track 1 Operational Routine Console (live routine CRUD, 2D matrix, CP-SAT generation, `.xlsx` upload & guarded atomic publish), Track 2 Committee Scheduling Workbench (CD1 Course Distribution & R1–R16 policy governance), room/faculty/eligibility/settings config, broadcasts, user whitelisting, academic resources. | **UniVerse Academic Ledger** (Light-first; dark mode deferred) |
+| **Administrators & Routine Committee** | **React Web** (`apps/web/`) | Public institutional portal, admin sign-in & invite onboarding, Track 1 Operational Routine Console (live routine CRUD, 2D matrix, CP-SAT generation, `.xlsx` upload & guarded atomic publish), Track 2 Committee Scheduling Workbench (CD1 Course Distribution & R1–R16 policy governance), room/faculty/eligibility/settings config, broadcasts, user whitelisting, academic resources. | **UniVerse Academic Ledger** — Theme v3 (**X-Grade Carbon Obsidian Dark + Crisp Daylight Light + X-Azure**, Light / Dark / System) |
 | **Public Visitors (Deans, Faculty, Students)** | **React Web** (`apps/web/` `/`) | Scholarly overview of Leading University CSE routine operations, client-side illustrative schedule preview, and clear directional signposting to the Flutter Mobile app for Students/Teachers vs. Admin Sign-In for Committee staff. | **UniVerse Academic Ledger** (Archival Registrar) |
 
 ### 3.2 Retirement of Flutter Web as Primary Admin Surface
@@ -116,17 +116,14 @@ The owner has approved **UniVerse Academic Ledger** as the unified design system
 
 All design tokens live centrally in `apps/web/src/styles/tokens.css` using perceptual `oklch(L C H)` values and safe `color-mix(in oklab, ...)` blending (never `color-mix(in oklch, ...)` on low-chroma neutrals, avoiding Chromium neutral hue drift). Contrast compliance **must be verified over actual opaque composited sRGB foreground/background hex pairs** (not OKLCH lightness differences alone):
 
-1. **Surface Hierarchy (Warm Archival Paper / Daylight Ledger):**
-   - `--bg-canvas`: Recessed archival stone/paper workspace backdrop.
-   - `--bg-surface`: Primary ledger card/table container surface.
-   - `--bg-elevated`: Crisp elevated interactive surface (modals, popovers, active row highlights, sticky headers).
-   - `--border-subtle` / `--border-strong`: Calibrated low-chroma ink alpha hairlines (`1px` structural grid discipline).
-2. **Primary Action & Text Ink:**
-   - **Charcoal Ink** (`--ink-primary`, `--action-primary`): Deep charcoal ink used for high-contrast primary typography and primary CTA buttons (authoritative registrar ink rather than bright neon buttons).
-   - Stepped text hierarchy: `--ink-primary` (headings/values), `--ink-secondary` (labels/body), `--ink-muted` (metadata and dimmed inactive rows, each verified `>= 4.5:1` AA contrast against actual opaque composited sRGB surface hexes).
-3. **Provisional Institutional Accent — Deep Botanical Pine:**
-   - `--accent-pine`: Deep Botanical Pine used sparingly for active navigation indicators, focused input outlines, selected tab markers, and key institutional highlights.
-   - **Provisional Status:** Pending verification against official Leading University institutional branding guidelines. Token isolation in `tokens.css` allows one-line brand calibration without refactoring components.
+1. **4-Layer Near-Achromatic Surface Spine (Full Light + Dark Parity):**
+   - `--bg-canvas`, `--bg-surface`, `--bg-elevated`, and `--bg-raised` across **Crisp Daylight Light** (`C <= 0.004`) and **X-Grade Carbon Obsidian Dark** (`C <= 0.006`).
+   - `--border-subtle` / `--border-default` / `--border-strong`: Calibrated low-chroma ink alpha hairlines (`1px` structural grid discipline) with selective `1px` top specular edge (`--highlight`) on elevated drawers/modals.
+2. **Stepped Neutral Text Ink:**
+   - Stepped neutral ink hierarchy: `--ink-hero` / `--ink-primary` (headings/values), `--ink-secondary` (labels/body), `--ink-muted` (metadata and dimmed inactive rows, each verified `>= 4.5:1` AA contrast against actual opaque composited sRGB surface hexes).
+3. **10-Step X-Azure Brand Scale (`--brand-50`..`--brand-950`, `H = 246°–248°`):**
+   - `--accent-brand` / `--action-primary`: **X-Azure** (`--brand-600` for Light primary CTAs/accents, `--brand-500` for Dark primary CTAs with `#FFFFFF` ink `>= 4.5:1`, and `--brand-300` for Dark links/focus rings), superseding Phase 1A's provisional botanical accent.
+   - **Single Primary Fill Rule:** At most 1 primary CTA per view carries solid `--action-primary` fill; active tabs and segmented controls use raised monochrome surfaces. Token isolation in `tokens.css` allows institutional brand calibration without refactoring components.
 4. **Academic Schedule & Data Visualization Semantics ("Checkbox Off = Gray" Rule):**
    - Verified baseline rows and unflagged states remain calm neutral ink/paper.
    - Semantic tint + hairline border + 3px left accent bar activate **only** for meaningful domain distinctions:
@@ -185,7 +182,7 @@ All design tokens live centrally in `apps/web/src/styles/tokens.css` using perce
 The public surface (`/`, `/login`, `/forgot-password`, `/reset-password`, `/access-required`) serves as UniVerse's institutional front door:
 
 1. **Scholarly Institutional Presence & User-Controlled Timetable Preview (Archival Registrar):**
-   - Present Leading University CSE routine lifecycle clearly using `Source Serif 4` editorial headlines, warm archival paper surfaces, Charcoal Ink typography, Deep Botanical Pine accents, subtle masthead paper grain (`<= 2–3%`), and consistent visual rhyming across ledger borders.
+   - Present Leading University CSE routine lifecycle clearly using `Source Serif 4` editorial headlines, Theme v3 Crisp Daylight Light / X-Grade Carbon Obsidian Dark surfaces, stepped neutral ink typography, X-Azure accents, subtle masthead grain (`<= 2–3%`), and consistent visual rhyming across ledger borders.
    - Replace the existing 3D kinetic `SpatialOrbitStage` with a crisp **user-controlled illustrative landing-page timetable preview** (flat 2D CSS Grid; **no involuntary 4.5s auto-cycling loop**) where visitors explicitly click sample constraint toggles (`Friday P4 Jummah Block`, `R7 Faculty Off-Day`, `6-Slot vs. 7-Slot`, `Section / Faculty / Room` lens) to watch slots reorganize smoothly.
 2. **Public Sandbox Security Boundary:**
    - Public preview interactions on `/` **must operate 100% on curated client-side fixtures**.

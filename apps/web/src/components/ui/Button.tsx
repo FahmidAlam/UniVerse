@@ -1,9 +1,10 @@
+import { CircleNotch } from "@phosphor-icons/react";
 import { cva, type VariantProps } from "class-variance-authority";
 import type { ButtonHTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
 export const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition-[background-color,border-color,color,transform] duration-[var(--dur-in)] ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 rounded-[var(--r-control)] select-none",
+  "touch-manipulation inline-flex items-center justify-center gap-2 whitespace-nowrap font-medium cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition-[background-color,border-color,color,transform] duration-[var(--dur-in)] ease-[var(--ease-out)] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] motion-reduce:transition-none motion-reduce:active:scale-100 rounded-[var(--r-control)] select-none",
   {
     variants: {
       variant: {
@@ -20,7 +21,7 @@ export const buttonVariants = cva(
       },
       size: {
         sm: "h-[32px] px-3 text-[12px]",
-        md: "h-[36px] px-3.5 text-[13px]",
+        md: "h-[36px] px-4 text-[13px]",
         lg: "h-[40px] px-5 text-[13.5px]",
         icon: "h-[36px] w-[36px] p-0",
       },
@@ -34,20 +35,39 @@ export const buttonVariants = cva(
 
 export interface ButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
+    VariantProps<typeof buttonVariants> {
+  loading?: boolean;
+  loadingText?: string;
+}
 
 export function Button({
   className,
   variant,
   size,
   type = "button",
+  loading = false,
+  loadingText,
+  disabled,
+  children,
   ...props
 }: ButtonProps) {
+  const isDisabled = Boolean(disabled || loading);
   return (
     <button
       type={type}
+      disabled={isDisabled}
+      aria-busy={loading || undefined}
       className={cn(buttonVariants({ variant, size }), className)}
       {...props}
-    />
+    >
+      {loading && (
+        <CircleNotch
+          size={14}
+          aria-hidden="true"
+          className="shrink-0 animate-spin motion-reduce:animate-none"
+        />
+      )}
+      {loading && loadingText ? <span>{loadingText}</span> : children}
+    </button>
   );
 }

@@ -24,6 +24,7 @@ import {
   LedgerFilterEmpty,
   LedgerTableSkeleton,
 } from "@/components/ui/AsyncStates";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
@@ -415,34 +416,20 @@ export function RoutineArchiveTab() {
 
       {/* Filter Pills + Quick Has .xlsx Toggle + Search + Refresh */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="group"
-          aria-label="Filter archive records by category"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {filterPills.map((pill) => {
-            const active = filterTab === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                aria-pressed={active}
-                data-testid={`archive-filter-${pill.id}`}
-                onClick={() => setFilterTab(pill.id)}
-                className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-[var(--r-control)] border px-2.5 text-[12.5px] transition-colors",
-                  active
-                    ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                )}
-              >
-                <span>{pill.label}</span>
-                <span className="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
-                  {pill.count}
-                </span>
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <AnimatedTabs<ArchiveFilterTab>
+            value={filterTab}
+            onValueChange={setFilterTab}
+            ariaLabel="Filter archive records by category"
+            idPrefix="archive-filter"
+            variant="pill"
+            tabs={filterPills.map((pill) => ({
+              value: pill.id,
+              label: pill.label,
+              badge: pill.count,
+              testId: `archive-filter-${pill.id}`,
+            }))}
+          />
 
           <button
             type="button"
@@ -450,7 +437,7 @@ export function RoutineArchiveTab() {
             data-testid="archive-filter-has-xlsx"
             onClick={() => setOnlyWithXlsx((prev) => !prev)}
             className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-[var(--r-control)] border px-2.5 text-[12.5px] transition-colors",
+              "inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-[var(--r-control)] border px-2.5 text-[12.5px] transition-colors",
               onlyWithXlsx
                 ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--ink-primary)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
@@ -564,9 +551,13 @@ export function RoutineArchiveTab() {
                   aria-label={`Download ${row.fileName ?? row.objectKey}`}
                   disabled={downloadingId === row.id}
                   onClick={() => void handleDownload(row)}
-                  className="inline-flex h-7 items-center gap-1 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                  className="group inline-flex h-7 items-center gap-1 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                 >
-                  <DownloadSimple size={13} aria-hidden="true" />
+                  <DownloadSimple
+                    size={13}
+                    aria-hidden="true"
+                    className="icon-action-download"
+                  />
                   <span>.xlsx</span>
                 </button>
               )}
@@ -579,9 +570,13 @@ export function RoutineArchiveTab() {
                     setRestoreNote("");
                     setRestoreTarget(row);
                   }}
-                  className="inline-flex h-7 items-center gap-1 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11.5px] font-medium text-[var(--accent-brand)] hover:bg-[var(--surface-hover)]"
+                  className="group inline-flex h-7 items-center gap-1 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11.5px] font-medium text-[var(--accent-brand)] hover:bg-[var(--surface-hover)]"
                 >
-                  <ClockCounterClockwise size={13} aria-hidden="true" />
+                  <ClockCounterClockwise
+                    size={13}
+                    aria-hidden="true"
+                    className="icon-action-archive"
+                  />
                   <span>Restore Version</span>
                 </button>
               )}
@@ -590,12 +585,12 @@ export function RoutineArchiveTab() {
                   type="button"
                   aria-label={`Copy path ${row.objectKey ?? row.fileName}`}
                   onClick={() => handleCopyPath(row.objectKey ?? row.fileName ?? "")}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="group inline-flex h-7 w-7 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   {copiedKey === (row.objectKey ?? row.fileName) ? (
                     <Check size={13} className="text-[var(--accent-brand)]" aria-hidden="true" />
                   ) : (
-                    <Copy size={13} aria-hidden="true" />
+                    <Copy size={13} aria-hidden="true" className="icon-action-copy" />
                   )}
                 </button>
               )}
@@ -668,10 +663,15 @@ export function RoutineArchiveTab() {
           <Button
             variant="secondary"
             size="sm"
+            className="group"
             disabled={downloadingId === selectedItem.id}
             onClick={() => void handleDownload(selectedItem)}
           >
-            <DownloadSimple size={14} aria-hidden="true" />
+            <DownloadSimple
+              size={14}
+              aria-hidden="true"
+              className="icon-action-download"
+            />
             <span>
               {downloadingId === selectedItem.id
                 ? "Downloading…"
@@ -685,13 +685,18 @@ export function RoutineArchiveTab() {
             <Button
               variant="secondary"
               size="sm"
+              className="group"
               data-testid="archive-inspector-restore-btn"
               onClick={() => {
                 setRestoreNote("");
                 setRestoreTarget(selectedItem);
               }}
             >
-              <ClockCounterClockwise size={14} aria-hidden="true" />
+              <ClockCounterClockwise
+                size={14}
+                aria-hidden="true"
+                className="icon-action-archive"
+              />
               <span>Restore Version</span>
             </Button>
           )}
@@ -699,11 +704,12 @@ export function RoutineArchiveTab() {
           <Button
             variant="secondary"
             size="sm"
+            className="group"
             onClick={() =>
               handleCopyPath(selectedItem.objectKey ?? selectedItem.fileName ?? "")
             }
           >
-            <Copy size={14} aria-hidden="true" />
+            <Copy size={14} aria-hidden="true" className="icon-action-copy" />
             <span>Copy Filename / Path</span>
           </Button>
         )}
@@ -900,11 +906,11 @@ export function RoutineArchiveTab() {
         )}
       </section>
 
-      {/* Dynamic Gate D Disclosure / Rollback Policy Footer */}
+      {/* Archive Rollback Policy Footer */}
       <footer className="border-t border-[var(--border-subtle)] pt-3 text-[11.5px] leading-[1.5] text-[var(--ink-muted)]">
         {dataset?.items.some((item) => item.canRestore)
-          ? "1-click PostgreSQL snapshot restore is active via public.restore_routine_version(), preserving prior versions with non-destructive archival."
-          : "1-click PostgreSQL version rollback unlocks in Gate D (Phase 4A-2)."}
+          ? "One-click version restore is active, preserving all prior published schedules in the archive."
+          : "Version rollback becomes available once archive snapshots are enabled."}
       </footer>
     </div>
   ) : null;

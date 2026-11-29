@@ -1,6 +1,12 @@
 import { X } from "@phosphor-icons/react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { motion, useReducedMotion } from "motion/react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  Group,
+  Panel,
+  Separator,
+  type Layout,
+} from "react-resizable-panels";
 import {
   Dialog,
   DialogContent,
@@ -16,7 +22,58 @@ interface MasterDetailShellProps {
   detailSubtitle?: string;
   master: ReactNode;
   detail: ReactNode;
+  storageKey?: string;
   className?: string;
+}
+
+const DEFAULT_STORAGE_KEY = "universe-master-detail-split";
+
+function readStoredLayout(key: string): Layout | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const masterVal = Number(parsed?.master);
+    const inspectorVal = Number(parsed?.inspector);
+    if (
+      Number.isFinite(masterVal) &&
+      Number.isFinite(inspectorVal) &&
+      masterVal >= 48 &&
+      masterVal <= 76 &&
+      inspectorVal >= 24 &&
+      inspectorVal <= 48
+    ) {
+      return { master: masterVal, inspector: inspectorVal };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeStoredLayout(key: string, layout: Layout): void {
+  if (typeof window === "undefined") return;
+  try {
+    const masterVal = layout.master;
+    const inspectorVal = layout.inspector;
+    if (
+      typeof masterVal === "number" &&
+      typeof inspectorVal === "number" &&
+      Number.isFinite(masterVal) &&
+      Number.isFinite(inspectorVal)
+    ) {
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          master: Math.round(masterVal * 10) / 10,
+          inspector: Math.round(inspectorVal * 10) / 10,
+        }),
+      );
+    }
+  } catch {
+    // Ignore storage quota or sandbox errors
+  }
 }
 
 export function MasterDetailShell({
@@ -26,12 +83,13 @@ export function MasterDetailShell({
   detailSubtitle,
   master,
   detail,
+  storageKey = DEFAULT_STORAGE_KEY,
   className,
 }: MasterDetailShellProps) {
   const prefersReducedMotion = useReducedMotion() ?? false;
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(min-width: 1024px)").matches
+      ? window.matchMedia("(min-width: 1100px)").matches
       : true,
   );
 
@@ -39,12 +97,25 @@ export function MasterDetailShell({
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return;
     }
-    const mql = window.matchMedia("(min-width: 1024px)");
+    const mql = window.matchMedia("(min-width: 1100px)");
     const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
     setIsDesktop(mql.matches);
     mql.addEventListener("change", onChange);
     return () => mql.removeEventListener("change", onChange);
   }, []);
+
+  const initialLayout = useMemo(
+    () => readStoredLayout(storageKey),
+    [storageKey],
+  );
+
+  const handleLayoutChanged = useCallback(
+    (layout: Layout, meta?: { isUserInteraction?: boolean }) => {
+      if (meta?.isUserInteraction === false) return;
+      writeStoredLayout(storageKey, layout);
+    },
+    [storageKey],
+  );
 
   const inspectorHeader = (
     <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
@@ -70,47 +141,90 @@ export function MasterDetailShell({
     </div>
   );
 
+  const supportsResizablePanels = typeof ResizeObserver === "function";
+
+  if (isDesktop && detailOpen && supportsResizablePanels) {
+    return (
+      <Group
+        orientation="horizontal"
+        defaultLayout={initialLayout}
+        onLayoutChanged={handleLayoutChanged}
+        data-testid="master-detail-split-group"
+        className={cn("resizable-split-group items-start", className)}
+      >
+        <Panel
+          id="master"
+          defaultSize="64%"
+          minSize="48%"
+          style={{ overflow: "visible" }}
+          className="min-w-0"
+        >
+          <div className="min-w-0 pr-1.5">{master}</div>
+        </Panel>
+
+        <Separator
+          aria-label="Resize detail inspector"
+          data-testid="master-detail-resize-handle"
+          className="resizable-split-separator no-print group relative mx-0.5 flex w-2 shrink-0 cursor-col-resize items-stretch justify-center self-stretch outline-none"
+        >
+          <span
+            aria-hidden="true"
+            className="my-2 w-[1px] rounded-full bg-[var(--border-subtle)] transition-all duration-150 group-hover:w-[2px] group-hover:bg-[var(--accent-brand)] group-focus-visible:w-[2px] group-focus-visible:bg-[var(--accent-brand)] group-data-[separator=active]:w-[2px] group-data-[separator=active]:bg-[var(--accent-brand)]"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 h-8 w-1.5 -translate-y-1/2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] opacity-0 shadow-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[separator=active]:opacity-100"
+          />
+        </Separator>
+
+        <Panel
+          id="inspector"
+          defaultSize="36%"
+          minSize="24%"
+          maxSize="48%"
+          style={{ overflow: "visible" }}
+          className="min-w-0"
+        >
+          <motion.aside
+            aria-label={detailTitle}
+            data-testid="master-detail-inspector"
+            initial={prefersReducedMotion ? false : { opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.19, ease: [0.16, 1, 0.3, 1] }}
+            className="ledger-sheet no-print sticky top-[68px] ml-1.5 flex max-h-[calc(100dvh-84px)] flex-col overflow-hidden"
+          >
+            {inspectorHeader}
+            <div className="flex-1 overflow-y-auto px-5 py-4">{detail}</div>
+          </motion.aside>
+        </Panel>
+      </Group>
+    );
+  }
+
   return (
     <div
       className={cn(
-        "grid grid-cols-1 items-start gap-5",
-        detailOpen && isDesktop
-          ? "lg:grid-cols-[minmax(0,1.22fr)_minmax(340px,460px)]"
+        "min-w-0",
+        isDesktop && detailOpen
+          ? "grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1.22fr)_minmax(340px,460px)]"
           : "",
         className,
       )}
     >
       <div className="min-w-0">{master}</div>
 
-      {/* Desktop 55/45 Docked Right Inspector */}
-      {isDesktop && (
-        <AnimatePresence initial={false}>
-          {detailOpen && (
-            <motion.aside
-              aria-label={detailTitle}
-              data-testid="master-detail-inspector"
-              initial={prefersReducedMotion ? false : { opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={
-                prefersReducedMotion
-                  ? undefined
-                  : {
-                      opacity: 0,
-                      x: 12,
-                      transition: { duration: 0.14, ease: [0.4, 0, 1, 1] },
-                    }
-              }
-              transition={{ duration: 0.19, ease: [0.16, 1, 0.3, 1] }}
-              className="ledger-sheet sticky top-[68px] flex max-h-[calc(100dvh-84px)] flex-col overflow-hidden"
-            >
-              {inspectorHeader}
-              <div className="flex-1 overflow-y-auto px-5 py-4">{detail}</div>
-            </motion.aside>
-          )}
-        </AnimatePresence>
+      {isDesktop && detailOpen && !supportsResizablePanels && (
+        <aside
+          aria-label={detailTitle}
+          data-testid="master-detail-inspector"
+          className="ledger-sheet no-print sticky top-[68px] flex max-h-[calc(100dvh-84px)] flex-col overflow-hidden"
+        >
+          {inspectorHeader}
+          <div className="flex-1 overflow-y-auto px-5 py-4">{detail}</div>
+        </aside>
       )}
 
-      {/* Tablet / Mobile Slide-Over Radix Dialog (< 1024px) */}
+      {/* Tablet / Mobile Slide-Over Radix Dialog (< 1100px) */}
       {!isDesktop && (
         <Dialog
           open={detailOpen}

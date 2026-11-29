@@ -18,6 +18,7 @@ import {
   LedgerTableSkeleton,
   StagedFeatureNotice,
 } from "@/components/ui/AsyncStates";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
@@ -35,6 +36,7 @@ import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   batchSaveFacultyEligibility,
   bulkSetEligibilityStatus,
@@ -563,65 +565,61 @@ export function ManageCourseEligibilityPage() {
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
-        <div>
-          <h1 className="font-editorial text-[26px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Course Eligibility
-          </h1>
-          <p className="mt-1 max-w-[66ch] text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            Faculty-course pairing permissions and priority order used during pre-publish
-            schedule generation.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="group"
-            aria-label="Eligibility view mode"
-            className="inline-flex h-[36px] items-center rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-0.5"
-          >
-            <button
-              type="button"
-              aria-pressed={viewMode === "ledger"}
-              onClick={() => setViewMode("ledger")}
-              className={cn(
-                "h-[30px] rounded-[5px] border px-3 text-[12.5px] font-medium transition-colors",
-                viewMode === "ledger"
-                  ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                  : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
-              )}
+      <AdminPageHeader
+        title="Course Eligibility"
+        subtitle="Faculty-course pairing permissions and priority order used during schedule generation."
+        count={records.length}
+        countLabel="rules"
+        actions={
+          <>
+            <div
+              role="group"
+              aria-label="Eligibility view mode"
+              className="inline-flex h-[36px] items-center rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
             >
-              Flat Ledger
-            </button>
-            <button
-              type="button"
-              aria-pressed={viewMode === "by-faculty"}
-              data-testid="eligibility-assign-by-faculty-tab"
-              onClick={() => setViewMode("by-faculty")}
-              className={cn(
-                "h-[30px] rounded-[5px] border px-3 text-[12.5px] font-medium transition-colors",
-                viewMode === "by-faculty"
-                  ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                  : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
-              )}
-            >
-              Assign by Faculty
-            </button>
-          </div>
+              <button
+                type="button"
+                aria-pressed={viewMode === "ledger"}
+                onClick={() => setViewMode("ledger")}
+                className={cn(
+                  "h-[30px] cursor-pointer rounded-[5px] border px-3 text-[12.5px] font-medium transition-colors",
+                  viewMode === "ledger"
+                    ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                    : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                )}
+              >
+                Flat Ledger
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === "by-faculty"}
+                data-testid="eligibility-assign-by-faculty-tab"
+                onClick={() => setViewMode("by-faculty")}
+                className={cn(
+                  "h-[30px] cursor-pointer rounded-[5px] border px-3 text-[12.5px] font-medium transition-colors",
+                  viewMode === "by-faculty"
+                    ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                    : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                )}
+              >
+                Assign by Faculty
+              </button>
+            </div>
 
-          <Button
-            variant="primary"
-            size="md"
-            onClick={() => {
-              setViewMode("ledger");
-              openInspector("new");
-            }}
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>Add Rule</span>
-          </Button>
-        </div>
-      </header>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => {
+                setViewMode("ledger");
+                openInspector("new");
+              }}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Add Rule</span>
+            </Button>
+          </>
+        }
+      />
 
       {/* Live Coverage Summary Strip */}
       <div
@@ -830,40 +828,18 @@ export function ManageCourseEligibilityPage() {
       ) : (
         <>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Filter eligibility rules"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {filterChips.map((chip) => {
-            const active = filter === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilter(chip.id)}
-                className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-[var(--r-control)] border px-2.5 text-[12.5px] font-medium transition-colors",
-                  active
-                    ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)] shadow-[inset_0_-2px_0_var(--accent-brand)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                )}
-              >
-                <span>{chip.label}</span>
-                <span
-                  className={cn(
-                    "font-mono-tabular text-[11px]",
-                    active ? "text-[var(--ink-secondary)]" : "text-[var(--ink-muted)]",
-                  )}
-                >
-                  {chip.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <AnimatedTabs<EligibilityFilter>
+          value={filter}
+          onValueChange={setFilter}
+          ariaLabel="Filter eligibility rules"
+          idPrefix="eligibility-filter"
+          variant="pill"
+          tabs={filterChips.map((chip) => ({
+            value: chip.id,
+            label: chip.label,
+            badge: chip.count,
+          }))}
+        />
 
         <div className="relative w-full sm:w-[270px]">
           <MagnifyingGlass
@@ -1083,8 +1059,8 @@ export function ManageCourseEligibilityPage() {
             </div>
 
             <StagedFeatureNotice
-              title="Pre-publish validation gate"
-              description="Each faculty acronym and course code pair stays unique. Full course distribution spreadsheet validation opens in a later release."
+              title="Assignment Rules"
+              description="Each faculty acronym and course code pair remains unique across the eligibility matrix."
             />
 
             {selectedRecord && (

@@ -16,6 +16,7 @@ import {
   getInFlightPkceExchange,
   type PkceExchangeOutcome,
 } from "@/features/auth/oauthCallbackHelpers";
+import { fetchOwnProfile } from "@/features/admin/services/profileService";
 import {
   adoptInviteSession,
   extractAndScrubInviteHash,
@@ -67,6 +68,7 @@ interface AuthContextValue {
     password: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
+  refreshProfile: () => Promise<void>;
   enterDevPreview: () => void;
   exitDevPreview: () => void;
 }
@@ -616,6 +618,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void signOut();
   }, [signOut]);
 
+  const refreshProfile = useCallback(async () => {
+    if (isDevPreview) {
+      try {
+        const updated = await fetchOwnProfile(null, true);
+        setProfile({
+          id: updated.id,
+          email: updated.email,
+          role: updated.role,
+          name: updated.name ?? DEV_PREVIEW_PROFILE.name,
+          department: updated.department,
+          teacher_code: updated.teacher_code,
+        });
+      } catch {
+        // Keep current preview profile on transient error
+      }
+      return;
+    }
+    if (!supabase || !profile?.id) return;
+    try {
+      const updated = await fetchOwnProfile(profile.id, false);
+      setProfile({
+        id: updated.id,
+        email: updated.email,
+        role: updated.role,
+        name: updated.name ?? profile.name,
+        department: updated.department,
+        teacher_code: updated.teacher_code,
+      });
+    } catch {
+      // Keep current profile on transient read failure
+    }
+  }, [isDevPreview, profile?.id, profile?.name]);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       status,
@@ -634,6 +669,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sendPasswordReset,
       updateRecoveryPassword,
       signOut,
+      refreshProfile,
       enterDevPreview,
       exitDevPreview,
     }),
@@ -654,6 +690,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sendPasswordReset,
       updateRecoveryPassword,
       signOut,
+      refreshProfile,
       enterDevPreview,
       exitDevPreview,
     ],

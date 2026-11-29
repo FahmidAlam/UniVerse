@@ -155,8 +155,8 @@ export function SchedulingWorkbenchPage() {
           originalFormula: c.original_formula,
           originalCachedValue: c.original_cached_value,
           effectiveValue: String(c.effective_value ?? ""),
-          reason: "Verified committee overlay",
-          author: "Supabase Track 2 Ledger",
+          reason: "Committee course adjustment",
+          author: "Committee Ledger",
           timestamp: activeLiveRevision.acceptedAt,
           revisionVersion: payload.revision_version,
         })),
@@ -183,15 +183,25 @@ export function SchedulingWorkbenchPage() {
     void loadSelectedLiveRevision();
   }, [loadSelectedLiveRevision]);
 
+  const isPreview = mode === "preview";
+  const wantsSamplePreview =
+    isDevPreview && searchParams.get("workbench") === "sample";
+
+  useEffect(() => {
+    if (wantsSamplePreview && mode !== "preview") {
+      setMode("preview");
+    }
+  }, [wantsSamplePreview, mode, setMode]);
+
   const selectStage = (stage: WorkbenchStageId, row?: number) => {
-    setSearchParams({ stage }, { replace: false });
+    const next = new URLSearchParams(searchParams);
+    next.set("stage", stage);
+    setSearchParams(next, { replace: false });
     if (typeof row === "number") {
       setHighlightRow(row);
       setSelectedRowNumber(row);
     }
   };
-
-  const isPreview = mode === "preview";
   const headerRevision = isPreview ? previewRevision : activeLiveRevision;
   const headerFreshness = isPreview
     ? previewArtifactFreshness
@@ -218,7 +228,7 @@ export function SchedulingWorkbenchPage() {
       {!isPreview && probeQuery.isLoading ? (
         <LedgerTableSkeleton
           rows={5}
-          label="Verifying Track 2 distribution capability gates"
+          label="Loading committee scheduling workspace"
         />
       ) : (
         <motion.div

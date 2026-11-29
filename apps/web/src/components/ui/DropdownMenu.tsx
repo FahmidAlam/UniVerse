@@ -16,7 +16,7 @@ export function DropdownMenuContent({
       <DropdownMenuPrimitive.Content
         sideOffset={sideOffset}
         className={cn(
-          "ledger-popover z-50 min-w-[232px] p-1.5 text-[13px] text-[var(--ink-primary)]",
+          "ledger-popover popover-origin-motion z-50 min-w-[232px] p-1.5 text-[13px] text-[var(--ink-primary)]",
           className,
         )}
         {...props}

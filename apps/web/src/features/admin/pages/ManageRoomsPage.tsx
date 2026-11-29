@@ -22,6 +22,7 @@ import {
   LedgerTableSkeleton,
   StagedFeatureNotice,
 } from "@/components/ui/AsyncStates";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -35,6 +36,7 @@ import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   DaySlotMatrixPicker,
   type SlotMatrixEntry,
@@ -53,7 +55,6 @@ import {
   type TimetableRoomRecord,
 } from "@/features/admin/services/roomsService";
 import { useAuth } from "@/features/auth/AuthProvider";
-import { cn } from "@/lib/utils";
 
 type RoomFilter = "all" | "labs" | "gallery" | "active" | "inactive";
 
@@ -453,16 +454,15 @@ export function ManageRoomsPage() {
               })
             }
           />
-          <span
-            className={cn(
-              "font-mono-tabular text-[12px] font-medium",
-              r.is_active
-                ? "text-[var(--ink-primary)]"
-                : "text-[var(--ink-muted)]",
-            )}
-          >
-            {r.is_active ? "Active" : "Inactive"}
-          </span>
+          {!r.is_active ? (
+            <Badge tone="neutral" mono>
+              Inactive
+            </Badge>
+          ) : (
+            <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
+              —
+            </span>
+          )}
         </div>
       ),
     },
@@ -494,6 +494,23 @@ export function ManageRoomsPage() {
 
   return (
     <div className="flex flex-col gap-5">
+      <AdminPageHeader
+        title="Room & Lab Pools"
+        subtitle="Manage lecture rooms, gallery halls, computer labs, capacities, and availability for semester scheduling."
+        count={rooms.length}
+        countLabel="rooms"
+        actions={
+          <Button
+            variant="primary"
+            size="md"
+            onClick={() => openInspector("new")}
+          >
+            <Plus size={15} aria-hidden="true" />
+            <span>Add Room</span>
+          </Button>
+        }
+      />
+
       {isDevPreview && (
         <div
           role="status"
@@ -551,49 +568,21 @@ export function ManageRoomsPage() {
             />
           </div>
 
-          <div
-            role="group"
-            aria-label="Filter rooms"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {(
-              [
-                { key: "all", label: `All (${filterCounts.all})` },
-                { key: "labs", label: `Labs (${filterCounts.labs})` },
-                { key: "gallery", label: `Gallery (${filterCounts.gallery})` },
-                { key: "active", label: `Active (${filterCounts.active})` },
-                { key: "inactive", label: `Inactive (${filterCounts.inactive})` },
-              ] as const
-            ).map((opt) => {
-              const active = filter === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setFilter(opt.key)}
-                  className={cn(
-                    "h-[36px] rounded-[var(--r-control)] border px-3 font-mono-tabular text-[12px] transition-colors whitespace-nowrap",
-                    active
-                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+          <AnimatedTabs<RoomFilter>
+            value={filter}
+            onValueChange={setFilter}
+            ariaLabel="Filter rooms"
+            idPrefix="rooms-filter"
+            variant="pill"
+            tabs={[
+              { value: "all", label: `All (${filterCounts.all})` },
+              { value: "labs", label: `Labs (${filterCounts.labs})` },
+              { value: "gallery", label: `Gallery (${filterCounts.gallery})` },
+              { value: "active", label: `Active (${filterCounts.active})` },
+              { value: "inactive", label: `Inactive (${filterCounts.inactive})` },
+            ]}
+          />
         </div>
-
-        <Button
-          variant="primary"
-          size="md"
-          onClick={() => openInspector("new")}
-        >
-          <Plus size={15} aria-hidden="true" />
-          <span>Add Room</span>
-        </Button>
       </div>
 
       {/* Main Master-Detail Workspace */}
@@ -920,8 +909,8 @@ export function ManageRoomsPage() {
               </div>
             ) : (
               <StagedFeatureNotice
-                title="Staged Policy Rules (R10/R11 Window Matrix & R14 Term Pools)"
-                description="Declared lab availability matrices and term-specific room pool overrides remain staged pending Stage 5A database schema promotion and are omitted from room writes."
+                title="Extended Room Availability Windows"
+                description="Custom lab time-slot availability windows and term-specific room pools are not enabled on this environment and are omitted when saving."
               />
             )}
 

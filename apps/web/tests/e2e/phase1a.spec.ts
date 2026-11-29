@@ -106,7 +106,7 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 1A E2E & Visual Verificati
     await page.waitForTimeout(1200);
     expect(await previewSection.innerText()).toBe(beforePauseText);
 
-    await page.getByRole("button", { name: "Faculty" }).click();
+    await previewSection.getByRole("button", { name: "Faculty", exact: true }).click();
     await expect(page.getByText("Faculty EBH", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "7-Slot" }).click();
@@ -293,13 +293,15 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 1A E2E & Visual Verificati
     await expectNoHorizontalOverflow(page, "Admin Dashboard 390x844");
     await saveScreenshot(page, "10_admin_dashboard_390x844.png", true);
 
-    // Fail-closed Scheduling Workbench stub verification
+    // Fail-closed Scheduling Workbench verification
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/admin/scheduling", { waitUntil: "networkidle" });
     await expect(
-      page.getByRole("heading", { level: 2, name: "5-Stage Scheduling Workbench" }),
+      page.getByRole("heading", { level: 1, name: "Committee Scheduling Workbench" }),
     ).toBeVisible();
-    await expect(page.locator("main").getByText("Locked · Gates A–D")).toBeVisible();
+    await expect(
+      page.getByTestId("workbench-service-unavailable-notice"),
+    ).toBeVisible();
     await saveScreenshot(page, "11_admin_scheduling_locked_1440x900.png", true);
 
     expect(pageErrors).toEqual([]);
@@ -318,10 +320,10 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 1A E2E & Visual Verificati
     const { pageErrors, consoleErrors } = attachErrorAndNetworkWatchers(page);
 
     await page.goto("/", { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: "Room" }).click();
+    await page.getByRole("button", { name: "Room", exact: true }).click();
     await expect(page.getByText("Lab ACL-1", { exact: true })).toBeVisible();
 
-    await page.getByRole("link", { name: "Admin Sign In" }).click();
+    await page.getByRole("banner").getByRole("link", { name: "Admin Sign In" }).click();
     await expect(
       page.getByRole("heading", { name: "Administrator Sign In" }),
     ).toBeVisible();

@@ -22,6 +22,7 @@ import {
   LedgerFilterEmpty,
   LedgerTableSkeleton,
 } from "@/components/ui/AsyncStates";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -34,6 +35,7 @@ import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   CONSECUTIVE_WEEKEND_PAIRS,
   bulkSetSectionPoliciesActive,
@@ -402,16 +404,16 @@ export function ManageBatchesPage() {
       id: "is_active",
       header: "Status",
       accessor: (s) => (s.is_active ? "Active" : "Inactive"),
-      cell: (s) => (
-        <span
-          className={cn(
-            "font-mono-tabular text-[12px] font-medium",
-            s.is_active ? "text-[var(--sem-lab-ink)]" : "text-[var(--ink-muted)]",
-          )}
-        >
-          {s.is_active ? "Active" : "Inactive"}
-        </span>
-      ),
+      cell: (s) =>
+        s.is_active ? (
+          <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
+            —
+          </span>
+        ) : (
+          <Badge tone="neutral" mono>
+            Inactive
+          </Badge>
+        ),
     },
   ];
 
@@ -520,28 +522,25 @@ export function ManageBatchesPage() {
             />
             <div>
               <strong className="font-semibold text-[var(--ink-primary)]">
-                Staged Catalog · Read-Only Reference Derived From Active Published Routine
+                Read-Only Batch &amp; Section Reference · Derived From Active Published Routine
               </strong>
               <p className="mt-0.5 text-[12px]">
-                Native cohort and section management await Stage 5A database table
-                promotion (`section_policies`). Rows below are derived read-only.
+                Batch and section editing is not enabled on this environment. Entries
+                below are derived read-only from published schedules.
               </p>
             </div>
           </div>
           <Badge tone="neutral" mono>
-            Staged · No DB
+            Read-Only
           </Badge>
         </div>
 
-        <header className="border-b border-[var(--border-subtle)] pb-4">
-          <h1 className="font-editorial text-[24px] font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-            Batches &amp; Sections Reference
-          </h1>
-          <p className="mt-1 max-w-[66ch] text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
-            Active student batches, single and joint (<span className="font-mono-tabular">B+C</span>)
-            sections, semesters, and weekly slot totals derived from published schedules.
-          </p>
-        </header>
+        <AdminPageHeader
+          title="Batches & Sections Reference"
+          subtitle="Active student batches, single and joint (B+C) sections, semesters, and weekly slot totals derived from published schedules."
+          count={derivedCohorts.length}
+          countLabel="sections"
+        />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -651,6 +650,37 @@ export function ManageBatchesPage() {
 
   return (
     <div className="flex flex-col gap-5" data-testid="live-section-policies-page">
+      <AdminPageHeader
+        title="Batches & Sections"
+        subtitle="Manage student cohorts, joint sections, calendar systems, headcounts, and section weekend overrides."
+        count={sections.length}
+        countLabel="sections"
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="md"
+              data-testid="seed-sections-from-routine-btn"
+              loading={seedMutation.isPending}
+              loadingText="Importing..."
+              onClick={() => seedMutation.mutate()}
+            >
+              <Sparkle size={15} aria-hidden="true" />
+              <span>Seed from Active Routine</span>
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              data-testid="add-section-policy-btn"
+              onClick={() => openInspector("new")}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>Add Section</span>
+            </Button>
+          </>
+        }
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <div className="relative flex w-full max-w-[260px] items-center">
@@ -670,56 +700,20 @@ export function ManageBatchesPage() {
             />
           </div>
 
-          <div role="group" aria-label="Filter sections" className="flex flex-wrap gap-1.5">
-            {(
-              [
-                { key: "all", label: `All (${filterCounts.all})` },
-                { key: "bi_semester", label: `Bi-Sem (${filterCounts.bi_semester})` },
-                { key: "trimester", label: `Trimester (${filterCounts.trimester})` },
-                { key: "overridden", label: `R1 Overridden (${filterCounts.overridden})` },
-                { key: "joint", label: `Joint B+C (${filterCounts.joint})` },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                aria-pressed={filter === opt.key}
-                onClick={() => setFilter(opt.key)}
-                className={cn(
-                  "h-[36px] rounded-[var(--r-control)] border px-3 font-mono-tabular text-[12px] transition-colors whitespace-nowrap",
-                  filter === opt.key
-                    ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            size="md"
-            data-testid="seed-sections-from-routine-btn"
-            disabled={seedMutation.isPending}
-            onClick={() => seedMutation.mutate()}
-          >
-            <Sparkle size={15} aria-hidden="true" />
-            <span>
-              {seedMutation.isPending ? "Importing..." : "Seed from Active Routine"}
-            </span>
-          </Button>
-          <Button
-            variant="primary"
-            size="md"
-            data-testid="add-section-policy-btn"
-            onClick={() => openInspector("new")}
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>Add Section</span>
-          </Button>
+          <AnimatedTabs
+            value={filter}
+            onValueChange={setFilter}
+            ariaLabel="Filter sections"
+            idPrefix="sections-filter"
+            variant="pill"
+            tabs={[
+              { value: "all", label: `All (${filterCounts.all})` },
+              { value: "bi_semester", label: `Bi-Sem (${filterCounts.bi_semester})` },
+              { value: "trimester", label: `Trimester (${filterCounts.trimester})` },
+              { value: "overridden", label: `Custom Weekend (${filterCounts.overridden})` },
+              { value: "joint", label: `Joint B+C (${filterCounts.joint})` },
+            ]}
+          />
         </div>
       </div>
 
@@ -733,7 +727,7 @@ export function ManageBatchesPage() {
               ? `Batch ${selectedSection.batch}-${selectedSection.section}`
               : "Section Details"
         }
-        detailSubtitle="Calendar system, headcount, and R1 consecutive 2-day weekend override"
+        detailSubtitle="Calendar system, headcount, and 2-day weekend policy override"
         master={
           sections.length === 0 ? (
             <LedgerEmptyState

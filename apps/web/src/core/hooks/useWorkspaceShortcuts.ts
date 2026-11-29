@@ -20,12 +20,23 @@ function isEditableElement(target: EventTarget | null): boolean {
 /**
  * Registers `/` to focus the active filter search input and `Escape` for
  * contextual inspector/drawer dismissal without adding external shortcut deps.
+ * Also marks the active input with `data-page-search="true"` so AdminShell's
+ * global `/` Quick-Jump defers cleanly when a page owns search.
  */
 export function useWorkspaceShortcuts({
   searchInputRef,
   onEscape,
   enabled = true,
 }: UseWorkspaceShortcutsOptions): void {
+  useEffect(() => {
+    const el = searchInputRef?.current;
+    if (!enabled || !el) return;
+    el.dataset.pageSearch = "true";
+    return () => {
+      delete el.dataset.pageSearch;
+    };
+  }, [enabled, searchInputRef]);
+
   useEffect(() => {
     if (!enabled) return;
 

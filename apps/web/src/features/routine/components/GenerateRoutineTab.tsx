@@ -27,6 +27,10 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/Dialog";
+import { HoldToConfirmButton } from "@/components/ui/HoldToConfirmButton";
+import { celebrateMilestone } from "@/shared/lib/celebrateMilestone";
+import { IntersectingRings } from "@/components/ui/IntersectingRings";
+import { RulerSlider } from "@/components/ui/RulerSlider";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import { fetchFaculty } from "@/features/admin/services/facultyService";
@@ -60,6 +64,7 @@ import {
   isRoutineTeacherCodesLive,
 } from "@/features/routine/services/routineService";
 import {
+  DEFAULT_SOLVE_TIME_LIMIT_S,
   downloadJobWorkbook,
   EngineJobError,
   extractOutcomeDiagnostics,
@@ -184,6 +189,7 @@ export function GenerateRoutineTab({
     readSessionJobId(),
   );
   const [isCheckingJobStatus, setIsCheckingJobStatus] = useState(false);
+  const [timeLimitS, setTimeLimitS] = useState<number>(DEFAULT_SOLVE_TIME_LIMIT_S);
   const [importFacultyModalOpen, setImportFacultyModalOpen] = useState(false);
   const [roomPoolModalOpen, setRoomPoolModalOpen] = useState(false);
   const [scannedWorkbookTeachers, setScannedWorkbookTeachers] = useState<
@@ -377,6 +383,22 @@ export function GenerateRoutineTab({
     [candidateResult, coTeacherStorageLive],
   );
 
+  const celebratedValidationJobsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (
+      !jobId ||
+      !candidateResult ||
+      validationError !== null ||
+      candidateResult.validation?.ok !== true
+    ) {
+      return;
+    }
+    if (celebratedValidationJobsRef.current.has(jobId)) return;
+    celebratedValidationJobsRef.current.add(jobId);
+    celebrateMilestone("validation");
+  }, [candidateResult, jobId, validationError]);
+
   const canPublish = useMemo(() => {
     if (!candidateResult) return false;
     if (candidateResult.rows.length === 0) return false;
@@ -492,6 +514,7 @@ export function GenerateRoutineTab({
       const { job_id } = await submitGenerationJob({
         file: activeFile,
         configJson,
+        timeLimitS,
         signal: abortCtrl.signal,
       });
 
@@ -696,6 +719,7 @@ export function GenerateRoutineTab({
       });
       setPublishResult(outcome);
       setPublishStep("done");
+      celebrateMilestone("publish");
       void queryClient.invalidateQueries({ queryKey: ["admin-routines"] });
       void queryClient.invalidateQueries({
         queryKey: ["admin-routine-active-version"],
@@ -872,8 +896,8 @@ export function GenerateRoutineTab({
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={gateCSummary.policySnapshotActive ? "theory" : "neutral"} mono>
                 {gateCSummary.policySnapshotActive
-                  ? "R1–R16 Policy Active"
-                  : "Legacy Baseline Mode"}
+                  ? "Departmental Rules Active"
+                  : "Standard Baseline Mode"}
               </Badge>
               <span className="font-mono-tabular text-[var(--ink-secondary)]">
                 Weekend: {gateCSummary.defaultSectionWeekend.join(" + ")} ·{" "}
@@ -886,8 +910,8 @@ export function GenerateRoutineTab({
                 mono
               >
                 {gateCSummary.allowSessionalAcrossBreak
-                  ? "D5 Break Crossing: On"
-                  : "D5 Break Crossing: Off"}
+                  ? "Lab Across Break: On"
+                  : "Lab Across Break: Off"}
               </Badge>
             </div>
             <Link
@@ -999,6 +1023,7 @@ export function GenerateRoutineTab({
           <>
         {/* Accessible Drag & Drop / File Picker */}
         <div
+          data-dragging={isDraggingXlsx ? "true" : "false"}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDraggingXlsx(true);
@@ -1010,9 +1035,9 @@ export function GenerateRoutineTab({
             void handleWorkbookFile(e.dataTransfer.files?.[0]);
           }}
           className={cn(
-            "flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-dashed px-4 py-4 transition-colors",
+            "dropzone-tactile flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-dashed px-4 py-4",
             isDraggingXlsx
-              ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]/60"
+              ? "border-[var(--accent-brand)]"
               : "border-[var(--border-control)] bg-[var(--bg-surface)]",
           )}
         >
@@ -1171,6 +1196,21 @@ export function GenerateRoutineTab({
         </div>
           </>
         )}
+
+        <div className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+          <RulerSlider
+            id="solver-time-limit-input"
+            label="Solver Time Limit"
+            unit="sec"
+            min={30}
+            max={300}
+            step={15}
+            majorEvery={4}
+            value={timeLimitS}
+            disabled={isBusy}
+            onChange={setTimeLimitS}
+          />
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
@@ -1409,10 +1449,22 @@ export function GenerateRoutineTab({
         <section
           aria-label="CP-SAT solver execution timeline"
           data-testid="solver-timeline-panel"
-          className="ledger-card space-y-4 p-5"
+          data-tone={
+            solverPhase === "error"
+              ? "conflict"
+              : solverPhase === "done"
+                ? "healthy"
+                : reconnectingInfo
+                  ? "warning"
+                  : undefined
+          }
+          className="ledger-card state-tone-surface space-y-4 p-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
+              {isBusy && (
+                <IntersectingRings size={30} active={isBusy} />
+              )}
               <h3 className="text-[15px] font-semibold text-[var(--ink-primary)]">
                 Solver Execution Status
               </h3>
@@ -1840,10 +1892,15 @@ export function GenerateRoutineTab({
                 type="button"
                 variant="secondary"
                 size="sm"
+                className="group"
                 disabled={!candidateResult.has_workbook || isDownloadingXlsx}
                 onClick={() => void handleDownloadWorkbook()}
               >
-                <DownloadSimple size={15} aria-hidden="true" />
+                <DownloadSimple
+                  size={15}
+                  aria-hidden="true"
+                  className="icon-action-download"
+                />
                 <span>
                   {isDownloadingXlsx ? "Downloading..." : "Download .xlsx"}
                 </span>
@@ -2012,25 +2069,28 @@ export function GenerateRoutineTab({
             >
               Cancel
             </Button>
-            <Button
-              type="button"
+            <HoldToConfirmButton
               variant="primary"
               size="md"
+              holdDurationMs={800}
+              data-testid="generate-confirm-publish-btn"
+              label={
+                publishStep === "uploading" ||
+                publishStep === "publishing" ||
+                publishStep === "recording"
+                  ? "Publishing..."
+                  : "Publish Now"
+              }
+              holdingLabel="Keep holding to publish…"
+              confirmedLabel="Publishing…"
+              cancelHint="Hold 0.8s or press Enter"
               disabled={
                 publishStep === "uploading" ||
                 publishStep === "publishing" ||
                 publishStep === "recording"
               }
-              onClick={() => void handleConfirmPublish()}
-            >
-              <span>
-                {publishStep === "uploading" ||
-                publishStep === "publishing" ||
-                publishStep === "recording"
-                  ? "Publishing..."
-                  : "Publish Now"}
-              </span>
-            </Button>
+              onConfirm={handleConfirmPublish}
+            />
           </div>
         </DialogContent>
       </Dialog>

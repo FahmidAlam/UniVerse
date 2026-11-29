@@ -10,6 +10,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import {
   LedgerEmptyState,
   LedgerErrorRecovery,
@@ -40,7 +41,6 @@ import {
   updateRoutineSlot,
 } from "@/features/routine/services/routineService";
 import type { RoutineRow, RoutineWriteInput } from "@/features/routine/types";
-import { cn } from "@/lib/utils";
 
 type ScopeFilter = "all" | "cse" | "service" | "inactive";
 
@@ -335,39 +335,20 @@ export function ManagePublishedTab() {
       {/* Connected Filter Toolbar */}
       <div className="ledger-card flex flex-col gap-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div
-            role="tablist"
-            aria-label="Filter routine rows by category"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {(
-              [
-                { key: "all", label: `All (${counts.all})` },
-                { key: "cse", label: `CSE Routine (${counts.cse})` },
-                { key: "service", label: `Service Courses (${counts.service})` },
-                { key: "inactive", label: `Inactive (${counts.inactive})` },
-              ] as const
-            ).map((opt) => {
-              const active = scopeFilter === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setScopeFilter(opt.key)}
-                  className={cn(
-                    "font-mono-tabular h-[32px] rounded-[6px] border px-3 text-[12px] whitespace-nowrap transition-colors",
-                    active
-                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+          <AnimatedTabs<ScopeFilter>
+            idPrefix="published-scope-filter"
+            ariaLabel="Filter routine rows by category"
+            variant="pill"
+            value={scopeFilter}
+            onValueChange={setScopeFilter}
+            className="flex-wrap"
+            tabs={[
+              { value: "all", label: "All", badge: counts.all },
+              { value: "cse", label: "CSE Routine", badge: counts.cse },
+              { value: "service", label: "Service Courses", badge: counts.service },
+              { value: "inactive", label: "Inactive", badge: counts.inactive },
+            ]}
+          />
 
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
@@ -376,7 +357,8 @@ export function ManagePublishedTab() {
             <Button
               variant="secondary"
               size="sm"
-              disabled={routinesQuery.isFetching}
+              loading={routinesQuery.isFetching}
+              loadingText="Refreshing..."
               onClick={() => void routinesQuery.refetch()}
             >
               <ArrowsClockwise

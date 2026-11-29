@@ -81,7 +81,7 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
 
     expect(screen.queryByTestId("dev-preview-banner")).toBeNull();
     expect(screen.queryByTestId("empty-eligibility-warning")).toBeNull();
-    expect(document.body.textContent).toContain("4 of 4 stages configured");
+    expect(document.body.textContent).toContain("4 of 4 baseline categories present");
     expect(document.body.textContent).toContain("30 configured");
     expect(document.body.textContent).toContain("142 eligibility records");
   });
@@ -193,12 +193,14 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
       </MemoryRouter>,
     );
 
-    expect(screen.getByTestId("dashboard-batch-load-chart").textContent).toContain(
-      "No active routine slots published yet.",
+    expect(screen.getByTestId("dashboard-daily-load-chart").textContent).toContain(
+      "No active routine entries published yet.",
     );
-    expect(
-      screen.getByTestId("dashboard-room-breakdown-chart").textContent,
-    ).toContain("0 rooms configured in baseline inventory.");
+
+    fireEvent.click(screen.getByRole("tab", { name: "By Batch" }));
+    expect(screen.getByTestId("dashboard-batch-load-chart").textContent).toContain(
+      "No active routine entries published yet.",
+    );
 
     rerender(
       <MemoryRouter>
@@ -208,9 +210,13 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
               { batch: "60", slots: 18 },
               { batch: "61", slots: 16 },
             ],
-            roomCategorySummary: [
-              { category: "Lecture", active: 12, inactive: 2, total: 14 },
-              { category: "Lab", active: 6, inactive: 0, total: 6 },
+            dailySlotLoadSummary: [
+              { day: "Sunday", shortDay: "Sun", slots: 18 },
+              { day: "Monday", shortDay: "Mon", slots: 16 },
+            ],
+            roomLoadSummary: [
+              { room: "RAB-302", classes: 12 },
+              { room: "ACL-1", classes: 6 },
             ],
           })}
           isLoading={false}
@@ -223,16 +229,11 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
 
     expect(
       screen.getByTestId("dashboard-batch-load-chart").textContent,
-    ).not.toContain("No active routine slots published yet.");
-    expect(
-      screen.getByTestId("dashboard-room-breakdown-chart").textContent,
-    ).not.toContain("0 rooms configured in baseline inventory.");
-    expect(document.body.textContent).toContain(
-      "Weekly Published Slot Load by Batch",
-    );
-    expect(document.body.textContent).toContain(
-      "Configured Room Inventory Breakdown",
-    );
+    ).not.toContain("No active routine entries published yet.");
+    expect(document.body.textContent).toContain("Scheduled Entries by Batch");
+
+    fireEvent.click(screen.getByRole("tab", { name: "By Room" }));
+    expect(document.body.textContent).toContain("Scheduled Classes by Room");
 
     rerender(
       <MemoryRouter>
@@ -261,9 +262,11 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
       </MemoryRouter>,
     );
 
-    expect(document.body.textContent).toContain("Gates A–D Live");
-    expect(document.body.textContent).toContain("Stage 5A Live");
-    expect(document.body.textContent).toContain("Stage 5C Live");
+    expect(document.body.textContent).toContain("Latest Solver Run");
+    expect(document.body.textContent).toContain("Governance & Campus Communications");
+    expect(document.body.textContent).not.toContain("Track 2 & Feature Governance");
+    expect(document.body.textContent).not.toContain("Gates A–D Live");
+    expect(document.body.textContent).not.toContain("Live Persisted");
     expect(document.body.textContent).not.toContain("Staged · No DB");
   });
 });

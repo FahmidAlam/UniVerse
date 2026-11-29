@@ -225,7 +225,7 @@ describe("UploadRoutineTab, RoutineArchiveTab v2a preview & Gate A/B badge", () 
     expect(await screen.findByTestId("routine-archive-view")).toBeTruthy();
   });
 
-  it("renders Gates A–B Live · C–D Locked when probe unlocks A & B, and Locked · Gates A–D otherwise", async () => {
+  it("renders Scheduling Workbench status badge cleanly in plain language without Gate A-D jargon", async () => {
     probeMock.mockResolvedValueOnce(
       resolveLiveSchedulingGates({
         supabaseConfigured: true,
@@ -241,7 +241,7 @@ describe("UploadRoutineTab, RoutineArchiveTab v2a preview & Gate A/B badge", () 
 
     await waitFor(() => {
       expect(screen.getByTestId("track2-workbench-gate-badge").textContent).toContain(
-        "Gates A–B Live · C–D Locked",
+        "Partial",
       );
     });
 
@@ -262,7 +262,7 @@ describe("UploadRoutineTab, RoutineArchiveTab v2a preview & Gate A/B badge", () 
 
     await waitFor(() => {
       expect(screen.getByTestId("track2-workbench-gate-badge").textContent).toContain(
-        "Locked · Gates A–D",
+        "Unavailable",
       );
     });
 
@@ -292,7 +292,7 @@ describe("UploadRoutineTab, RoutineArchiveTab v2a preview & Gate A/B badge", () 
 
     await waitFor(() => {
       expect(screen.getByTestId("track2-workbench-gate-badge").textContent).toContain(
-        "Gates A–D Live",
+        "Ready",
       );
     });
   });

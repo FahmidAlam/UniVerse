@@ -366,7 +366,7 @@ This document provides a comprehensive, complete index of all folders and files 
 
 ## 📖 Governance, Skills & Documentation
 
-### Agent Skills (`.agents/skills/` — 13 Active Skills)
+### Agent Skills (`.agents/skills/` — 16 Active Skills)
 - `.agents/skills/system-security-and-hardening/` — Zero-trust Auth/PKCE/invite-bridge, Edge Functions, Postgres `SET search_path = ''` + RLS, Storage bounds, 2027 `sb_` API keys, untrusted `.xlsx` preflight & FastAPI `429`/CORS, CSP `_headers`, and CI secret hygiene.
 - `.agents/skills/backend-evolution-and-resilience/` — Expand–contract SQL migrations, `supabase/reconciliation/` rollbacks, 4-layer serialization contracts, durable Postgres solver jobs, direct Storage downloads, and pure `engine/` domain boundaries.
 - `.agents/skills/fullstack-verification-and-ci/` — Targeted Vitest/Playwright/pytest/Deno/SQL/Flutter verification matrix, Dart↔Python fixture parity, and 5-job CI / pre-commit leak checks.
@@ -380,6 +380,9 @@ This document provides a comprehensive, complete index of all folders and files 
 - `.agents/skills/flutter-interaction-motion/` — Governs Flutter Mobile (`lib/`) micro-interactions, `AppMotion` durations, press compression, and reduced-motion stops.
 - `.agents/skills/accessibility-performance/` — Governs Flutter Mobile (`lib/`) WCAG AA contrast ratios, `Semantics`, keyboard focus traversal, and rebuild minimization.
 - `.agents/skills/visual-ui-qa/` — Governs dual-client visual review, Playwright/DevTools inspection (`apps/web/`), and widget/golden baselines (`lib/`).
+- `.agents/skills/universe-web-landing-storytelling/` — Governs public `/` 5-act storyboard, Architectural U-Bridge `LedgerMark`, personalized hero/bento/topology craft, and placeholder team colophon in `apps/web/`.
+- `.agents/skills/universe-web-dashboard-telemetry/` — Governs `/admin/dashboard` dynamic widgets, verified 9-field metric contracts (Room Coverage, Configured Inputs Present), and native Recharts v3 keyboard readout in `apps/web/`.
+- `.agents/skills/universe-web-tactile-interactions/` — Governs shared `motion/react` tokens, CSP-safe WAAPI View Transitions theme toggle, `AnimatedTabs` vs. `<NavLink>`, `StatefulButton`/`RulerSlider`, active-solver `IntersectingRings`, `/` quick-search, and 3-zone `/admin/profile` in `apps/web/`.
 
 ### Documentation Files (`docs/`)
 - `docs/backend/README.md` — Authoritative 5-file Backend Architecture & NotebookLM Reference Pack index (`2026-11-24`, zero-secret/zero-PII).

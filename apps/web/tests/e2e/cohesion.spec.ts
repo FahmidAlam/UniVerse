@@ -104,12 +104,13 @@ test.describe("UniVerse Academic Ledger — Admin UX Cohesion & Phase 4B Fixes",
       }),
     );
 
-    // 1. Dashboard: Lifecycle Strip + Daily Slot Load Chart + Expanded Sidebar
+    // 1. Dashboard: KPI Strip, Room Coverage Ring & Distribution Readout + Expanded Sidebar
     await page.goto("/admin/dashboard?preview=admin", {
       waitUntil: "networkidle",
     });
-    await expect(page.getByTestId("dashboard-lifecycle-strip")).toBeVisible();
-    await expect(page.getByTestId("dashboard-daily-load-chart")).toBeVisible();
+    await expect(page.getByTestId("dashboard-kpi-strip")).toBeVisible();
+    await expect(page.getByTestId("room-coverage-ring")).toBeVisible();
+    await expect(page.getByTestId("distribution-readout-strip")).toBeVisible();
     const sidebar = page.getByTestId("desktop-admin-sidebar");
     await expect(sidebar).toHaveAttribute("data-collapsed", "false");
     await saveScreenshot(page, "01_sidebar_expanded_dashboard_1440x900.png");
@@ -189,25 +190,24 @@ test.describe("UniVerse Academic Ledger — Admin UX Cohesion & Phase 4B Fixes",
     await page.getByRole("tab", { name: "Optimization Weights" }).click();
     await expect(page.getByTestId("weight-bar-different_days")).toBeVisible();
 
-    // 7. Staged Courses & Batches: Read-only derived reference views (zero writable inputs)
+    // 7. Gate C Courses & Batches: Live Course Catalog & Section Policy workspaces
     await page.goto("/admin/timetable/courses?preview=admin", {
       waitUntil: "networkidle",
     });
-    await expect(page.getByTestId("staged-courses-banner")).toBeVisible();
-    await expect(page.locator("input:not([type='search'])")).toHaveCount(0);
-    await saveScreenshot(page, "06_staged_courses_reference_1440x900.png");
+    await expect(page.getByTestId("live-catalog-courses-page")).toBeVisible();
+    await expect(page.getByTestId("add-catalog-course-btn")).toBeVisible();
+    await saveScreenshot(page, "06_live_catalog_courses_1440x900.png");
 
     await page.goto("/admin/timetable/batches?preview=admin", {
       waitUntil: "networkidle",
     });
-    await expect(page.getByTestId("staged-batches-banner")).toBeVisible();
-    await expect(page.locator("input:not([type='search'])")).toHaveCount(0);
+    await expect(page.getByTestId("live-section-policies-page")).toBeVisible();
+    await expect(page.getByTestId("add-section-policy-btn")).toBeVisible();
 
     // 8. Workbench Phase 4B Fixes: zero filler Verified pills, Row 19 dynamic title, Stage 5 7-day matrix
-    await page.goto("/admin/scheduling?preview=admin", {
+    await page.goto("/admin/scheduling?preview=admin&workbench=sample", {
       waitUntil: "networkidle",
     });
-    await page.getByTestId("mode-preview-btn").click();
     await expect(page.getByText("Verified", { exact: true })).toHaveCount(0);
     await saveScreenshot(page, "07_workbench_stage1_no_filler_1440x900.png");
 

@@ -913,9 +913,9 @@ export const PREVIEW_READINESS_ITEMS: readonly ReadinessItem[] = [
   {
     id: "chk-engine-ready",
     category: "Solver Contract",
-    title: "OR-Tools CP-SAT Binding Ready",
+    title: "Schedule Generator Binding Ready",
     description:
-      "Design Preview simulation tracks R1–R16 objective weights without external database writes.",
+      "Local sample workspace tracks departmental weighting preferences without external database writes.",
     severity: "info",
     affectedEntities: ["Simulated Solver Preview"],
     targetStage: "generate",

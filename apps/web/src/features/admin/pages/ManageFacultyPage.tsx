@@ -24,6 +24,8 @@ import {
   LedgerTableSkeleton,
   StagedFeatureNotice,
 } from "@/components/ui/AsyncStates";
+import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
@@ -36,6 +38,7 @@ import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
+import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   DaySlotMatrixPicker,
   type SlotMatrixEntry,
@@ -483,16 +486,16 @@ export function ManageFacultyPage() {
       id: "is_active",
       header: "Status",
       accessor: (f) => (f.is_active ? "Active" : "Inactive"),
-      cell: (f) => (
-        <span
-          className={cn(
-            "font-mono-tabular text-[12px] font-medium",
-            f.is_active ? "text-[var(--sem-lab-ink)]" : "text-[var(--ink-muted)]",
-          )}
-        >
-          {f.is_active ? "Active" : "Inactive"}
-        </span>
-      ),
+      cell: (f) =>
+        f.is_active ? (
+          <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
+            —
+          </span>
+        ) : (
+          <Badge tone="neutral" mono>
+            Inactive
+          </Badge>
+        ),
     },
   ];
 
@@ -522,6 +525,23 @@ export function ManageFacultyPage() {
 
   return (
     <div className="flex flex-col gap-5">
+      <AdminPageHeader
+        title="Faculty & Off-Day Bounds"
+        subtitle="Maintain instructor acronyms, designations, weekly off-day policies, and active teaching availability."
+        count={faculty.length}
+        countLabel="faculty"
+        actions={
+          <Button
+            variant="primary"
+            size="md"
+            onClick={() => openInspector("new")}
+          >
+            <Plus size={15} aria-hidden="true" />
+            <span>Add Faculty</span>
+          </Button>
+        }
+      />
+
       {isDevPreview && (
         <div
           role="status"
@@ -609,41 +629,22 @@ export function ManageFacultyPage() {
             />
           </div>
 
-          <div
-            role="group"
-            aria-label="Filter faculty roster"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {(
-              [
-                { key: "all", label: `All (${filterCounts.all})` },
-                { key: "active", label: `Active (${filterCounts.active})` },
-                { key: "inactive", label: `Inactive (${filterCounts.inactive})` },
-                {
-                  key: "r7-advisory",
-                  label: `R7 Off-Day Advisory (${filterCounts.r7})`,
-                },
-              ] as const
-            ).map((opt) => {
-              const active = filter === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setFilter(opt.key)}
-                  className={cn(
-                    "h-[36px] rounded-[var(--r-control)] border px-3 font-mono-tabular text-[12px] transition-colors whitespace-nowrap",
-                    active
-                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                  )}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+          <AnimatedTabs<FacultyFilter>
+            value={filter}
+            onValueChange={setFilter}
+            ariaLabel="Filter faculty roster"
+            idPrefix="faculty-filter"
+            variant="pill"
+            tabs={[
+              { value: "all", label: `All (${filterCounts.all})` },
+              { value: "active", label: `Active (${filterCounts.active})` },
+              { value: "inactive", label: `Inactive (${filterCounts.inactive})` },
+              {
+                value: "r7-advisory",
+                label: `Off-Day Advisory (${filterCounts.r7})`,
+              },
+            ]}
+          />
 
           <select
             aria-label="Filter by department"
@@ -659,15 +660,6 @@ export function ManageFacultyPage() {
             ))}
           </select>
         </div>
-
-        <Button
-          variant="primary"
-          size="md"
-          onClick={() => openInspector("new")}
-        >
-          <Plus size={15} aria-hidden="true" />
-          <span>Add Faculty</span>
-        </Button>
       </div>
 
       {/* Main Master-Detail Workspace */}
@@ -681,7 +673,7 @@ export function ManageFacultyPage() {
               ? `Edit ${selectedFaculty.acronym}`
               : "Faculty Details"
         }
-        detailSubtitle="Baseline faculty attributes & R7 off-day policy bounds"
+        detailSubtitle="Faculty profile attributes & weekly off-day bounds"
         master={
           isLoading ? (
             <LedgerTableSkeleton label="Loading faculty roster" />
@@ -1216,8 +1208,8 @@ export function ManageFacultyPage() {
               </div>
             ) : (
               <StagedFeatureNotice
-                title="Staged Faculty Rules (R4, R5, R8, R9)"
-                description="External service blocks (R4), adjunct guest 2-day windows (R5), preferred teaching slots (R8), and SUST half-day compactness flags (R9) remain staged pending Stage 5A database schema promotion."
+                title="Extended Faculty Scheduling Preferences"
+                description="External service blocks, guest 2-day teaching windows, preferred slots, and half-day compactness preferences are not enabled on this environment."
               />
             )}
 

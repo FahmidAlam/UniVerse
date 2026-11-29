@@ -68,10 +68,11 @@ test.describe("Stage 4 — Archive v2a 2D Grid Preview & Phase 3B Upload Routine
     });
 
     await expect(page.getByTestId("routine-archive-view")).toBeVisible();
-    await expect(page.getByRole("tab", { name: /Archive/i })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    await expect(
+      page
+        .getByRole("navigation", { name: "Routine operations" })
+        .getByRole("link", { name: /Archive/i }),
+    ).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("archive-active-badge")).toBeVisible();
 
     // Filter pills work
@@ -85,11 +86,13 @@ test.describe("Stage 4 — Archive v2a 2D Grid Preview & Phase 3B Upload Routine
     await page.getByText("Spring 2026 · v2026.2").first().click();
     await expect(page.getByTestId("archive-inspector-body")).toBeVisible();
 
-    // Confirm Phase 4A-2 disclosure only mentions Gate D rollback, and Preview in 2D Grid is live
+    // Confirm archive rollback disclosure renders clean plain-English copy, and Preview in 2D Grid is live
     await expect(page.getByTestId("archive-preview-grid-btn")).toBeVisible();
     await expect(page.getByRole("button", { name: /Rollback/i })).toHaveCount(0);
     await expect(
-      page.getByText(/1-click PostgreSQL version rollback unlocks in Gate D/i),
+      page.getByText(
+        /Version rollback becomes available once archive snapshots are enabled\./i,
+      ),
     ).toBeVisible();
 
     // Launch 2D Grid Preview -> inspect read-only banner + switch lenses
@@ -144,12 +147,12 @@ test.describe("Stage 4 — Archive v2a 2D Grid Preview & Phase 3B Upload Routine
     });
 
     await expect(page.getByTestId("upload-routine-view")).toBeVisible();
-    await expect(page.getByRole("tab", { name: /Upload Routine/i })).toHaveAttribute(
-      "aria-selected",
-      "true",
+    await expect(page.getByRole("link", { name: /Upload Routine/i })).toHaveAttribute(
+      "aria-current",
+      "page",
     );
     // No stale Phase 3B gate badge on tab
-    await expect(page.getByRole("tab", { name: /Phase 3B/i })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Phase 3B/i })).toHaveCount(0);
 
     // Upload synthetic .xlsx and parse in Dev Preview (zero remote requests)
     await page.getByTestId("upload-routine-file-input").setInputFiles({

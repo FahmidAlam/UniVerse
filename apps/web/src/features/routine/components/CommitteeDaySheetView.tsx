@@ -236,8 +236,9 @@ export function CommitteeDaySheetView({
             size="sm"
             onClick={() => window.print()}
             data-testid="committee-print-btn"
+            className="group"
           >
-            <Printer size={14} aria-hidden="true" />
+            <Printer size={14} aria-hidden="true" className="icon-action-download" />
             <span>Print / Save PDF</span>
           </Button>
         </div>
