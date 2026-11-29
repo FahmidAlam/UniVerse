@@ -3,7 +3,6 @@ import {
   ArrowsClockwise,
   CaretDown,
   CaretRight,
-  CheckCircle,
   CircleNotch,
   DownloadSimple,
   FileCode,
@@ -28,14 +27,16 @@ import {
   DialogTitle,
 } from "@/components/ui/Dialog";
 import { HoldToConfirmButton } from "@/components/ui/HoldToConfirmButton";
+import { MagicCard } from "@/components/ui/MagicCard";
+import { RollingNumber } from "@/components/ui/RollingNumber";
 import { celebrateMilestone } from "@/shared/lib/celebrateMilestone";
-import { IntersectingRings } from "@/components/ui/IntersectingRings";
 import { RulerSlider } from "@/components/ui/RulerSlider";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import { fetchFaculty } from "@/features/admin/services/facultyService";
 import { CourseRoomPoolReviewModal } from "@/features/routine/components/CourseRoomPoolReviewModal";
 import { ImportMissingFacultyModal } from "@/features/routine/components/ImportMissingFacultyModal";
+import { SolverExecutionConduit } from "@/features/routine/components/SolverExecutionConduit";
 import { fetchBaselineConfigAndBuild } from "@/features/routine/services/buildEngineConfig";
 import {
   classifyScannedCourses,
@@ -50,6 +51,7 @@ import {
   scanTeachersFromXlsxBytes,
   type ScannedWorkbookTeacher,
 } from "@/features/routine/services/workbookFacultyScanner";
+import { detectSemesterLabelFromXlsxBytes } from "@/features/routine/services/workbookSemesterScanner";
 import {
   buildCourseDistributionFile,
   buildCourseDistributionXlsx,
@@ -190,6 +192,9 @@ export function GenerateRoutineTab({
   );
   const [isCheckingJobStatus, setIsCheckingJobStatus] = useState(false);
   const [timeLimitS, setTimeLimitS] = useState<number>(DEFAULT_SOLVE_TIME_LIMIT_S);
+  const [semesterLabelInput, setSemesterLabelInput] = useState<string>("");
+  const [autoDetectedSemester, setAutoDetectedSemester] = useState<string | null>(null);
+  const [semesterSource, setSemesterSource] = useState<"auto" | "custom" | "none">("none");
   const [importFacultyModalOpen, setImportFacultyModalOpen] = useState(false);
   const [roomPoolModalOpen, setRoomPoolModalOpen] = useState(false);
   const [scannedWorkbookTeachers, setScannedWorkbookTeachers] = useState<
@@ -424,6 +429,16 @@ export function GenerateRoutineTab({
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     setWorkbook(file, bytes);
+    const detected = await detectSemesterLabelFromXlsxBytes(bytes, file.name);
+    if (detected) {
+      setAutoDetectedSemester(detected);
+      setSemesterLabelInput(detected);
+      setSemesterSource("auto");
+    } else {
+      setAutoDetectedSemester(null);
+      setSemesterLabelInput("");
+      setSemesterSource("none");
+    }
     if (loadedProfile) {
       try {
         verifyGenerationProfileSource(loadedProfile, bytes);
@@ -492,6 +507,7 @@ export function GenerateRoutineTab({
     try {
       let configObj: Record<string, unknown>;
       let semesterLabel: string | null = null;
+      const explicitSemester = semesterLabelInput.trim() || null;
       if (loadedProfile && generateInputMode === "upload") {
         verifyGenerationProfileSource(loadedProfile, activeBytes);
         configObj = loadedProfile.config as unknown as Record<string, unknown>;
@@ -499,15 +515,17 @@ export function GenerateRoutineTab({
           | Record<string, unknown>
           | undefined;
         semesterLabel =
-          typeof rawSettings?.semester_label === "string"
+          explicitSemester ??
+          (typeof rawSettings?.semester_label === "string"
             ? rawSettings.semester_label
-            : loadedProfile.label;
+            : loadedProfile.label);
       } else {
         const assembled =
           baselineQuery.data ?? (await fetchBaselineConfigAndBuild(isDevPreview));
         configObj = assembled.config as unknown as Record<string, unknown>;
         semesterLabel =
-          assembled.config.settings.semester_label || draftTermLabel;
+          explicitSemester ??
+          (assembled.config.settings.semester_label || draftTermLabel);
       }
 
       const configJson = JSON.stringify(configObj);
@@ -515,6 +533,9 @@ export function GenerateRoutineTab({
         file: activeFile,
         configJson,
         timeLimitS,
+        semesterLabel:
+          explicitSemester ??
+          (generateInputMode === "sheet" ? draftTermLabel : null),
         signal: abortCtrl.signal,
       });
 
@@ -1197,19 +1218,71 @@ export function GenerateRoutineTab({
           </>
         )}
 
-        <div className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <RulerSlider
-            id="solver-time-limit-input"
-            label="Solver Time Limit"
-            unit="sec"
-            min={30}
-            max={300}
-            step={15}
-            majorEvery={4}
-            value={timeLimitS}
-            disabled={isBusy}
-            onChange={setTimeLimitS}
-          />
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="semester-label-input"
+                className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+              >
+                Semester / Session Title
+              </label>
+              {semesterSource === "auto" && (
+                <Badge tone="lab" data-testid="semester-source-badge" className="text-[11px]">
+                  Auto-detected from workbook
+                </Badge>
+              )}
+              {semesterSource === "custom" && (
+                <Badge tone="joint" data-testid="semester-source-badge" className="text-[11px]">
+                  Custom override
+                </Badge>
+              )}
+            </div>
+            <input
+              id="semester-label-input"
+              data-testid="semester-label-input"
+              type="text"
+              disabled={isBusy}
+              value={semesterLabelInput}
+              placeholder={
+                generateInputMode === "sheet"
+                  ? draftTermLabel || "e.g. Spring-2026"
+                  : "e.g. Spring-2026 (auto-detected if blank)"
+              }
+              onChange={(e) => {
+                const next = e.target.value;
+                setSemesterLabelInput(next);
+                const trimmed = next.trim();
+                if (!trimmed) {
+                  setSemesterSource("none");
+                } else if (autoDetectedSemester && trimmed === autoDetectedSemester) {
+                  setSemesterSource("auto");
+                } else {
+                  setSemesterSource("custom");
+                }
+              }}
+              className="h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 font-mono-tabular text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-brand)] focus:outline-none disabled:opacity-60"
+            />
+            <p className="text-[11.5px] text-[var(--ink-muted)]">
+              Printed on all 7 day-sheet banners and summary sheets in the generated{" "}
+              <code className="font-mono-tabular">.xlsx</code>.
+            </p>
+          </div>
+
+          <div className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+            <RulerSlider
+              id="solver-time-limit-input"
+              label="Solver Time Limit"
+              unit="sec"
+              min={30}
+              max={300}
+              step={15}
+              majorEvery={4}
+              value={timeLimitS}
+              disabled={isBusy}
+              onChange={setTimeLimitS}
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -1325,53 +1398,119 @@ export function GenerateRoutineTab({
 
       {/* Course Room-Pool Preflight Strip */}
       {courseRoomPoolSummary.total > 0 && (
-        <section
-          role="status"
-          data-testid="course-room-pool-preflight-strip"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-[12.5px] text-[var(--ink-secondary)]"
+        <MagicCard
+          intensity="subtle"
+          className="observatory-sheen rounded-[var(--r-card)] border border-[var(--border-default)] bg-[var(--bg-surface)]"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-[12px] font-medium text-[var(--ink-primary)]">
-              {courseRoomPoolSummary.total} courses scanned
-            </span>
-            <span aria-hidden="true" className="text-[var(--ink-muted)]">
-              ·
-            </span>
-            <span>{courseRoomPoolSummary.theory} Theory</span>
-            <span aria-hidden="true" className="text-[var(--ink-muted)]">
-              ·
-            </span>
-            <span>{courseRoomPoolSummary.cseLab} CSE Labs</span>
-            <span aria-hidden="true" className="text-[var(--ink-muted)]">
-              ·
-            </span>
-            <span>{courseRoomPoolSummary.eclLab} ECL</span>
-            <span aria-hidden="true" className="text-[var(--ink-muted)]">
-              ·
-            </span>
-            <span>{courseRoomPoolSummary.physicsLab} Physics Lab</span>
-            {courseRoomPoolSummary.needsReviewCount > 0 && (
-              <Badge
-                tone="joint"
-                data-testid="borderline-courses-pill"
-                className="ml-1 text-[11px]"
-              >
-                {courseRoomPoolSummary.needsReviewCount} GED/borderline course
-                {courseRoomPoolSummary.needsReviewCount === 1 ? "" : "s"} — Review
-              </Badge>
-            )}
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            data-testid="review-room-pools-btn"
-            disabled={isBusy}
-            onClick={() => setRoomPoolModalOpen(true)}
+          <section
+            role="status"
+            data-testid="course-room-pool-preflight-strip"
+            className="space-y-2.5 px-4 py-3 text-[12.5px] text-[var(--ink-secondary)]"
           >
-            <span>Review Room Pools</span>
-          </Button>
-        </section>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-mono-tabular text-[13px] font-semibold text-[var(--ink-primary)]">
+                  <RollingNumber
+                    value={courseRoomPoolSummary.total}
+                    data-testid="preflight-total-courses"
+                  />{" "}
+                  courses scanned
+                </span>
+                <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                  ·
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full bg-[var(--chart-1)]"
+                  />
+                  <span>{courseRoomPoolSummary.theory} Theory</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full bg-[var(--chart-2)]"
+                  />
+                  <span>{courseRoomPoolSummary.cseLab} CSE Labs</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full bg-[var(--chart-3)]"
+                  />
+                  <span>{courseRoomPoolSummary.eclLab} ECL</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full bg-[var(--ink-muted)]"
+                  />
+                  <span>{courseRoomPoolSummary.physicsLab} Physics Lab</span>
+                </span>
+                {courseRoomPoolSummary.needsReviewCount > 0 && (
+                  <Badge
+                    tone="joint"
+                    data-testid="borderline-courses-pill"
+                    className="ml-0.5 text-[11px]"
+                  >
+                    {courseRoomPoolSummary.needsReviewCount} GED/borderline course
+                    {courseRoomPoolSummary.needsReviewCount === 1 ? "" : "s"} — Review
+                  </Badge>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="review-room-pools-btn"
+                disabled={isBusy}
+                onClick={() => setRoomPoolModalOpen(true)}
+              >
+                <span>Review Room Pools</span>
+              </Button>
+            </div>
+
+            {/* 6px Proportional Multi-Segment Composition Bar */}
+            <div
+              aria-hidden="true"
+              data-testid="course-pool-composition-bar"
+              className="flex h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
+            >
+              {courseRoomPoolSummary.theory > 0 && (
+                <div
+                  style={{
+                    width: `${(courseRoomPoolSummary.theory / courseRoomPoolSummary.total) * 100}%`,
+                  }}
+                  className="h-full bg-[var(--chart-1)] transition-all"
+                />
+              )}
+              {courseRoomPoolSummary.cseLab > 0 && (
+                <div
+                  style={{
+                    width: `${(courseRoomPoolSummary.cseLab / courseRoomPoolSummary.total) * 100}%`,
+                  }}
+                  className="h-full bg-[var(--chart-2)] transition-all"
+                />
+              )}
+              {courseRoomPoolSummary.eclLab > 0 && (
+                <div
+                  style={{
+                    width: `${(courseRoomPoolSummary.eclLab / courseRoomPoolSummary.total) * 100}%`,
+                  }}
+                  className="h-full bg-[var(--chart-3)] transition-all"
+                />
+              )}
+              {courseRoomPoolSummary.physicsLab > 0 && (
+                <div
+                  style={{
+                    width: `${(courseRoomPoolSummary.physicsLab / courseRoomPoolSummary.total) * 100}%`,
+                  }}
+                  className="h-full bg-[var(--ink-muted)] transition-all"
+                />
+              )}
+            </div>
+          </section>
+        </MagicCard>
       )}
 
       <CourseRoomPoolReviewModal
@@ -1444,116 +1583,19 @@ export function GenerateRoutineTab({
         </section>
       )}
 
-      {/* Section 3: 4-Node Visual Solver Timeline & Service Recovery Card */}
+      {/* Section 3: Connected 4-Stage Solver Execution Conduit & Service Recovery */}
       {solverPhase !== "idle" && (
-        <section
-          aria-label="CP-SAT solver execution timeline"
-          data-testid="solver-timeline-panel"
-          data-tone={
-            solverPhase === "error"
-              ? "conflict"
-              : solverPhase === "done"
-                ? "healthy"
-                : reconnectingInfo
-                  ? "warning"
-                  : undefined
-          }
-          className="ledger-card state-tone-surface space-y-4 p-5"
+        <SolverExecutionConduit
+          title="Solver Execution Status"
+          jobId={jobId}
+          activeStageIdx={solverPhase === "submitting" ? 0 : activeStageIdx}
+          isBusy={isBusy}
+          isDone={solverPhase === "done"}
+          isError={solverPhase === "error"}
+          elapsedText={formatElapsedMs(elapsedMs)}
+          isRateLimitedBackoff={isRateLimitedBackoff}
+          reconnectingInfo={reconnectingInfo}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              {isBusy && (
-                <IntersectingRings size={30} active={isBusy} />
-              )}
-              <h3 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                Solver Execution Status
-              </h3>
-              {jobId && (
-                <Badge tone="neutral" mono>
-                  Job {jobId}
-                </Badge>
-              )}
-              {isRateLimitedBackoff && (
-                <Badge tone="joint" mono>
-                  429 backoff (+4s)
-                </Badge>
-              )}
-              {reconnectingInfo && (
-                <Badge tone="joint" mono data-testid="solver-reconnecting-badge">
-                  Reconnecting ({reconnectingInfo.attempt}/{reconnectingInfo.maxAttempts})
-                </Badge>
-              )}
-            </div>
-            <div className="font-mono-tabular text-[13px] font-semibold text-[var(--ink-primary)]">
-              Elapsed {formatElapsedMs(elapsedMs)}
-            </div>
-          </div>
-
-          {reconnectingInfo && (
-            <div
-              role="status"
-              data-testid="solver-reconnecting-banner"
-              className="flex items-center gap-2.5 rounded-[var(--r-control)] border border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--sem-joint-ink)]"
-            >
-              <CircleNotch size={15} className="shrink-0 animate-spin" aria-hidden="true" />
-              <span>
-                Reconnecting to solver engine (attempt {reconnectingInfo.attempt}/
-                {reconnectingInfo.maxAttempts})… Your job stays saved in Postgres while the connection recovers.
-              </span>
-            </div>
-          )}
-
-          {/* Honest 4-Node Progression (Zero fabricated percentage bars) */}
-          <ol className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            {SOLVER_STAGES.map((stage, idx) => {
-              const isCompleted =
-                solverPhase === "done" ||
-                (activeStageIdx > idx && solverPhase === "polling");
-              const isCurrent =
-                (solverPhase === "submitting" && idx === 0) ||
-                (solverPhase === "polling" && activeStageIdx === idx);
-              return (
-                <li
-                  key={stage.state}
-                  data-state={
-                    isCompleted
-                      ? "completed"
-                      : isCurrent
-                        ? "active"
-                        : "pending"
-                  }
-                  className={cn(
-                    "flex items-center gap-2.5 rounded-[var(--r-control)] border px-3 py-2.5 text-[12.5px]",
-                    isCompleted
-                      ? "border-[var(--sem-lab-border)] bg-[var(--sem-lab-bg)] text-[var(--sem-lab-ink)]"
-                      : isCurrent
-                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
-                  )}
-                >
-                  {isCompleted ? (
-                    <CheckCircle
-                      size={16}
-                      weight="fill"
-                      className="shrink-0"
-                      aria-hidden="true"
-                    />
-                  ) : isCurrent ? (
-                    <CircleNotch
-                      size={16}
-                      className="shrink-0 animate-spin"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <span className="font-mono-tabular flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-current text-[10px]">
-                      {stage.step}
-                    </span>
-                  )}
-                  <span>{stage.label}</span>
-                </li>
-              );
-            })}
-          </ol>
 
           {/* Service Recovery / D6 Structured Diagnostics on Solve Failure */}
           {solverPhase === "error" && (
@@ -1639,7 +1681,7 @@ export function GenerateRoutineTab({
               )}
             </div>
           )}
-        </section>
+        </SolverExecutionConduit>
       )}
 
       {/* Section 4: Candidate Results, 20-Counter Validation Ledger & Guarded Publish Bar */}

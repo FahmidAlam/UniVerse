@@ -510,6 +510,7 @@ export async function submitGenerationJob({
   revisionId,
   revisionVersion,
   policySnapshotId,
+  semesterLabel,
   signal,
 }: {
   file: Blob | File;
@@ -520,6 +521,7 @@ export async function submitGenerationJob({
   revisionId?: string | null;
   revisionVersion?: number | null;
   policySnapshotId?: string | null;
+  semesterLabel?: string | null;
   signal?: AbortSignal;
 }): Promise<{ job_id: string }> {
   const baseUrl = getEngineBaseUrl();
@@ -543,6 +545,9 @@ export async function submitGenerationJob({
   }
   if (policySnapshotId) {
     form.append("policy_snapshot_id", policySnapshotId);
+  }
+  if (semesterLabel && semesterLabel.trim()) {
+    form.append("semester_label", semesterLabel.trim());
   }
 
   const authHeaders = await getEngineAuthHeaders();

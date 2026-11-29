@@ -261,9 +261,15 @@ export function AcademicTimetableMatrix({
   const [inspector, setInspector] = useState<InspectorState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<RoutineRow | null>(null);
 
-  // Apply cross-screen deep-link parameters (?lens=&entity=&day=&search=) in live/operational mode
+  // Apply cross-screen deep-link parameters (?lens=&entity=&teacher=&room=&batch=&section=&day=&search=)
   const urlLens = searchParams.get("lens");
-  const urlEntity = searchParams.get("entity");
+  const urlBatch = searchParams.get("batch");
+  const urlSection = searchParams.get("section");
+  const urlEntity =
+    searchParams.get("entity") ??
+    searchParams.get("teacher") ??
+    searchParams.get("room") ??
+    (urlBatch && urlSection ? `${urlBatch}-${urlSection}` : null);
   const urlDay = searchParams.get("day");
   const urlSearch = searchParams.get("search");
   const urlFrom = searchParams.get("from");

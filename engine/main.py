@@ -110,6 +110,7 @@ def _run_job(
     time_limit_s: float,
     source_contract: dict | None = None,
     caller_token: str | None = None,
+    resolved_semester_label: str | None = None,
 ) -> None:
     job_store.mark_job_active(job_id)
     stop_heartbeat = threading.Event()
@@ -214,20 +215,25 @@ def _run_job(
             caller_token=caller_token,
             force_remote=True,
         )
+        semester_label = render.resolve_semester_label(
+            resolved_semester_label
+            or (
+                (config_override or {}).get("settings", {}).get("semester_label")
+                if isinstance((config_override or {}).get("settings"), dict)
+                else (config_override or {}).get("semester_label")
+            )
+            or cfg.get("semester_label")
+        )
         xlsx_bytes = render.render_bytes(
             result["rows"], dataset["cohorts"], cfg,
-            source_contract=dataset["source_contract"])
+            source_contract=dataset["source_contract"],
+            semester_label=semester_label)
         storage_path = job_store.save_workbook(
             job_id,
             xlsx_bytes,
             caller_token=caller_token,
         )
 
-        semester_label = (
-            (config_override or {}).get("settings", {}).get("semester_label")
-            if config_override
-            else cfg.get("semester_label")
-        )
         report_payload = {
             "source_contract": dataset["source_contract"],
             "cohorts": dataset["cohorts"],
@@ -382,6 +388,8 @@ async def generate(
     revision_id: str | None = Form(None),
     revision_version: int | None = Form(None),
     policy_snapshot_id: str | None = Form(None),
+    semester_label: str | None = Form(None),
+    semester: str | None = Form(None),
     _caller: auth.VerifiedCaller | None = Depends(auth.require_admin_caller),
 ) -> dict:
     GENERATE_RATE_LIMITER.check(_caller_rate_key(request, _caller))
@@ -404,15 +412,21 @@ async def generate(
             raise HTTPException(status_code=400, detail="source_contract must be a JSON object.")
 
     caller_token = auth._extract_bearer_token(request.headers.get("authorization"))
-    semester_label = None
-    if isinstance(config_override, dict):
-        semester_label = (
+    explicit_semester = (semester_label or "").strip() or (semester or "").strip() or None
+    if not explicit_semester and isinstance(config_override, dict):
+        explicit_semester = (
             (config_override.get("settings") or {}).get("semester_label")
             if isinstance(config_override.get("settings"), dict)
             else config_override.get("semester_label")
         )
-    if not semester_label and isinstance(persisted_contract, dict):
-        semester_label = persisted_contract.get("semester_label")
+    if not explicit_semester and isinstance(persisted_contract, dict):
+        explicit_semester = persisted_contract.get("semester_label")
+
+    resolved_semester = render.resolve_semester_label(
+        explicit_semester,
+        distribution_workbook=file_bytes,
+        filename=file.filename,
+    )
 
     SOLVE_CONCURRENCY_GUARD.acquire_or_reject()
     job_id = uuid.uuid4().hex[:12]
@@ -423,7 +437,7 @@ async def generate(
             revision_id=revision_id or None,
             revision_version=revision_version,
             policy_snapshot_id=policy_snapshot_id or None,
-            semester_label=str(semester_label) if semester_label else None,
+            semester_label=resolved_semester,
             created_by=_caller.user_id if _caller and _caller.user_id else None,
             caller_token=caller_token,
         )
@@ -431,7 +445,15 @@ async def generate(
     try:
         Thread(
             target=_run_job,
-            args=(job_id, file_bytes, config_override, time_limit_s, persisted_contract, caller_token),
+            args=(
+                job_id,
+                file_bytes,
+                config_override,
+                time_limit_s,
+                persisted_contract,
+                caller_token,
+                resolved_semester,
+            ),
             daemon=True,
         ).start()
     except Exception:
