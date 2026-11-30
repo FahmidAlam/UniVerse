@@ -22,6 +22,7 @@ from pathlib import Path
 
 from ortools.sat.python import cp_model
 import domain
+from ingest import normalize_course_code
 import policy_constraints
 from room_policy import (
     classify_lab_kind,
@@ -337,7 +338,7 @@ def _normalize_config(cfg: dict) -> dict:
     for c in raw_courses:
         if not isinstance(c, dict) or not c.get("is_active", True):
             continue
-        code_u = str(c.get("code") or "").strip().upper()
+        code_u = normalize_course_code(c.get("code"))
         if code_u:
             courses_catalog[code_u] = c
 
@@ -345,15 +346,15 @@ def _normalize_config(cfg: dict) -> dict:
     course_room_overrides: dict[str, str] = {}
     if isinstance(raw_overrides, dict):
         for k, v in raw_overrides.items():
-            code_u = str(k or "").strip().upper()
+            code_u = normalize_course_code(k)
             pool = parse_room_pool_override(v)
             if code_u and pool:
                 course_room_overrides[code_u] = pool
 
     physics_codes_raw = {
-        str(c).strip().upper()
+        normalize_course_code(c)
         for c in (cfg.get("physics_lab_course_codes") or settings.get("physics_lab_course_codes") or [])
-        if str(c).strip()
+        if normalize_course_code(c)
     }
     if committee_policy is not None:
         physics_codes_raw.update(committee_policy.physics_lab_course_codes)
@@ -409,10 +410,10 @@ def _normalize_config(cfg: dict) -> dict:
             settings.get("allow_same_day_sessions",
                          cfg.get("allow_same_day_sessions", False))),
         "same_day_exempt_courses": {
-            str(c).strip().upper()
+            normalize_course_code(c)
             for c in (settings.get("same_day_exempt_courses",
                                    cfg.get("same_day_exempt_courses")) or [])
-            if str(c).strip()
+            if normalize_course_code(c)
         },
         "fixed_sessions_per_week": _positive_int(
             settings.get("fixed_sessions_per_week",
@@ -435,7 +436,7 @@ def _normalize_eligibility(raw) -> dict:
         if not isinstance(item, dict):
             continue
         ac = str(item.get("acronym") or "").strip().upper()
-        code = str(item.get("course_code") or "").strip().upper()
+        code = normalize_course_code(item.get("course_code"))
         if not ac or not code:
             continue
         declared.add(ac)
@@ -1527,8 +1528,6 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
     pending_faculty = 0
 
     elig = cfg.get("eligibility") or {}
-    elig_map = elig.get("eligible") or {}
-    elig_declared = elig.get("declared") or set()
     blocked_by_course = elig.get("blocked_by_course") or {}
     allowed_by_course = elig.get("allowed_by_course") or {}
     blocked_by_teacher = elig.get("blocked") or {}
@@ -1571,17 +1570,30 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
                 or tu in blocked_by_course.get(cu, set())
             )
             is_outside_allowlist = bool(course_allowlist) and tu not in course_allowlist
-            if tu in elig_declared and (is_blocked or is_outside_allowlist or cu not in elig_map.get(tu, set())):
-                inelig_d.append({**_who(r), "teacher": t,
-                                 "eligible_for": sorted(elig_map.get(tu, set()))[:8],
-                                 "blocked": is_blocked,
-                                 "reason": (
-                                     "Teacher is explicitly blocked from this course."
-                                     if is_blocked else
-                                     "Teacher is not on this course's Allowed list."
-                                     if is_outside_allowlist else
-                                     "Teacher has no Allowed rule for this course."
-                                 )})
+            if is_blocked or is_outside_allowlist:
+                section = (
+                    f"{r['batch']}-{r['section']}"
+                    if r["section"]
+                    else str(r["batch"])
+                )
+                conflict_kind = "blocked" if is_blocked else "not_in_allowlist"
+                reason = (
+                    f"Teacher {tu} is blocked from teaching {cu} "
+                    f"(assigned to section {section})."
+                    if is_blocked
+                    else f"Teacher {tu} is not on the Allowed list for {cu} "
+                    f"(assigned to section {section})."
+                )
+                inelig_d.append({
+                    **_who(r),
+                    "teacher": tu,
+                    "course_code": cu,
+                    "section": section,
+                    "conflict_kind": conflict_kind,
+                    "eligible_for": sorted(course_allowlist)[:8],
+                    "blocked": is_blocked,
+                    "reason": reason,
+                })
         for batch, section in _groups(r['batch'], r['section']):
             seen_c[(batch, section, r['day'], r['period'])].append(r)
         if r["room"] != "TBA":

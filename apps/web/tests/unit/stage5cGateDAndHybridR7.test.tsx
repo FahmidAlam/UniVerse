@@ -1,6 +1,7 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   getCapabilityById,
   resolveLiveCapabilityDescriptor,
@@ -20,6 +21,10 @@ import {
 } from "@/features/routine/services/validationGate";
 import type { RoutineRow } from "@/features/routine/types";
 import { resolveLiveSchedulingGates } from "@/features/scheduling/services/schedulingCapabilities";
+
+vi.mock("@/features/auth/AuthProvider", () => ({
+  useAuth: () => ({ isDevPreview: true }),
+}));
 
 describe("Stage 5C Gate D, Hybrid R7, Co-Teachers & Archive Rollback", () => {
   it("unlocks Gate D and coTeacherStorageLive only when Stage 5C contracts exist", () => {
@@ -129,15 +134,20 @@ describe("Stage 5C Gate D, Hybrid R7, Co-Teachers & Archive Rollback", () => {
     expect(diagnostics?.resolved_faculty_off_days).toHaveLength(1);
     expect(diagnostics?.resolved_faculty_off_days?.[0]?.acronym).toBe("AA");
 
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
     render(
-      <MemoryRouter>
-        <SolverDiagnosticsPanel
-          diagnostics={diagnostics!}
-          validation={{ ok: true }}
-          policyViolations={[]}
-          failingCounters={[]}
-        />
-      </MemoryRouter>,
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <SolverDiagnosticsPanel
+            diagnostics={diagnostics!}
+            validation={{ ok: true }}
+            policyViolations={[]}
+            failingCounters={[]}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
     );
 
     const panel = screen.getByTestId("resolved-faculty-offdays-panel");

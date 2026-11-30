@@ -39,6 +39,7 @@ import {
   blockingValidationErrorFor,
   extractRowTeacherCodes,
   findCoTeacherBlockers,
+  inspectValidationCounters,
 } from "@/features/routine/services/validationGate";
 import type {
   ParsedRenderedWorkbookResponse,
@@ -57,6 +58,66 @@ function inferSemesterLabelFromFile(filename: string): string {
   return stem || "Uploaded Routine";
 }
 
+function formatValidationDetail(detail: Record<string, unknown>): string {
+  const day = typeof detail.day === "string" ? detail.day : null;
+  const timeStart =
+    typeof detail.time_start === "string"
+      ? detail.time_start
+      : typeof detail.start_time === "string"
+        ? detail.start_time
+        : null;
+  const timeEnd =
+    typeof detail.time_end === "string"
+      ? detail.time_end
+      : typeof detail.end_time === "string"
+        ? detail.end_time
+        : null;
+  const subject =
+    typeof detail.subject_code === "string"
+      ? detail.subject_code
+      : typeof detail.course === "string"
+        ? detail.course
+        : null;
+  const batch = typeof detail.batch === "string" ? detail.batch : null;
+  const section =
+    typeof detail.section_code === "string"
+      ? detail.section_code
+      : typeof detail.section === "string"
+        ? detail.section
+        : null;
+  const cohort =
+    typeof detail.cohort === "string"
+      ? detail.cohort
+      : batch && section
+        ? `${batch}-${section}`
+        : null;
+  const teacher = typeof detail.teacher === "string" ? detail.teacher : null;
+  const room = typeof detail.room === "string" ? detail.room : null;
+  const sourceRow =
+    typeof detail.source_row === "number"
+      ? detail.source_row
+      : typeof detail.excel_row === "number"
+        ? detail.excel_row
+        : null;
+  const reason = typeof detail.reason === "string" ? detail.reason : null;
+  const time =
+    timeStart && timeEnd
+      ? `${timeStart.slice(0, 5)}–${timeEnd.slice(0, 5)}`
+      : null;
+
+  const parts = [
+    day,
+    time,
+    subject,
+    cohort,
+    teacher ? `Teacher ${teacher}` : null,
+    room ? `Room ${room}` : null,
+    sourceRow !== null ? `Excel row ${sourceRow}` : null,
+    reason,
+  ].filter((part): part is string => Boolean(part));
+  return parts.join(" · ") || "The workbook contains a blocking schedule issue.";
+}
+
 export function UploadRoutineTab() {
   const { isDevPreview, profile } = useAuth();
   const queryClient = useQueryClient();
@@ -72,7 +133,7 @@ export function UploadRoutineTab() {
   const [parsedResult, setParsedResult] =
     useState<ParsedRenderedWorkbookResponse | null>(null);
   const [warningsOpen, setWarningsOpen] = useState(false);
-  const [clashesOpen, setClashesOpen] = useState(false);
+  const [validationDetailsOpen, setValidationDetailsOpen] = useState(false);
   const [confirmEmptyBaseline, setConfirmEmptyBaseline] = useState(false);
 
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -119,27 +180,17 @@ export function UploadRoutineTab() {
         : null,
     [parsedResult],
   );
-  const clashDetails = useMemo(() => {
-    const details = parsedResult?.validation.details;
-    if (!details) return [];
-    const groups = [
-      { key: "teacher_clashes", label: "Teacher clash" },
-      {
-        key: Array.isArray(details.section_clashes)
-          ? "section_clashes"
-          : "cohort_clashes",
-        label: "Section clash",
-      },
-      { key: "room_clashes", label: "Room clash" },
-    ];
-    return groups.flatMap(({ key, label }) =>
-      (details[key] ?? []).map((detail, index) => ({
-        key: `${key}-${index}`,
-        label,
-        detail,
-      })),
-    );
-  }, [parsedResult]);
+  const validationIssues = useMemo(
+    () =>
+      inspectValidationCounters(parsedResult?.validation).filter(
+        (issue) => issue.count > 0,
+      ),
+    [parsedResult],
+  );
+  const validationDetailCount = validationIssues.reduce(
+    (total, issue) => total + issue.details.length,
+    0,
+  );
 
   const coTeacherBlockers = useMemo(
     () =>
@@ -243,7 +294,7 @@ export function UploadRoutineTab() {
       setSemesterLabel((current) =>
         current.trim() ? current : (parsed.detected_semester ?? ""),
       );
-      setClashesOpen(false);
+      setValidationDetailsOpen(false);
       setWarningsOpen(parsed.warnings.length > 0 && parsed.warnings.length <= 5);
       toast.success(
         `Parsed ${parsed.rows.length + parsed.service_rows.length} routine slots (${parsed.detected_format})`,
@@ -735,82 +786,109 @@ export function UploadRoutineTab() {
                 />
                 <div>
                   <div className="font-semibold">
-                    This uploaded workbook has blocking schedule clashes or
-                    invalid slots.
+                    This uploaded workbook has blocking validation issues.
                   </div>
                   <p className="mt-0.5">
-                    Correct the conflicting cells in Excel, then parse the
-                    workbook again before publishing.
+                    Review the reasons below, correct the workbook or its
+                    configuration, then parse again before publishing.
                   </p>
+                  {validationIssues.length > 0 && (
+                    <div
+                      className="mt-2 flex flex-wrap gap-1.5"
+                      data-testid="upload-blocking-counter-summary"
+                    >
+                      {validationIssues.map((issue) => (
+                        <Badge
+                          key={issue.key}
+                          tone="conflict"
+                          mono
+                          data-testid={`upload-blocking-counter-${issue.key}`}
+                        >
+                          {issue.label}: {issue.count}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
 
-            {clashDetails.length > 0 && (
+            {validationBlocker && (
               <div
-                data-testid="upload-clash-details"
+                data-testid="upload-validation-details"
                 className="overflow-hidden rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
               >
                 <button
                   type="button"
-                  aria-expanded={clashesOpen}
-                  data-testid="upload-clash-details-toggle"
-                  onClick={() => setClashesOpen((open) => !open)}
+                  aria-expanded={validationDetailsOpen}
+                  data-testid="upload-validation-details-toggle"
+                  onClick={() =>
+                    setValidationDetailsOpen((open) => !open)
+                  }
                   className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                 >
                   <span className="flex items-center gap-1.5">
-                    {clashesOpen ? (
+                    {validationDetailsOpen ? (
                       <CaretDown size={14} aria-hidden="true" />
                     ) : (
                       <CaretRight size={14} aria-hidden="true" />
                     )}
-                    <span>Conflicting workbook slots</span>
+                    <span>Blocking validation details</span>
                   </span>
                   <Badge tone="conflict" mono>
-                    {clashDetails.length}
+                    {validationDetailCount || validationIssues.length}
                   </Badge>
                 </button>
-                {clashesOpen && (
+                {validationDetailsOpen && (
                   <ol className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-                    {clashDetails.map(({ key, label, detail }) => {
-                      const first = detail.first_row;
-                      const second = detail.second_row;
-                      const rows = [first, second].filter(
-                        (row): row is Record<string, unknown> =>
-                          Boolean(row) &&
-                          typeof row === "object" &&
-                          !Array.isArray(row),
-                      );
-                      const time = `${String(detail.start_time ?? "").slice(0, 5)}–${String(detail.end_time ?? "").slice(0, 5)}`;
-                      return (
-                        <li
-                          key={key}
-                          className="space-y-1.5 px-3.5 py-2.5 text-[12px] text-[var(--ink-secondary)]"
-                        >
-                          <div className="font-medium text-[var(--ink-primary)]">
-                            {String(detail.day ?? "Unknown day")} · {time} ·{" "}
-                            {label}: {String(detail.entity_name ?? "resource")}
-                          </div>
-                          {rows.length > 0 ? (
-                            <ul className="space-y-1">
-                              {rows.map((row, rowIndex) => (
-                                <li key={`${key}-row-${rowIndex}`}>
-                                  Course {String(row.course ?? "Unknown")} ·
-                                  Section {String(row.section ?? "Unknown")} ·
-                                  Teacher {String(row.teacher ?? "Unknown")} ·
-                                  Room {String(row.room ?? "Unknown")}
+                    {validationIssues.map((issue) => (
+                      <li
+                        key={issue.key}
+                        data-testid={`upload-validation-issue-${issue.key}`}
+                        className="space-y-1.5 px-3.5 py-2.5 text-[12px] text-[var(--ink-secondary)]"
+                      >
+                        <div className="font-medium text-[var(--ink-primary)]">
+                          {issue.label}: {issue.count}
+                        </div>
+                        {issue.details.length > 0 ? (
+                          <ul className="space-y-1">
+                            {issue.details.map((detail, index) => {
+                              const relatedRows = [
+                                detail.first_row,
+                                detail.second_row,
+                              ].filter(
+                                (row): row is Record<string, unknown> =>
+                                  Boolean(row) &&
+                                  typeof row === "object" &&
+                                  !Array.isArray(row),
+                              );
+                              const rows =
+                                relatedRows.length > 0
+                                  ? relatedRows
+                                  : [detail];
+                              return rows.map((row, rowIndex) => (
+                                <li
+                                  key={`${issue.key}-${index}-${rowIndex}`}
+                                  data-testid={`upload-validation-row-${issue.key}-${index}-${rowIndex}`}
+                                >
+                                  {formatValidationDetail(row)}
                                 </li>
-                              ))}
-                            </ul>
-                          ) : (
-                            <p>
-                              {String(detail.first ?? "")} conflicts with{" "}
-                              {String(detail.second ?? "")}
-                            </p>
-                          )}
-                        </li>
-                      );
-                    })}
+                              ));
+                            })}
+                          </ul>
+                        ) : (
+                          <p>{issue.summary}</p>
+                        )}
+                      </li>
+                    ))}
+                    {validationDetailCount === 0 && validationBlocker && (
+                      <li
+                        data-testid="upload-validation-fallback"
+                        className="px-3.5 py-2.5 text-[12px] text-[var(--ink-secondary)]"
+                      >
+                        {validationBlocker}
+                      </li>
+                    )}
                   </ol>
                 )}
               </div>

@@ -47,6 +47,10 @@ HEADER_ROW = 5
 DATA_START = 6
 
 SERVICE_SECTION = re.compile(r"^(GED|WD|WE)", re.IGNORECASE)
+UNSCHEDULED_REFERENCE_BATCH = re.compile(
+    r"^(?:retake|improvement|m\.?\s*sc|msc)\b",
+    re.IGNORECASE,
+)
 
 #: Fallback when the workbook carries no usable session count for an offering.
 DEFAULT_SESSIONS_PER_WEEK = 2
@@ -57,12 +61,14 @@ MAX_PLAUSIBLE_SESSIONS = 6
 # Typed exclusion reasons. Anything not scheduled must carry one of these.
 EXCLUDE_NO_CODE = "no_course_code"
 EXCLUDE_NO_BATCH = "no_batch"
+EXCLUDE_NO_SECTION = "no_section"
 # Historical report compatibility only; new imports retain these rows pending.
 EXCLUDE_NO_TEACHER = "no_teacher"
 
 EXCLUSION_DETAIL = {
     EXCLUDE_NO_CODE: "Row has no course code.",
     EXCLUDE_NO_BATCH: "Row has no batch — not a timetabled cohort offering.",
+    EXCLUDE_NO_SECTION: "Row has no section — not a scheduled cohort offering.",
     EXCLUDE_NO_TEACHER: (
         "Row has no teacher — typically a project/thesis/internship course "
         "that is not timetabled."
@@ -155,6 +161,16 @@ _LAB_TITLE_RE = re.compile(
     r"\b(lab|laboratory|sessional|practical|workshop|drawing|cad|simulation)\b",
     re.IGNORECASE,
 )
+_PROJECT_TITLE_RE = re.compile(r"\b(project|thesis|internship|capstone)\b", re.IGNORECASE)
+_COURSE_CODE_HYPHEN_RE = re.compile(r"\b([A-Z]{2,5})\s*-\s*(\d{3,4}[A-Z]?)\b")
+_COURSE_CODE_SPACE_RE = re.compile(r"\b([A-Z]{2,5})\s+(\d{3,4}[A-Z]?)\b")
+
+
+def normalize_course_code(value: object) -> str:
+    """Canonicalize department/number spacing before any catalog lookup."""
+    code = str(value or "").strip().upper()
+    code = _COURSE_CODE_HYPHEN_RE.sub(r"\1-\2", code)
+    return _COURSE_CODE_SPACE_RE.sub(r"\1-\2", code)
 
 
 def _infer_is_lab(code: str, title: str, credit: float | None = None) -> bool:
@@ -168,6 +184,8 @@ def _infer_is_lab(code: str, title: str, credit: float | None = None) -> bool:
     """
     if _LAB_TITLE_RE.search(str(title or "")):
         return True
+    if _PROJECT_TITLE_RE.search(str(title or "")):
+        return False
     clean_code = str(code or "").strip().upper()
     ld = _last_digit(clean_code)
     return ld is not None and ld % 2 == 0 and (credit is None or credit <= 2.0)
@@ -277,21 +295,39 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
     n_rows = 0
 
     for r in range(DATA_START, (ws.max_row or DATA_START) + 1):
+        row_dimension = ws.row_dimensions[r]
+        if row_dimension.hidden or row_dimension.height == 0:
+            continue
         code = ws.cell(row=r, column=cCode).value
         batch = _norm_batch(ws.cell(row=r, column=cB).value)
         if not code and not batch:
             continue  # blank spacer row, not a real omission
-        code = str(code).strip() if code else None
+        code = normalize_course_code(code) if code else None
         if not code:
             excluded.append(_exclusion(r, None, batch, None, EXCLUDE_NO_CODE))
             continue
         if not batch:
             excluded.append(_exclusion(r, code, None, None, EXCLUDE_NO_BATCH))
             continue
-        n_rows += 1
 
         section = ws.cell(row=r, column=cS).value
         section = str(section).strip() if section is not None else ""
+        service = (not batch.isdigit() and batch.casefold() not in
+                   {'retake', 'improvement', 'retake/improvement'}) or bool(SERVICE_SECTION.match(section))
+        if not section and UNSCHEDULED_REFERENCE_BATCH.match(batch):
+            service = False
+        explicit_service = ws.cell(row=r, column=cService).value if cService else None
+        if explicit_service is not None and str(explicit_service).strip():
+            value = str(explicit_service).strip().casefold()
+            if value not in {'true', 'false', 'yes', 'no', '1', '0'}:
+                raise ValueError(f'Row {r}: Is Service must be an explicit boolean')
+            service = value in {'true', 'yes', '1'}
+
+        if not section and not service:
+            excluded.append(_exclusion(r, code, batch, section, EXCLUDE_NO_SECTION))
+            continue
+        n_rows += 1
+
         title = ws.cell(row=r, column=cTitle).value if cTitle else None
         title = str(title).strip() if title else code
         teacher = ws.cell(row=r, column=cTea).value
@@ -302,14 +338,6 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
         dept = ws.cell(row=r, column=cDept).value if cDept else None
         dept = str(dept).strip() if dept else None
         students = _as_int(ws.cell(row=r, column=cStud).value) if cStud else None
-        service = (not batch.isdigit() and batch.casefold() not in
-                   {'retake', 'improvement', 'retake/improvement'}) or bool(SERVICE_SECTION.match(section))
-        explicit_service = ws.cell(row=r, column=cService).value if cService else None
-        if explicit_service is not None and str(explicit_service).strip():
-            value = str(explicit_service).strip().casefold()
-            if value not in {'true', 'false', 'yes', 'no', '1', '0'}:
-                raise ValueError(f'Row {r}: Is Service must be an explicit boolean')
-            service = value in {'true', 'yes', '1'}
 
         if cDur:
             dur = _as_float(ws.cell(row=r, column=cDur).value)

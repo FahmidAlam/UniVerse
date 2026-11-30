@@ -6,8 +6,8 @@ import ingest
 import solver
 
 
-def _solve(rows, eligibility):
-    raw = make_config(teachers=("AAA", "BBB", "CCC"))
+def _solve(rows, eligibility, teachers=("AAA", "BBB", "CCC")):
+    raw = make_config(teachers=teachers)
     raw["eligibility"] = eligibility
     cfg = solver.load_config(override=raw)
     dataset = ingest.ingest_bytes(
@@ -121,3 +121,24 @@ def test_dynamically_assigned_teacher_respects_off_days():
     assert result["outcome"] in {"OPTIMAL", "FEASIBLE"}
     assert result["rows"]
     assert all(row["day"] != "Sunday" for row in result["rows"])
+
+
+def test_course_allowlist_conflicts_include_teacher_course_and_each_section():
+    sections = ["D", "E", "F", "G", "H", "J"]
+    result = _solve(
+        [
+            make_row(section=section, code="CSE-1151", teacher="FBM", classes=14)
+            for section in sections
+        ],
+        [_allowed("STA", code="CSE-1151")],
+        teachers=("STA", "FBM"),
+    )
+
+    conflicts = result["conflicts"]
+    assert len(conflicts) == len(sections)
+    assert all(item["conflict_kind"] == "not_in_allowlist" for item in conflicts)
+    assert all(item["teacher"] == "FBM" for item in conflicts)
+    assert all(item["course_code"] == "CSE-1151" for item in conflicts)
+    assert {item["section"] for item in conflicts} == {
+        f"66-{section}" for section in sections
+    }

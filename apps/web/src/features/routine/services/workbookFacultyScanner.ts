@@ -300,7 +300,7 @@ function resolveCourseDistributionSheetPath(
   return "xl/worksheets/sheet1.xml";
 }
 
-function parseWorksheetRows(
+export function parseWorksheetRows(
   sheetXml: string,
   sharedStrings: readonly string[],
 ): Map<number, Map<number, string>> {
@@ -313,6 +313,11 @@ function parseWorksheetRows(
     const rowAttrs = rm[1] ?? "";
     const rowBody = rm[2];
     if (rowBody === undefined) continue; // self-closing empty <row .../>
+    const hidden = /\bhidden="([^"]+)"/i.exec(rowAttrs)?.[1]?.toLowerCase();
+    const height = /\bht="([^"]+)"/i.exec(rowAttrs)?.[1];
+    if (hidden === "1" || hidden === "true" || (height !== undefined && Number(height) === 0)) {
+      continue;
+    }
     const rMatch = /\br="(\d+)"/.exec(rowAttrs);
     if (!rMatch?.[1]) continue;
     const rowNum = Number.parseInt(rMatch[1], 10);

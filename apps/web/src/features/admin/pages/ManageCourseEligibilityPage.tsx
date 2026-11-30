@@ -7,8 +7,9 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { z } from "zod";
 import {
@@ -50,6 +51,7 @@ import {
 } from "@/features/admin/services/eligibilityService";
 import { fetchFaculty } from "@/features/admin/services/facultyService";
 import { useAuth } from "@/features/auth/AuthProvider";
+import { normalizeCourseCode } from "@/core/utils/courseCode";
 import { cn } from "@/lib/utils";
 
 type EligibilityFilter =
@@ -130,12 +132,19 @@ export function ManageCourseEligibilityPage() {
   const { isDevPreview } = useAuth();
   const queryClient = useQueryClient();
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchParams] = useSearchParams();
+  const facultyFromUrl = (searchParams.get("faculty") ?? "").trim().toUpperCase();
+  const courseFromUrl = normalizeCourseCode(searchParams.get("course"));
+  const urlSelectionApplied = useRef(false);
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<EligibilityFilter>("all");
-  const [viewMode, setViewMode] = useState<"ledger" | "by-faculty">("ledger");
-  const [assignFacultyAcronym, setAssignFacultyAcronym] = useState("");
-  const [assignCourseSearch, setAssignCourseSearch] = useState("");
+  const [viewMode, setViewMode] = useState<"ledger" | "by-faculty">(
+    facultyFromUrl ? "by-faculty" : "ledger",
+  );
+  const [assignFacultyAcronym, setAssignFacultyAcronym] =
+    useState(facultyFromUrl);
+  const [assignCourseSearch, setAssignCourseSearch] = useState(courseFromUrl);
   const [customCourses, setCustomCourses] = useState<string[]>([]);
   const [newCustomCourse, setNewCustomCourse] = useState("");
   const [assignDrafts, setAssignDrafts] = useState<
@@ -598,6 +607,19 @@ export function ManageCourseEligibilityPage() {
     setAssignDrafts(nextDrafts);
     setAssignDirty(false);
   };
+
+  useEffect(() => {
+    if (urlSelectionApplied.current || isLoading) return;
+    if (!facultyFromUrl && !courseFromUrl) return;
+    urlSelectionApplied.current = true;
+    if (facultyFromUrl) {
+      setViewMode("by-faculty");
+      selectFacultyForBatch(facultyFromUrl);
+    } else {
+      setSearch(courseFromUrl);
+    }
+    if (courseFromUrl) setAssignCourseSearch(courseFromUrl);
+  }, [courseFromUrl, facultyFromUrl, isLoading, records, selectFacultyForBatch]);
 
   const batchAssignMutation = useMutation({
     mutationFn: async () => {

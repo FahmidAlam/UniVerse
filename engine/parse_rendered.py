@@ -1166,6 +1166,62 @@ def _safe_room_key(
         return " ".join(str(label).upper().split())
 
 
+def _friday_jummah_window(
+    friday_periods: list[dict[str, Any]],
+    friday_break: dict[str, Any] | None,
+    fallback_p4_window: tuple[int, int] | None,
+) -> tuple[int, int] | None:
+    if friday_break is not None:
+        try:
+            break_after = int(friday_break.get("after_period_index", 0))
+        except (TypeError, ValueError):
+            break_after = 0
+
+        if break_after >= 4:
+            break_slot = _time_range(combined=str(friday_break.get("label") or ""))
+            if break_slot is not None:
+                start = clock_to_minutes(break_slot.start)
+                end = clock_to_minutes(break_slot.end)
+                if start is not None and end is not None and start < end:
+                    return start, end
+
+            ordered_periods = sorted(
+                friday_periods,
+                key=lambda period: int(period.get("period_index", 0)),
+            )
+            before_break = [
+                period
+                for period in ordered_periods
+                if int(period.get("period_index", 0)) <= break_after
+            ]
+            after_break = [
+                period
+                for period in ordered_periods
+                if int(period.get("period_index", 0)) > break_after
+            ]
+            if before_break and after_break:
+                start = clock_to_minutes(before_break[-1].get("end_time"))
+                end = clock_to_minutes(after_break[0].get("start_time"))
+                if start is not None and end is not None and start < end:
+                    return start, end
+
+    friday_p4 = next(
+        (
+            period
+            for period in friday_periods
+            if period.get("period_index") == 4
+        ),
+        None,
+    )
+    if friday_p4 is not None:
+        start = clock_to_minutes(friday_p4.get("start_time"))
+        end = clock_to_minutes(friday_p4.get("end_time"))
+        if start is not None and end is not None and start < end:
+            return start, end
+
+    return fallback_p4_window
+
+
 def _extract_config_maps(
     config: dict[str, Any] | None,
 ) -> tuple[
@@ -1259,6 +1315,31 @@ def _validate_rows(
     def physical(label: str) -> str:
         return _safe_room_key(label, room_aliases, warnings, cycle_warned)
 
+    def row_detail(row: dict[str, Any], reason: str) -> dict[str, Any]:
+        teachers = row.get("teachers") or []
+        teacher = (
+            "/".join(str(code) for code in teachers)
+            or row.get("teacher_code")
+            or row.get("teacher_name")
+            or "Pending"
+        )
+        return {
+            "day": row.get("day"),
+            "time_start": row.get("time_start"),
+            "time_end": row.get("time_end"),
+            "subject_code": row.get("subject_code") or row.get("subject"),
+            "course": row.get("subject_code") or row.get("subject"),
+            "batch": row.get("batch"),
+            "section": f"{row.get('batch', '')}-{row.get('section', '')}".strip("-"),
+            "section_code": row.get("section"),
+            "cohort": f"{row.get('batch', '')}-{row.get('section', '')}".strip("-"),
+            "teacher": teacher,
+            "room": row.get("room"),
+            "source_row": row.get("source_row"),
+            "excel_row": row.get("source_row"),
+            "reason": reason,
+        }
+
     unavailable_keys = {physical(r) for r in unavailable_rooms if r.strip()}
 
     teacher_slots: dict[str, list[tuple[int, int, dict[str, Any]]]] = {}
@@ -1287,22 +1368,15 @@ def _validate_rows(
         if start is None or end is None or start < 0 or end > 1440 or end <= start:
             invalid_times += 1
             details["invalid_time_slots"].append(
-                {
-                    "day": row["day"],
-                    "course": row["subject_code"],
-                    "cohort": f"{row['batch']}-{row['section']}",
-                    "time_start": row["time_start"],
-                    "time_end": row["time_end"],
-                }
+                row_detail(row, "Invalid, reversed, or out-of-range time slot.")
             )
             continue
 
         # Blocked period & Friday P4 Jummah check
         day_blocked = set(blocked_periods.get(row["day"], set()))
-        if friday_no_p4 and row["day"] == "Friday":
-            day_blocked.add(4)
         row_period = row.get("period")
         is_blocked = False
+        blocked_reason = "Configured blocked period"
         if row_period is not None and row_period in day_blocked:
             is_blocked = True
         elif (
@@ -1313,18 +1387,14 @@ def _validate_rows(
             and p4_window[0] < end
         ):
             is_blocked = True
+            blocked_reason = "Friday Jummah / blocked time window"
 
         if is_blocked:
             blocked_period_violations += 1
             details["blocked_period_violations"].append(
                 {
-                    "day": row["day"],
                     "period": row_period or 4,
-                    "course": row["subject_code"],
-                    "cohort": f"{row['batch']}-{row['section']}",
-                    "reason": "Friday P4 Jummah break"
-                    if row["day"] == "Friday" and (row_period == 4 or row_period is None)
-                    else "Blocked period",
+                    **row_detail(row, blocked_reason),
                 }
             )
 
@@ -1368,11 +1438,11 @@ def _validate_rows(
                 unavailable_assignments += 1
                 details["unavailable_room_assignments"].append(
                     {
-                        "day": row["day"],
-                        "room": room_raw,
                         "canonical_room": r_key,
-                        "course": row["subject_code"],
-                        "cohort": f"{row['batch']}-{row['section']}",
+                        **row_detail(
+                            row,
+                            f"Room {room_raw} is configured as unavailable.",
+                        ),
                     }
                 )
 
@@ -1395,23 +1465,14 @@ def _validate_rows(
                         overlap_start = max(s_i, s_j)
                         overlap_end = min(e_i, e_j)
 
-                        def row_labels(row: dict[str, Any]) -> dict[str, Any]:
-                            teachers = row.get("teachers") or []
-                            teacher = (
-                                "/".join(str(code) for code in teachers)
-                                or row.get("teacher_code")
-                                or row.get("teacher_name")
-                                or "Pending"
-                            )
-                            return {
-                                "course": row.get("subject_code") or row.get("subject") or "Unknown",
-                                "section": f"{row.get('batch', '')}-{row.get('section', '')}".strip("-"),
-                                "teacher": teacher,
-                                "room": row.get("room") or "Unknown",
-                                "start_time": row.get("time_start"),
-                                "end_time": row.get("time_end"),
-                                "excel_row": row.get("source_row"),
-                            }
+                        first_row = row_detail(
+                            row_i,
+                            f"Conflicts with {row_j.get('subject_code') or 'another scheduled row'}.",
+                        )
+                        second_row = row_detail(
+                            row_j,
+                            f"Conflicts with {row_i.get('subject_code') or 'another scheduled row'}.",
+                        )
 
                         resource_parts = resource_key.split("|")
                         entity_name = resource_parts[-1]
@@ -1425,16 +1486,25 @@ def _validate_rows(
                             {
                                 "resource": resource_key,
                                 "day": row_i["day"],
+                                "time_start": clock_from_minutes(overlap_start),
+                                "time_end": clock_from_minutes(overlap_end),
+                                "subject_code": row_i.get("subject_code"),
+                                "batch": row_i.get("batch"),
+                                "section": row_i.get("section"),
+                                "teacher": first_row["teacher"],
+                                "room": row_i.get("room"),
+                                "source_row": row_i.get("source_row"),
                                 "first": f"{row_i['subject_code']} ({row_i['batch']}-{row_i['section']})",
                                 "second": f"{row_j['subject_code']} ({row_j['batch']}-{row_j['section']})",
                                 "entity_type": entity_type,
                                 "entity_name": entity_name,
                                 "start_time": clock_from_minutes(overlap_start),
                                 "end_time": clock_from_minutes(overlap_end),
+                                "reason": f"Overlapping {entity_type} assignment.",
                                 "first_excel_row": row_i.get("source_row"),
                                 "second_excel_row": row_j.get("source_row"),
-                                "first_row": row_labels(row_i),
-                                "second_row": row_labels(row_j),
+                                "first_row": first_row,
+                                "second_row": second_row,
                             }
                         )
         return total
@@ -1533,6 +1603,8 @@ def parse_rendered_workbook(
         detected_periods: list[dict[str, Any]] = []
         detected_break: dict[str, Any] | None = None
         detected_semester: str | None = None
+        friday_periods: list[dict[str, Any]] = []
+        friday_break: dict[str, Any] | None = None
         sheets_parsed = 0
 
         day_xml: dict[str, bytes] = {}
@@ -1583,6 +1655,9 @@ def parse_rendered_workbook(
                 detected_periods = day_periods
             if detected_break is None and day_break is not None:
                 detected_break = day_break
+            if day == "Friday":
+                friday_periods = day_periods
+                friday_break = day_break
             if detected_semester is None and day_semester is not None:
                 detected_semester = day_semester
             if parsed:
@@ -1703,6 +1778,11 @@ def parse_rendered_workbook(
         p4_window = (p4_start, p4_end) if (p4_start is not None and p4_end is not None) else None
     else:
         p4_window = (13 * 60 + 10, 14 * 60 + 25)
+    p4_window = _friday_jummah_window(
+        friday_periods or detected_periods,
+        friday_break or detected_break,
+        p4_window,
+    )
 
     validation = _validate_rows(
         all_rows,

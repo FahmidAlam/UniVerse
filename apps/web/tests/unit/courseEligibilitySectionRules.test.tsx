@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ManageCourseEligibilityPage } from "@/features/admin/pages/ManageCourseEligibilityPage";
 
@@ -60,13 +61,15 @@ vi.mock("@/components/ui/CommandCombobox", () => ({
   ),
 }));
 
-function renderPage() {
+function renderPage(initialEntry = "/admin/timetable/course-eligibility") {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ManageCourseEligibilityPage />
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <ManageCourseEligibilityPage />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -141,5 +144,54 @@ describe("course eligibility admin controls", () => {
         true,
       );
     });
+  });
+
+  it("preselects faculty and filters the course from eligibility deep-link params", async () => {
+    mocks.fetchEligibilityRecords.mockResolvedValue([
+      {
+        id: "elig-zaa-1151",
+        acronym: "ZAA",
+        course_code: "CSE-1151",
+        is_eligible: false,
+        priority: null,
+        preferred_sections: [],
+        section_constraint_mode: "none",
+        created_at: "2026-11-26T00:00:00Z",
+        updated_at: "2026-11-26T00:00:00Z",
+      },
+    ]);
+    mocks.fetchFaculty.mockResolvedValue([
+      {
+        id: "faculty-zaa",
+        acronym: "ZAA",
+        full_name: "Z. A. Advisor",
+        dept: "CSE",
+        designation: "Lecturer",
+        off_days: [],
+        is_active: true,
+        courses: [],
+      },
+    ]);
+    mocks.fetchDynamicCourseOptions.mockResolvedValue([
+      { code: "CSE-1151", title: "Discrete Mathematics" },
+      { code: "CSE-1101", title: "Programming" },
+    ]);
+
+    renderPage(
+      "/admin/timetable/course-eligibility?faculty=ZAA&course=CSE-1151",
+    );
+
+    await screen.findByRole("option", { name: "Z. A. Advisor" });
+    const facultySelect = screen.getByLabelText(
+      "Choose faculty...",
+    ) as HTMLSelectElement;
+    expect(facultySelect.value).toBe("ZAA");
+    const courseSearch = screen.getByLabelText(
+      "Filter derived courses",
+    ) as HTMLInputElement;
+    expect(courseSearch.value).toBe("CSE-1151");
+    expect(
+      await screen.findByLabelText("CSE-1151 eligibility status"),
+    ).toBeTruthy();
   });
 });

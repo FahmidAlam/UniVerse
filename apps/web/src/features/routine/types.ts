@@ -217,6 +217,10 @@ export interface SolverConflictItem {
   entity_id: string;
   message: string;
   suggested_route?: string;
+  conflict_kind?: string;
+  teacher?: string;
+  course_code?: string;
+  section?: string;
   proven: boolean;
 }
 
