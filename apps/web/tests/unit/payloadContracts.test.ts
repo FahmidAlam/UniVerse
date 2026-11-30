@@ -123,6 +123,8 @@ describe("Phase 2A PostgreSQL baseline payload contracts", () => {
       course_code: "CSE-2101",
       is_eligible: true,
       priority: 2,
+      preferred_sections: [],
+      section_constraint_mode: "none",
     });
 
     expect(

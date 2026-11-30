@@ -7,8 +7,10 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/Dialog";
 import {
   CAPABILITY_GROUP_LABELS,
   CAPABILITY_REGISTRY,
+  resolveLiveCapabilityDescriptor,
   type CapabilityGroup,
 } from "@/core/capabilities";
+import type { SchedulingGateState } from "@/features/scheduling/types";
 
 const GROUP_ORDER: readonly CapabilityGroup[] = [
   "operations",
@@ -46,11 +48,19 @@ const ROUTINE_TAB_JUMP_ITEMS = [
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  liveGates?: SchedulingGateState | null;
 }
 
-export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
+export function CommandPalette({
+  open,
+  onOpenChange,
+  liveGates,
+}: CommandPaletteProps) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
+  const capabilities = CAPABILITY_REGISTRY.map((cap) =>
+    resolveLiveCapabilityDescriptor(cap, liveGates),
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -102,7 +112,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             </Command.Empty>
 
             {GROUP_ORDER.map((group) => {
-              const items = CAPABILITY_REGISTRY.filter((c) => c.group === group);
+              const items = capabilities.filter((c) => c.group === group);
               return (
                 <Command.Group
                   key={group}
@@ -112,6 +122,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                   {items.map((cap) => (
                     <Command.Item
                       key={cap.id}
+                      data-testid={`command-palette-item-${cap.id}`}
+                      data-capability-status={cap.status}
                       value={`${cap.label} ${cap.pageTitle} ${cap.path}`}
                       onSelect={() => {
                         onOpenChange(false);

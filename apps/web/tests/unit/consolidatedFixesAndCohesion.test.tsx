@@ -169,12 +169,16 @@ describe("Consolidated Staging Bug Fixes & Phase 4B Cohesion", () => {
         course_code: "CSE-3101",
         is_eligible: true,
         priority: 1,
+        preferred_sections: [],
+        section_constraint_mode: "none",
       },
       {
         acronym: "EBH",
         course_code: "CSE-4101",
         is_eligible: true,
         priority: null,
+        preferred_sections: [],
+        section_constraint_mode: "none",
       },
     ]);
     for (const p of payloads) {
@@ -182,7 +186,9 @@ describe("Consolidated Staging Bug Fixes & Phase 4B Cohesion", () => {
         "acronym",
         "course_code",
         "is_eligible",
+        "preferred_sections",
         "priority",
+        "section_constraint_mode",
       ]);
     }
   });

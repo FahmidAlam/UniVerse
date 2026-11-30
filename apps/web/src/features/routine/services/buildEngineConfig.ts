@@ -1,4 +1,5 @@
 import { ClockTime } from "@/core/utils/clockTime";
+import { resolveBreakColumnLayout } from "@/core/utils/breakPolicy";
 import {
   fetchSectionPolicies,
   type SectionPolicyRecord,
@@ -89,6 +90,7 @@ export function assembleEngineConfigFromRecords({
       col: p.col,
     }),
   );
+  const periodLayout = resolveBreakColumnLayout(normalizedPeriods);
 
   const activeSectionOverrides = sectionPolicies
     .filter(
@@ -116,6 +118,8 @@ export function assembleEngineConfigFromRecords({
   ).sort();
 
   const config: EngineConfigPayload = {
+    break_after_period: periodLayout.breakAfterPeriod,
+    break_col: periodLayout.breakCol,
     rooms: activeRooms.map((r) => ({
       name: r.name,
       is_lab: r.is_lab,
@@ -151,6 +155,8 @@ export function assembleEngineConfigFromRecords({
       course_code: e.course_code,
       eligible: e.is_eligible,
       priority: e.priority,
+      preferred_sections: [...(e.preferred_sections ?? [])],
+      section_constraint_mode: e.section_constraint_mode ?? "none",
     })),
     ...(settings.working_days.length > 0
       ? { days: [...settings.working_days] }
@@ -202,7 +208,9 @@ export function assembleEngineConfigFromRecords({
       : {}),
     settings: {
       semester_label: settings.semester_label,
-      periods: normalizedPeriods,
+      periods: periodLayout.periods,
+      break_after_period: periodLayout.breakAfterPeriod,
+      break_col: periodLayout.breakCol,
       weeks_in_term: settings.weeks_in_term,
       ...(settings.fixed_sessions_per_week !== null &&
       settings.fixed_sessions_per_week > 0

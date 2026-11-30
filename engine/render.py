@@ -114,7 +114,36 @@ _THICK = Side(style="thick", color="FF000000")
 
 
 def _break_column(config: dict) -> int:
-    col = openpyxl.utils.column_index_from_string(str(config.get('break_col', 'G')))
+    settings = config.get("settings") if isinstance(config.get("settings"), dict) else {}
+    configured_col = config.get("break_col") or settings.get("break_col")
+    if configured_col:
+        col = openpyxl.utils.column_index_from_string(str(configured_col))
+    else:
+        after_period = config.get(
+            "break_after_period", settings.get("break_after_period")
+        )
+        if after_period is not None:
+            try:
+                col = 4 + int(after_period)
+            except (TypeError, ValueError):
+                col = BREAK_COL
+        else:
+            periods = config.get("periods") or settings.get("periods") or []
+            ordered = sorted(
+                (p for p in periods if isinstance(p, dict) and p.get("col")),
+                key=lambda p: int(p.get("idx", 0)),
+            )
+            col = BREAK_COL
+            for previous, following in zip(ordered, ordered[1:]):
+                previous_col = openpyxl.utils.column_index_from_string(
+                    str(previous["col"])
+                )
+                following_col = openpyxl.utils.column_index_from_string(
+                    str(following["col"])
+                )
+                if following_col - previous_col > 1:
+                    col = previous_col + 1
+                    break
     if col < 4:
         raise ValueError('Break column overlaps Batch/Section columns')
     return col
@@ -200,6 +229,8 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
         raise ValueError('Period identifiers and template columns must be unique')
     if any(col < 4 or col == break_col for col in pcol.values()):
         raise ValueError('Period column overlaps Batch/Section or the template break column')
+    grid_cols = sorted((set(GRID_COLS) | set(pcol.values())) - {break_col})
+    teaching_cols = sorted(set(pcol.values()))
     # A later term may add a period beyond the original D:K grid. Clear every
     # configured column as well, otherwise the copied template can add classes
     # that were never scheduled by the solver.
@@ -244,7 +275,7 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
         _clear_break_merges(ws, config, last_data)
         _write_day_banner(ws, resolved_semester)
         _write_period_headers(ws, day, config)
-        _normalize_live_formatting(ws, last_data)
+        _normalize_live_formatting(ws, last_data, grid_cols=grid_cols)
 
         for rr in range(DATA_FIRST_ROW, last_data + 1):
             for cc in session_cols:
@@ -258,7 +289,14 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
             ws.cell(row=rr, column=3, value=section or None)
             ws.row_dimensions[rr].hidden = False
 
-        _apply_cohort_borders(ws, groups, len(cohorts), last_data)
+        _apply_cohort_borders(
+            ws,
+            groups,
+            len(cohorts),
+            last_data,
+            grid_cols=grid_cols,
+            session_cols=teaching_cols,
+        )
 
         for cohort, sess in by_cohort.items():
             rr = row_of.get(cohort)
@@ -308,7 +346,9 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
     return buf.getvalue()
 
 
-def _normalize_live_formatting(ws, data_last: int) -> None:
+def _normalize_live_formatting(
+    ws, data_last: int, grid_cols: list[int] | None = None
+) -> None:
     """Force every cell of the live cohort block back to plain black-on-white.
 
     Nothing in this engine has ever set a font or a fill — the renderer writes
@@ -333,7 +373,7 @@ def _normalize_live_formatting(ws, data_last: int) -> None:
     white = PatternFill(fill_type="solid", start_color="FFFFFFFF",
                         end_color="FFFFFFFF")
     for rr in range(DATA_FIRST_ROW, data_last + 1):
-        for cc in GRID_COLS:
+        for cc in grid_cols or GRID_COLS:
             cell = ws.cell(row=rr, column=cc)
             if isinstance(cell, MergedCell):
                 continue
@@ -691,17 +731,23 @@ def _rebuild_break_column(ws, day: str, last_data: int,
             break
 
 
-def _drop_data_row_merges(ws, row: int) -> None:
+def _drop_data_row_merges(
+    ws, row: int, grid_cols: list[int] | None = None
+) -> None:
     """Unmerge any leftover single-row merge inside the data columns of an
     empty trailing row (e.g. a stale 'A+B' B:C merge), so it can be fully
     blanked. Multi-row merges (the vertical BREAK block) are left intact."""
     for mr in list(ws.merged_cells.ranges):
         if (mr.min_row == row == mr.max_row
-                and mr.min_col >= 2 and mr.max_col <= max(GRID_COLS)):
+                and mr.min_col >= 2 and mr.max_col <= max(grid_cols or GRID_COLS)):
             ws.unmerge_cells(str(mr))
 
 
-def _vertical_sides(col: int) -> tuple[Side | None, Side | None]:
+def _vertical_sides(
+    col: int,
+    grid_cols: list[int] | None = None,
+    session_cols: list[int] | None = None,
+) -> tuple[Side | None, Side | None]:
     """The left and right border of one grid column.
 
     Verticals were previously inherited from the template, and the template is
@@ -714,15 +760,19 @@ def _vertical_sides(col: int) -> tuple[Side | None, Side | None]:
     The structure is heavy at the table's outer edges and where the cohort
     identity block (Batch, Section) meets the class grid; thin everywhere else.
     """
-    first_session = min(SESSION_COLS)
-    last_grid = max(GRID_COLS)
-    left = _THICK if col in (GRID_COLS[0], first_session) else _THIN
+    columns = grid_cols or GRID_COLS
+    sessions = session_cols or SESSION_COLS
+    first_session = min(sessions)
+    last_grid = max(columns)
+    left = _THICK if col in (columns[0], first_session) else _THIN
     right = _THICK if col == last_grid else _THIN
     return left, right
 
 
 def _apply_cohort_borders(ws, groups: list[dict], n_cohorts: int,
-                          data_last: int) -> None:
+                          data_last: int,
+                          grid_cols: list[int] | None = None,
+                          session_cols: list[int] | None = None) -> None:
     """Establish the ENTIRE horizontal border state of the live cohort block.
 
     The heavy rule must fall only where a batch ends:
@@ -759,11 +809,11 @@ def _apply_cohort_borders(ws, groups: list[dict], n_cohorts: int,
             # Unused capacity: no separators at all, so a shorter routine
             # cannot leave the previous one's batch lines behind.
             bottom = top = None
-        for col in GRID_COLS:
+        for col in grid_cols or GRID_COLS:
             cell = ws.cell(row=rr, column=col)
             if isinstance(cell, MergedCell):
                 continue
-            left, right = _vertical_sides(col)
+            left, right = _vertical_sides(col, grid_cols, session_cols)
             cell.border = Border(left=left, right=right, top=top, bottom=bottom)
 
 
@@ -936,19 +986,49 @@ def _rebuild_teacher_day_off_sheet(
         c.border = Border(left=_THIN, right=_THIN, top=_THICK, bottom=_THICK)
 
     teaching_days: dict[str, set[str]] = {}
+
+    def teacher_codes(raw_codes):
+        if isinstance(raw_codes, (list, tuple, set)):
+            candidates = raw_codes
+        elif raw_codes:
+            candidates = [raw_codes]
+        else:
+            candidates = []
+        for candidate in candidates:
+            for code in re.split(r"[/,]", str(candidate)):
+                normalized = re.sub(r"\s+", "", code).upper()
+                if normalized and normalized not in _PLACEHOLDER_TEACHERS:
+                    yield normalized
+
     for r in rows:
         day = r["day"]
-        codes: list[str] = []
-        raw_codes = r.get("teacher_codes")
-        if isinstance(raw_codes, list):
-            codes.extend(str(x).strip() for x in raw_codes if x)
-        raw_single = r.get("teacher_code")
-        if raw_single:
-            codes.append(str(raw_single).strip())
-        for code in codes:
-            if code.upper() in _PLACEHOLDER_TEACHERS:
+        for raw_codes in (r.get("teacher_codes"), r.get("teacher_code")):
+            for code in teacher_codes(raw_codes):
+                teaching_days.setdefault(code, set()).add(day)
+
+    configured_sources = (
+        config.get("teacher_profiles"),
+        config.get("teachers"),
+        config.get("faculty"),
+    )
+    for source in configured_sources:
+        if isinstance(source, dict):
+            profiles = source.items()
+        elif isinstance(source, (list, tuple, set)):
+            profiles = ((None, profile) for profile in source)
+        else:
+            continue
+        for key, profile in profiles:
+            if not isinstance(profile, dict) or not profile.get("is_active", True):
                 continue
-            teaching_days.setdefault(code, set()).add(day)
+            acronym = (
+                profile.get("acronym")
+                or profile.get("teacher_code")
+                or profile.get("code")
+                or key
+            )
+            for code in teacher_codes(acronym):
+                teaching_days.setdefault(code, set())
 
     teachers = sorted(teaching_days.keys())
     body_font = Font(name="Times New Roman", size=11, color="FF000000")

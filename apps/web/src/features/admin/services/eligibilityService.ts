@@ -1,7 +1,16 @@
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
+import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
+
+export type SectionConstraintMode = "none" | "preferred" | "required";
+
+const LEGACY_ELIGIBILITY_SELECT_COLUMNS =
+  "id, acronym, course_code, is_eligible, priority, created_at, updated_at";
 
 export const ELIGIBILITY_SELECT_COLUMNS =
-  "id, acronym, course_code, is_eligible, priority, created_at, updated_at";
+  `${LEGACY_ELIGIBILITY_SELECT_COLUMNS}, preferred_sections, section_constraint_mode`;
+
+const SECTION_RULES_MIGRATION_NOTICE =
+  "Section rules need the course-eligibility section-rules migration. Apply it in the Supabase Dashboard SQL Editor, then try saving again.";
 
 export interface CourseEligibilityRecord {
   id: string;
@@ -9,6 +18,8 @@ export interface CourseEligibilityRecord {
   course_code: string;
   is_eligible: boolean;
   priority: number | null;
+  preferred_sections: string[];
+  section_constraint_mode: SectionConstraintMode;
   created_at: string;
   updated_at: string;
 }
@@ -18,6 +29,8 @@ export interface EligibilityWriteInput {
   course_code: string;
   is_eligible: boolean;
   priority?: number | null;
+  preferred_sections?: readonly string[];
+  section_constraint_mode?: SectionConstraintMode;
 }
 
 export interface EligibilityWritePayload {
@@ -25,11 +38,110 @@ export interface EligibilityWritePayload {
   course_code: string;
   is_eligible: boolean;
   priority: number | null;
+  preferred_sections: string[];
+  section_constraint_mode: SectionConstraintMode;
 }
 
 export interface DynamicCourseOption {
   code: string;
   title: string;
+}
+
+export interface FacultyCourseAssignmentDraft {
+  courseCode: string;
+  status?: "default" | "allowed" | "blocked";
+  checked?: boolean;
+  priority?: number | null;
+  preferredSections?: readonly string[];
+  sectionConstraintMode?: SectionConstraintMode;
+}
+
+function getDraftStatus(
+  draft: FacultyCourseAssignmentDraft,
+): "default" | "allowed" | "blocked" {
+  return draft.status ?? (draft.checked ? "allowed" : "default");
+}
+
+function normalizeSectionKey(batch: unknown, section: unknown): string | null {
+  const cleanBatch = String(batch ?? "").trim();
+  const cleanSection = String(section ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s*\+\s*/g, "+");
+  return cleanBatch && cleanSection ? `${cleanBatch}-${cleanSection}` : null;
+}
+
+function normalizePreferredSections(sections: readonly string[] | undefined): string[] {
+  return Array.from(
+    new Set(
+      (sections ?? [])
+        .map((section) =>
+          section
+            .trim()
+            .toUpperCase()
+            .replace(/\s*-\s*/g, "-")
+            .replace(/\s*\+\s*/g, "+"),
+        )
+        .filter(Boolean),
+    ),
+  ).sort((a, b) => a.localeCompare(b));
+}
+
+function normalizeSectionConstraintMode(value: unknown): SectionConstraintMode {
+  return value === "preferred" || value === "required" ? value : "none";
+}
+
+function normalizeEligibilityRecord(
+  row: Record<string, unknown>,
+): CourseEligibilityRecord {
+  return {
+    ...(row as unknown as CourseEligibilityRecord),
+    preferred_sections: Array.isArray(row.preferred_sections)
+      ? normalizePreferredSections(
+          row.preferred_sections.filter(
+            (section): section is string => typeof section === "string",
+          ),
+        )
+      : [],
+    section_constraint_mode: normalizeSectionConstraintMode(
+      row.section_constraint_mode,
+    ),
+  };
+}
+
+function isMissingSectionRulesColumns(error: {
+  code?: string;
+  message?: string;
+}): boolean {
+  const message = (error.message ?? "").toLowerCase();
+  return (
+    (error.code === "42703" || error.code === "PGRST204") &&
+    /(preferred_sections|section_constraint_mode)/.test(message)
+  );
+}
+
+function hasSectionRules(payload: EligibilityWritePayload): boolean {
+  return (
+    payload.section_constraint_mode !== "none" ||
+    payload.preferred_sections.length > 0
+  );
+}
+
+function legacyEligibilityPayload(payload: EligibilityWritePayload) {
+  return {
+    acronym: payload.acronym,
+    course_code: payload.course_code,
+    is_eligible: payload.is_eligible,
+    priority: payload.priority,
+  };
+}
+
+function normalizeCourseCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s*-\s*/g, "-");
+}
+
+function isSuggestedCourseCode(code: string): boolean {
+  return /^[A-Z]{2,5}-\d{3,4}[A-Z]?$/.test(code);
 }
 
 export function toEligibilityWritePayload(
@@ -41,12 +153,25 @@ export function toEligibilityWritePayload(
     input.priority >= 1
       ? Math.trunc(input.priority)
       : null;
+  const isEligible = Boolean(input.is_eligible);
+  const sectionConstraintMode = isEligible
+    ? normalizeSectionConstraintMode(input.section_constraint_mode)
+    : "none";
+  const preferredSections =
+    isEligible && sectionConstraintMode !== "none"
+      ? normalizePreferredSections(input.preferred_sections)
+      : [];
+  if (sectionConstraintMode !== "none" && preferredSections.length === 0) {
+    throw new Error("Select at least one active section for this section rule.");
+  }
 
   return {
     acronym: input.acronym.trim().toUpperCase(),
-    course_code: input.course_code.trim().toUpperCase(),
-    is_eligible: Boolean(input.is_eligible),
-    priority,
+    course_code: normalizeCourseCode(input.course_code),
+    is_eligible: isEligible,
+    priority: isEligible ? priority : null,
+    preferred_sections: preferredSections,
+    section_constraint_mode: sectionConstraintMode,
   };
 }
 
@@ -63,18 +188,33 @@ export async function fetchEligibilityRecords(
     );
   }
 
-  const { data, error } = await supabase
+  const primaryResult = await supabase
     .from("timetable_course_eligibility")
     .select(ELIGIBILITY_SELECT_COLUMNS)
     .order("acronym")
     .order("priority", { ascending: true, nullsFirst: false })
     .order("course_code");
+  let rows: unknown = primaryResult.data;
+  let error: typeof primaryResult.error = primaryResult.error;
+
+  if (error && isMissingSectionRulesColumns(error)) {
+    const legacyResult = await supabase
+      .from("timetable_course_eligibility")
+      .select(LEGACY_ELIGIBILITY_SELECT_COLUMNS)
+      .order("acronym")
+      .order("priority", { ascending: true, nullsFirst: false })
+      .order("course_code");
+    rows = legacyResult.data;
+    error = legacyResult.error;
+  }
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return (data ?? []) as CourseEligibilityRecord[];
+  return ((rows ?? []) as Record<string, unknown>[]).map(
+    normalizeEligibilityRecord,
+  );
 }
 
 /**
@@ -89,13 +229,17 @@ export async function fetchDynamicCourseOptions(
   const byCode = new Map<string, string>();
 
   for (const row of eligibilityRows) {
-    const code = row.course_code.trim().toUpperCase();
-    if (code && !byCode.has(code)) byCode.set(code, code);
+    const code = normalizeCourseCode(row.course_code);
+    if (isSuggestedCourseCode(code) && !byCode.has(code)) {
+      byCode.set(code, code);
+    }
   }
 
   for (const raw of facultyCourses) {
-    const code = raw.trim().toUpperCase();
-    if (code && !byCode.has(code)) byCode.set(code, code);
+    const code = normalizeCourseCode(raw);
+    if (isSuggestedCourseCode(code) && !byCode.has(code)) {
+      byCode.set(code, code);
+    }
   }
 
   if (!isDevPreview && isSupabaseConfigured && supabase) {
@@ -110,9 +254,9 @@ export async function fetchDynamicCourseOptions(
     for (const row of data ?? []) {
       const code =
         typeof row.subject_code === "string"
-          ? row.subject_code.trim().toUpperCase()
+          ? normalizeCourseCode(row.subject_code)
           : "";
-      if (!code) continue;
+      if (!isSuggestedCourseCode(code)) continue;
       const title =
         typeof row.subject === "string" && row.subject.trim().length > 0
           ? row.subject.trim()
@@ -126,6 +270,58 @@ export async function fetchDynamicCourseOptions(
   return Array.from(byCode.entries())
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([code, title]) => ({ code, title }));
+}
+
+export async function fetchAvailableSections(
+  isDevPreview: boolean,
+): Promise<string[]> {
+  const sections = new Set<string>();
+
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    const { sections: previewSections } = await fetchSectionPolicies(true);
+    for (const row of previewSections) {
+      if (!row.is_active) continue;
+      const key = normalizeSectionKey(row.batch, row.section);
+      if (key) sections.add(key);
+    }
+  } else {
+    const { sections: policies } = await fetchSectionPolicies(false);
+    for (const row of policies) {
+      if (!row.is_active) continue;
+      const key = normalizeSectionKey(row.batch, row.section);
+      if (key) sections.add(key);
+    }
+
+    const pageSize = 1000;
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await supabase
+        .from("routines")
+        .select("batch, section")
+        .eq("is_active", true)
+        .range(from, from + pageSize - 1);
+      if (error) {
+        throw new Error(`active routines: ${error.message}`);
+      }
+
+      for (const row of data ?? []) {
+        const key = normalizeSectionKey(row.batch, row.section);
+        if (key) sections.add(key);
+      }
+      if ((data ?? []).length < pageSize) break;
+    }
+  }
+
+  return Array.from(sections).sort((a, b) => {
+    const [batchA = "", ...sectionPartsA] = a.split("-");
+    const [batchB = "", ...sectionPartsB] = b.split("-");
+    const numericA = Number(batchA);
+    const numericB = Number(batchB);
+    const batchOrder =
+      Number.isFinite(numericA) && Number.isFinite(numericB)
+        ? numericB - numericA
+        : batchB.localeCompare(batchA);
+    return batchOrder || sectionPartsA.join("-").localeCompare(sectionPartsB.join("-"));
+  });
 }
 
 export async function upsertEligibilityRecord(
@@ -159,17 +355,34 @@ export async function upsertEligibilityRecord(
     return created;
   }
 
-  const { data, error } = await supabase
+  const primaryResult = await supabase
     .from("timetable_course_eligibility")
     .upsert(payload, { onConflict: "acronym,course_code" })
     .select(ELIGIBILITY_SELECT_COLUMNS)
     .single();
+  let saved: unknown = primaryResult.data;
+  let error: typeof primaryResult.error = primaryResult.error;
+
+  if (error && isMissingSectionRulesColumns(error)) {
+    if (hasSectionRules(payload)) {
+      throw new Error(SECTION_RULES_MIGRATION_NOTICE);
+    }
+    const legacyResult = await supabase
+      .from("timetable_course_eligibility")
+      .upsert(legacyEligibilityPayload(payload), {
+        onConflict: "acronym,course_code",
+      })
+      .select(LEGACY_ELIGIBILITY_SELECT_COLUMNS)
+      .single();
+    saved = legacyResult.data;
+    error = legacyResult.error;
+  }
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return data as CourseEligibilityRecord;
+  return normalizeEligibilityRecord(saved as Record<string, unknown>);
 }
 
 export async function bulkSetEligibilityStatus(
@@ -184,26 +397,42 @@ export async function bulkSetEligibilityStatus(
     for (const r of devPreviewEligibilityStore) {
       if (ids.includes(r.id)) {
         r.is_eligible = isEligible;
+        if (!isEligible) {
+          r.priority = null;
+            r.preferred_sections = [];
+            r.section_constraint_mode = "none";
+        }
         r.updated_at = now;
       }
     }
     return;
   }
 
-  const { error } = await supabase
+  let { error } = await supabase
     .from("timetable_course_eligibility")
-    .update({ is_eligible: isEligible })
+    .update(
+      isEligible
+        ? { is_eligible: true }
+        : {
+            is_eligible: false,
+            priority: null,
+            preferred_sections: [],
+            section_constraint_mode: "none",
+          },
+    )
     .in("id", [...ids]);
+
+  if (error && !isEligible && isMissingSectionRulesColumns(error)) {
+    const legacyResult = await supabase
+      .from("timetable_course_eligibility")
+      .update({ is_eligible: false, priority: null })
+      .in("id", [...ids]);
+    error = legacyResult.error;
+  }
 
   if (error) {
     throw new Error(error.message);
   }
-}
-
-export interface FacultyCourseAssignmentDraft {
-  courseCode: string;
-  checked: boolean;
-  priority: number | null;
 }
 
 export function buildFacultyBatchUpsertPayloads(
@@ -215,16 +444,21 @@ export function buildFacultyBatchUpsertPayloads(
   const seen = new Set<string>();
   const payloads: EligibilityWritePayload[] = [];
   for (const d of drafts) {
-    if (!d.checked) continue;
-    const code = d.courseCode.trim().toUpperCase();
+    const status = getDraftStatus(d);
+    if (status === "default") continue;
+    const code = normalizeCourseCode(d.courseCode);
     if (!code || seen.has(code)) continue;
     seen.add(code);
     payloads.push(
       toEligibilityWritePayload({
         acronym: cleanAcronym,
         course_code: code,
-        is_eligible: true,
-        priority: d.priority,
+        is_eligible: status === "allowed",
+        priority: status === "allowed" ? d.priority : null,
+        preferred_sections:
+          status === "allowed" ? d.preferredSections : [],
+        section_constraint_mode:
+          status === "allowed" ? d.sectionConstraintMode : "none",
       }),
     );
   }
@@ -239,9 +473,13 @@ export async function batchSaveFacultyEligibility(
 ): Promise<void> {
   const cleanAcronym = acronym.trim().toUpperCase();
   const upsertPayloads = buildFacultyBatchUpsertPayloads(cleanAcronym, drafts);
-  const checkedCodes = new Set(upsertPayloads.map((p) => p.course_code));
+  const configuredCodes = new Set(
+    drafts
+      .filter((draft) => getDraftStatus(draft) === "default")
+      .map((draft) => normalizeCourseCode(draft.courseCode)),
+  );
   const idsToDelete = existingRecordsForFaculty
-    .filter((r) => !checkedCodes.has(r.course_code.trim().toUpperCase()))
+    .filter((r) => configuredCodes.has(normalizeCourseCode(r.course_code)))
     .map((r) => r.id);
 
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
@@ -277,9 +515,28 @@ export async function batchSaveFacultyEligibility(
   }
 
   if (upsertPayloads.length > 0) {
-    const { error: upsertError } = await supabase
+    let { error: upsertError } = await supabase
       .from("timetable_course_eligibility")
       .upsert(upsertPayloads, { onConflict: "acronym,course_code" });
+    if (
+      upsertError &&
+      isMissingSectionRulesColumns(upsertError) &&
+      upsertPayloads.every((payload) => !hasSectionRules(payload))
+    ) {
+      const legacyResult = await supabase
+        .from("timetable_course_eligibility")
+        .upsert(
+          upsertPayloads.map(legacyEligibilityPayload),
+          { onConflict: "acronym,course_code" },
+        );
+      upsertError = legacyResult.error;
+    } else if (
+      upsertError &&
+      isMissingSectionRulesColumns(upsertError) &&
+      upsertPayloads.some(hasSectionRules)
+    ) {
+      throw new Error(SECTION_RULES_MIGRATION_NOTICE);
+    }
     if (upsertError) {
       throw new Error(upsertError.message);
     }

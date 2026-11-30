@@ -423,23 +423,14 @@ def _normalize_config(cfg: dict) -> dict:
 
 
 def _normalize_eligibility(raw) -> dict:
-    """Normalize the faculty-course eligibility table into lookup form.
-
-    Shape in:  [{"acronym": "EBH", "course_code": "CSE-1101",
-                 "eligible": true, "priority": 1}, ...]
-    Shape out: {"eligible": {ACRONYM: {CODE, ...}},
-                "priority": {(ACRONYM, CODE): int},
-                "declared": {ACRONYM, ...}}
-
-    `declared` is the set of teachers the admin has actually configured. A
-    teacher with no rows is "not configured", not "eligible for nothing" —
-    otherwise switching the feature on would fail every offering in the
-    distribution at once. Only a teacher who HAS a configured course list can
-    violate it.
-    """
+    """Normalize faculty/course rules into teacher- and course-keyed lookups."""
     eligible: dict[str, set[str]] = {}
+    blocked: dict[str, set[str]] = {}
+    allowed_by_course: dict[str, set[str]] = {}
+    blocked_by_course: dict[str, set[str]] = {}
     priority: dict[tuple[str, str], int] = {}
     declared: set[str] = set()
+    section_rules: dict[tuple[str, str], dict[str, Any]] = {}
     for item in (raw or []):
         if not isinstance(item, dict):
             continue
@@ -448,15 +439,47 @@ def _normalize_eligibility(raw) -> dict:
         if not ac or not code:
             continue
         declared.add(ac)
-        if item.get("eligible", True):
+        is_eligible = bool(item.get("eligible", item.get("is_eligible", True)))
+        if is_eligible:
             eligible.setdefault(ac, set()).add(code)
+            allowed_by_course.setdefault(code, set()).add(ac)
             pr = item.get("priority")
             if pr is not None:
                 try:
-                    priority[(ac, code)] = int(pr)
+                    normalized_priority = int(pr)
+                    if normalized_priority > 0:
+                        priority[(ac, code)] = normalized_priority
                 except (TypeError, ValueError):
                     pass
-    return {"eligible": eligible, "priority": priority, "declared": declared}
+        else:
+            blocked.setdefault(ac, set()).add(code)
+            blocked_by_course.setdefault(code, set()).add(ac)
+
+        mode = str(item.get("section_constraint_mode") or "none").strip().lower()
+        if mode not in {"preferred", "required"}:
+            mode = "none"
+        raw_sections = item.get("preferred_sections")
+        if isinstance(raw_sections, str):
+            raw_sections = [raw_sections]
+        if not isinstance(raw_sections, (list, tuple, set)):
+            raw_sections = []
+        sections = {
+            policy_constraints.normalize_section_label(section)
+            for section in (raw_sections or [])
+            if str(section or "").strip()
+        }
+        if is_eligible and mode != "none" and sections:
+            section_rules[(ac, code)] = {"mode": mode, "sections": sections}
+
+    return {
+        "eligible": eligible,
+        "blocked": blocked,
+        "allowed_by_course": allowed_by_course,
+        "blocked_by_course": blocked_by_course,
+        "priority": priority,
+        "declared": declared,
+        "section_rules": section_rules,
+    }
 
 
 def _positive_int(v) -> int | None:
@@ -609,7 +632,61 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
     for s in sessions:
         sessions_by_oid[s["oid"]].append(s)
 
+    eligibility = cfg.get("eligibility") or {}
+    allowed_by_course = eligibility.get("allowed_by_course") or {}
+    section_rules = eligibility.get("section_rules") or {}
+    dynamic_candidates: dict[int, list[str]] = {}
+    required_assignments: list[dict[str, str]] = []
+
+    def fixed_teachers(offering: dict) -> list[str]:
+        return [
+            str(teacher).strip().upper()
+            for teacher in (offering.get("teachers") or [])
+            if str(teacher).strip().upper()
+            not in {"TBA", "FACULTY-PENDING", "PENDING", "NONE", "NULL"}
+        ]
+
+    for offering in offerings:
+        oid = int(offering["oid"])
+        code = str(offering.get("code") or "").strip().upper()
+        if fixed_teachers(offering):
+            continue
+        allowed = set(allowed_by_course.get(code) or ())
+        if not allowed:
+            continue
+        blocked_teachers = set(
+            eligibility.get("blocked_by_course", {}).get(code) or ()
+        )
+        candidates = sorted(
+            teacher
+            for teacher in allowed - blocked_teachers
+            if teacher in (cfg.get("teacher_profiles") or {})
+        )
+        cohort_key = policy_constraints.normalize_section_label(
+            offering.get("cohort")
+        )
+        required_for_section = {
+            teacher
+            for (teacher, rule_code), rule in section_rules.items()
+            if rule_code == code
+            and rule.get("mode") == "required"
+            and cohort_key in rule.get("sections", set())
+        }
+        if len(required_for_section) == 1:
+            candidates = [next(iter(required_for_section))]
+        dynamic_candidates[oid] = candidates
+        for teacher in sorted(required_for_section):
+            required_assignments.append(
+                {
+                    "teacher": teacher,
+                    "course": code,
+                    "section": str(offering.get("cohort") or ""),
+                }
+            )
+
     def teachers_of(s) -> list[str]:
+        if s["oid"] in dynamic_candidates:
+            return []
         return s.get("teachers") or ([s["teacher"]] if s.get("teacher") else [])
 
     def valid_slots(s) -> list[tuple[int, int]]:
@@ -621,6 +698,9 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
         for t in teachers_of(s):
             blocked_days |= off_days.get(t, set())
         off_obj = offering_of.get(s["oid"]) or {}
+        slot_session = s
+        if s["oid"] in dynamic_candidates:
+            slot_session = {**s, "teacher": None, "teachers": []}
         for di, dname in enumerate(days):
             if dname in blocked_days:
                 continue
@@ -629,7 +709,7 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                 if p in day_blocked:
                     continue
                 if not policy_constraints.session_slot_allowed_by_teachers_and_rooms(
-                    s, off_obj, dname, p, pmeta, cfg, physics_codes
+                    slot_session, off_obj, dname, p, pmeta, cfg, physics_codes
                 ):
                     continue
                 out.append((di, p))
@@ -638,6 +718,7 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
     model = cp_model.CpModel()
     x: dict[tuple[int, int, int], cp_model.IntVar] = {}
     slots_for: dict[int, list[tuple[int, int]]] = {}
+    teacher_assign_vars: dict[tuple[int, str], cp_model.IntVar] = {}
     for s in sessions:
         sl = valid_slots(s)
         slots_for[s["sid"]] = sl
@@ -648,6 +729,12 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
         vs = [x[(s["sid"], d, p)] for (d, p) in slots_for[s["sid"]]]
         if not vs:
             msg = _no_slot_message(s, cfg, days, pidx, teachers_of(s))
+            if s["oid"] in dynamic_candidates:
+                msg = (
+                    f"No room- and period-valid slot is available for "
+                    f"{s['code']} ({s['cohort']}) with its configured Allowed "
+                    "faculty."
+                )
             c_rule = "R7"
             c_entity_type = "course"
             c_entity_id = f"{s['cohort']} {s['code']}"
@@ -698,19 +785,61 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             raise policy_constraints.SolverOutcomeError(msg, payload)
         model.AddExactlyOne(vs)
 
-    # A teacher is busy for every offering they are attached to, co-taught or not.
+    # Pending offerings with a configured course allowlist choose one teacher
+    # for the whole offering; each session shares that assignment.
+    for oid, candidates in dynamic_candidates.items():
+        candidate_vars = []
+        for teacher in candidates:
+            teacher_var = model.NewBoolVar(f"teacher_{oid}_{teacher}")
+            teacher_assign_vars[(oid, teacher)] = teacher_var
+            candidate_vars.append(teacher_var)
+        if candidate_vars:
+            model.AddExactlyOne(candidate_vars)
+
+    teacher_x: dict[tuple[int, str, int, int], cp_model.IntVar] = {}
     by_teacher: dict[str, list[dict]] = defaultdict(list)
     by_cohort: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for s in sessions:
-        for t in teachers_of(s):
+        candidates = dynamic_candidates.get(s["oid"]) or teachers_of(s)
+        for t in candidates:
             by_teacher[t].append(s)
+            for di, p in slots_for[s["sid"]]:
+                slot_var = x[(s["sid"], di, p)]
+                if s["oid"] not in dynamic_candidates:
+                    teacher_x[(s["sid"], t, di, p)] = slot_var
+                    continue
+                teacher_var = teacher_assign_vars[(s["oid"], t)]
+                teacher_x_var = model.NewBoolVar(
+                    f"teacher_slot_{s['sid']}_{t}_{di}_{p}"
+                )
+                model.Add(teacher_x_var <= slot_var)
+                model.Add(teacher_x_var <= teacher_var)
+                model.Add(teacher_x_var >= slot_var + teacher_var - 1)
+                teacher_x[(s["sid"], t, di, p)] = teacher_x_var
+
+                teacher_off = days[di] in off_days.get(t, set())
+                candidate_session = {**s, "teacher": t, "teachers": [t]}
+                if teacher_off or not policy_constraints.session_slot_allowed_by_teachers_and_rooms(
+                    candidate_session,
+                    offering_of.get(s["oid"]) or {},
+                    days[di],
+                    p,
+                    pmeta,
+                    cfg,
+                    physics_codes,
+                ):
+                    model.Add(slot_var + teacher_var <= 1)
         for group in _groups(s['batch'], s['section']):
             by_cohort[group].append(s)
 
     for di in range(len(days)):
         for p in pidx:
-            for group in by_teacher.values():
-                terms = [x[(s["sid"], di, p)] for s in group if (s["sid"], di, p) in x]
+            for teacher, group in by_teacher.items():
+                terms = [
+                    teacher_x[(s["sid"], teacher, di, p)]
+                    for s in group
+                    if (s["sid"], teacher, di, p) in teacher_x
+                ]
                 if len(terms) > 1:
                     model.Add(sum(terms) <= 1)
             for group in by_cohort.values():
@@ -720,9 +849,32 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
 
     penalties: list = []
 
+    for oid, candidates in dynamic_candidates.items():
+        offering = offering_of[oid]
+        code = str(offering.get("code") or "").strip().upper()
+        cohort_key = policy_constraints.normalize_section_label(
+            offering.get("cohort")
+        )
+        for teacher in candidates:
+            teacher_var = teacher_assign_vars[(oid, teacher)]
+            rank = eligibility.get("priority", {}).get((teacher, code))
+            if rank is not None and rank > 1:
+                penalties.append(1000 * min(98, rank - 1) * teacher_var)
+
+            rule = section_rules.get((teacher, code)) or {}
+            if (
+                rule.get("mode") == "preferred"
+                and rule.get("sections")
+                and cohort_key not in rule["sections"]
+            ):
+                penalties.append(250 * teacher_var)
+
     policy_meta = policy_constraints.add_policy_constraints(
         model=model,
         x=x,
+        teacher_x=teacher_x,
+        teacher_candidates_by_oid=dynamic_candidates,
+        teacher_assign_vars=teacher_assign_vars,
         slots_for=slots_for,
         sessions=sessions,
         offerings=offerings,
@@ -953,6 +1105,25 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
         if structured_mode:
             return payload
         raise policy_constraints.SolverOutcomeError(msg, payload)
+
+    selected_teachers = {
+        oid: teacher
+        for (oid, teacher), variable in teacher_assign_vars.items()
+        if solver.Value(variable) == 1
+    }
+    if selected_teachers:
+        for offering in offerings:
+            oid = int(offering["oid"])
+            selected = selected_teachers.get(oid)
+            if selected is None:
+                continue
+            offering["teachers"] = [selected]
+            offering.pop("pending_faculty_source_rows", None)
+        for session in sessions:
+            selected = selected_teachers.get(session["oid"])
+            if selected is not None:
+                session["teacher"] = selected
+                session["teachers"] = [selected]
 
     placed = []
     for s in sessions:
@@ -1358,6 +1529,9 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
     elig = cfg.get("eligibility") or {}
     elig_map = elig.get("eligible") or {}
     elig_declared = elig.get("declared") or set()
+    blocked_by_course = elig.get("blocked_by_course") or {}
+    allowed_by_course = elig.get("allowed_by_course") or {}
+    blocked_by_teacher = elig.get("blocked") or {}
 
     def _who(r) -> dict:
         return {"cohort": f"{r['batch']}-{r['section']}" if r["section"]
@@ -1388,14 +1562,26 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
             seen_t[(t, r["day"], r["period"])].append(r)
             if r["day"] in off_days.get(t, set()):
                 dayoff_d.append({**_who(r), "teacher": t, "off_day": r["day"]})
-            # Eligibility is a check on the DISTRIBUTION, not on a solver
-            # choice — the workbook names the teacher and the solver never
-            # overrides it. A teacher the admin has not configured at all is
-            # "unknown", not "ineligible", so only declared teachers can fail.
+            # A configured Blocked rule always wins; otherwise a course
+            # allowlist excludes every teacher not explicitly marked Allowed.
             tu, cu = t.upper(), str(r["subject_code"]).upper()
-            if tu in elig_declared and cu not in elig_map.get(tu, set()):
+            course_allowlist = set(allowed_by_course.get(cu) or ())
+            is_blocked = (
+                cu in blocked_by_teacher.get(tu, set())
+                or tu in blocked_by_course.get(cu, set())
+            )
+            is_outside_allowlist = bool(course_allowlist) and tu not in course_allowlist
+            if tu in elig_declared and (is_blocked or is_outside_allowlist or cu not in elig_map.get(tu, set())):
                 inelig_d.append({**_who(r), "teacher": t,
-                                 "eligible_for": sorted(elig_map.get(tu, set()))[:8]})
+                                 "eligible_for": sorted(elig_map.get(tu, set()))[:8],
+                                 "blocked": is_blocked,
+                                 "reason": (
+                                     "Teacher is explicitly blocked from this course."
+                                     if is_blocked else
+                                     "Teacher is not on this course's Allowed list."
+                                     if is_outside_allowlist else
+                                     "Teacher has no Allowed rule for this course."
+                                 )})
         for batch, section in _groups(r['batch'], r['section']):
             seen_c[(batch, section, r['day'], r['period'])].append(r)
         if r["room"] != "TBA":

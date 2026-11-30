@@ -1,12 +1,4 @@
-"""Faculty-course eligibility.
-
-This is a gate on the DISTRIBUTION, not an instruction to the scheduler. The
-workbook names the teacher for every offering and CP-SAT only chooses
-(day, period) — it has never selected a teacher. So what these tests pin is
-that a workbook handing a course to an unqualified teacher cannot be published,
-and that turning the feature on does not fail the teachers nobody has
-configured yet.
-"""
+"""Faculty-course eligibility and pending-faculty assignment."""
 
 from __future__ import annotations
 
@@ -29,7 +21,9 @@ def run(rows, eligibility=None, time_limit=10.0):
     cfg = solver.load_config(override=raw)
     ds = ingest.ingest_bytes(build_workbook(rows),
                              weeks_in_term=cfg["weeks_in_term"])
-    return cfg, solver.solve(ds, cfg, time_limit_s=time_limit)
+    return cfg, solver.solve(
+        ds, cfg, time_limit_s=time_limit, return_outcomes=True
+    )
 
 
 # ── normalization ────────────────────────────────────────────────────────
@@ -86,20 +80,18 @@ def test_a_configured_teacher_teaching_an_unlisted_course_fails():
     cfg, res = run([make_row(code="CSE-2205", teacher="AAA")],
                    eligibility=elig(("AAA", "CSE-1101", 1),
                                     ("AAA", "CSE-1102", 2)))
-    v = res["validation"]
-    assert v["ineligible_assignments"] == 2  # both weekly sessions
-    assert v["ok"] is False
+    assert res["outcome"] == "INPUT_ERROR"
+    assert res["conflicts"][0]["code"] == "course_teacher_assignment_blocked"
+    assert "not Allowed to teach" in res["conflicts"][0]["message"]
 
 
 def test_the_failure_names_the_teacher_course_cohort_and_what_they_may_teach():
     cfg, res = run([make_row(code="CSE-2205", teacher="AAA")],
                    eligibility=elig(("AAA", "CSE-1101", 1)))
-    d = res["validation"]["details"]["ineligible_assignments"][0]
-    assert d["teacher"] == "AAA"
-    assert d["code"] == "CSE-2205"
-    assert d["cohort"] == "66-A"
-    assert d["eligible_for"] == ["CSE-1101"]
-    assert d["day"] and d["period"]
+    conflict = res["conflicts"][0]
+    assert conflict["entity_id"] == "AAA"
+    assert "CSE-2205" in conflict["message"]
+    assert "66-A" in conflict["message"]
 
 
 def test_only_the_configured_teacher_is_judged():
@@ -108,23 +100,49 @@ def test_only_the_configured_teacher_is_judged():
         [make_row(code="CSE-2205", teacher="AAA"),
          make_row(code="CSE-3301", teacher="BBB")],
         eligibility=elig(("AAA", "CSE-1101", 1)))
-    d = res["validation"]["details"]["ineligible_assignments"]
-    assert {x["teacher"] for x in d} == {"AAA"}
+    conflicts = res["conflicts"]
+    assert {item["entity_id"] for item in conflicts} == {"AAA"}
 
 
 def test_a_co_teacher_is_judged_too():
-    """A split offering carries both teachers; the second one is just as
-    capable of being unqualified as the one printed on the grid."""
+    """Every fixed co-teacher must be allowed for the course."""
     rows = [make_row(code="CSE-2111", teacher="AAA", classes=14),
             make_row(code="CSE-2111", teacher="BBB", classes=14)]
     cfg, res = run(rows, eligibility=elig(("AAA", "CSE-2111", 1),
                                           ("BBB", "CSE-9999", 1)))
-    d = res["validation"]["details"]["ineligible_assignments"]
-    assert {x["teacher"] for x in d} == {"BBB"}
+    assert res["outcome"] == "INPUT_ERROR"
+    assert {item["entity_id"] for item in res["conflicts"]} == {"BBB"}
 
 
-def test_eligibility_does_not_change_who_teaches_the_course():
-    """The gate reports; it never reassigns. The workbook still wins."""
-    cfg, res = run([make_row(code="CSE-2205", teacher="AAA")],
-                   eligibility=elig(("BBB", "CSE-2205", 1)))
+def test_pending_faculty_is_assigned_from_the_course_allowlist():
+    _, res = run(
+        [make_row(code="CSE-2205", teacher="TBA")],
+        eligibility=elig(("BBB", "CSE-2205", 1)),
+    )
+    assert res["outcome"] in {"OPTIMAL", "FEASIBLE"}
+    assert {r["teacher_code"] for r in res["rows"]} == {"BBB"}
+    assert res["validation"]["pending_faculty_assignments"] == 0
+    assert res["validation"]["teacher_assignment_mismatches"] == 0
+
+
+def test_pending_faculty_prefers_lower_priority_rank():
+    _, res = run(
+        [make_row(code="CSE-2205", teacher="TBA")],
+        eligibility=elig(("AAA", "CSE-2205", 1), ("BBB", "CSE-2205", 2)),
+    )
     assert {r["teacher_code"] for r in res["rows"]} == {"AAA"}
+
+
+def test_explicit_block_wins_over_an_allowed_row():
+    entries = elig(("AAA", "CSE-2205", 1))
+    entries.append({
+        "acronym": "AAA",
+        "course_code": "CSE-2205",
+        "eligible": False,
+    })
+    _, res = run(
+        [make_row(code="CSE-2205", teacher="TBA")],
+        eligibility=entries,
+    )
+    assert res["outcome"] == "INPUT_ERROR"
+    assert "No active configured Allowed faculty" in res["error"]

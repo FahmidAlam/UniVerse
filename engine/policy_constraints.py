@@ -83,6 +83,11 @@ def atomic_groups(batch: Any, section: Any) -> set[tuple[str, str]]:
     return {(b_str, member.strip()) for member in raw_sec.split("+") if member.strip()}
 
 
+def normalize_section_label(value: Any) -> str:
+    """Normalize a section key such as `67-F+G` for eligibility comparisons."""
+    return re.sub(r"\s*\+\s*", "+", re.sub(r"\s*-\s*", "-", str(value or "").strip())).upper()
+
+
 def build_grid_topology(
     days: list[str],
     periods: list[dict[str, Any]],
@@ -522,20 +527,166 @@ def check_presolve_inputs(
     sessions = dataset.get("sessions") or []
     offerings = dataset.get("offerings") or []
     physics_codes = effective_physics_codes(cfg)
+    eligibility = cfg.get("eligibility") or {}
+    eligible_by_teacher = eligibility.get("eligible") or {}
+    eligibility_declared = eligibility.get("declared") or set()
+    allowed_by_course = eligibility.get("allowed_by_course") or {}
+    blocked_by_course = eligibility.get("blocked_by_course") or {}
+    section_rules = eligibility.get("section_rules") or {}
 
     assigned_teachers: dict[str, int] = defaultdict(int)
     for s in sessions:
         for t in (s.get("teachers") or ([s["teacher"]] if s.get("teacher") else [])):
             clean_t = str(t).strip().upper()
-            if clean_t:
+            if clean_t and clean_t not in {"TBA", "FACULTY-PENDING", "PENDING", "NONE", "NULL"}:
                 assigned_teachers[clean_t] += 1
     for o in offerings:
         if o.get("pending_faculty_source_rows"):
             continue
         for t in (o.get("teachers") or ()):
             clean_t = str(t).strip().upper()
-            if clean_t and clean_t not in assigned_teachers:
+            if (
+                clean_t
+                and clean_t not in {"TBA", "FACULTY-PENDING", "PENDING", "NONE", "NULL"}
+                and clean_t not in assigned_teachers
+            ):
                 assigned_teachers[clean_t] = max(1, int(o.get("required_sessions") or 1))
+
+    def eligibility_conflict(code: str, cohort: str, teacher: str, reason: str) -> None:
+        conflicts.append(
+            make_conflict(
+                rule="COURSE_ELIGIBILITY",
+                code="course_teacher_assignment_blocked",
+                entity_type="faculty",
+                entity_id=teacher,
+                message=reason,
+                proven=True,
+                suggested_route="/admin/timetable/eligibility",
+            )
+        )
+
+    for offering in offerings:
+        code = str(offering.get("code") or "").strip().upper()
+        cohort = str(offering.get("cohort") or "").strip()
+        cohort_key = normalize_section_label(cohort)
+        allowed = set(allowed_by_course.get(code) or ())
+        blocked = set(blocked_by_course.get(code) or ())
+        fixed_teachers = {
+            str(teacher).strip().upper()
+            for teacher in (offering.get("teachers") or [])
+            if str(teacher).strip().upper()
+            not in {"TBA", "FACULTY-PENDING", "PENDING", "NONE", "NULL"}
+        }
+
+        for teacher in sorted(fixed_teachers):
+            if teacher in blocked:
+                eligibility_conflict(
+                    code,
+                    cohort,
+                    teacher,
+                    f"Teacher {teacher} is blocked from teaching {code} "
+                    f"(assigned to section {cohort}).",
+                )
+            elif teacher in eligibility_declared and code not in eligible_by_teacher.get(
+                teacher, set()
+            ):
+                eligibility_conflict(
+                    code,
+                    cohort,
+                    teacher,
+                    f"Teacher {teacher} is not Allowed to teach {code} "
+                    f"(assigned to section {cohort}).",
+                )
+            elif allowed and teacher not in allowed:
+                eligibility_conflict(
+                    code,
+                    cohort,
+                    teacher,
+                    f"Only allowed faculty may teach {code}; teacher {teacher} "
+                    f"is assigned to section {cohort} but is not on its Allowed list.",
+                )
+
+        required_teachers = {
+            teacher
+            for (teacher, rule_code), rule in section_rules.items()
+            if rule_code == code
+            and rule.get("mode") == "required"
+            and cohort_key in rule.get("sections", set())
+        }
+        if not required_teachers:
+            continue
+
+        if fixed_teachers:
+            for teacher in sorted(required_teachers - fixed_teachers):
+                eligibility_conflict(
+                    code,
+                    cohort,
+                    teacher,
+                    f"Teacher {teacher} must teach {code} in required section "
+                    f"{cohort}, but the distribution assigns it to "
+                    f"{', '.join(sorted(fixed_teachers))}.",
+                )
+            continue
+
+        if len(required_teachers) > 1:
+            eligibility_conflict(
+                code,
+                cohort,
+                ", ".join(sorted(required_teachers)),
+                f"More than one teacher is marked Must Teach {code} in section "
+                f"{cohort} ({', '.join(sorted(required_teachers))}); choose one "
+                "required teacher for this offering.",
+            )
+        required_teacher = next(iter(required_teachers))
+        if required_teacher in blocked_by_course.get(code, set()):
+            eligibility_conflict(
+                code,
+                cohort,
+                required_teacher,
+                f"Teacher {required_teacher} is blocked from {code} and "
+                f"cannot be required for section {cohort}.",
+            )
+        elif required_teacher not in allowed:
+            eligibility_conflict(
+                code,
+                cohort,
+                required_teacher,
+                f"Teacher {required_teacher} must teach {code} in required "
+                f"section {cohort}, but is not marked Allowed for this course.",
+            )
+        elif required_teacher not in teacher_profiles:
+            eligibility_conflict(
+                code,
+                cohort,
+                required_teacher,
+                f"Teacher {required_teacher} is required to teach {code} in "
+                f"section {cohort}, but is not an active configured faculty member.",
+            )
+
+    for code, allowed in sorted(allowed_by_course.items()):
+        pending = [
+            offering
+            for offering in offerings
+            if str(offering.get("code") or "").strip().upper() == code
+            and not any(
+                str(teacher).strip().upper()
+                not in {"TBA", "FACULTY-PENDING", "PENDING", "NONE", "NULL"}
+                for teacher in (offering.get("teachers") or [])
+            )
+        ]
+        for offering in pending:
+            candidates = set(allowed) & set(teacher_profiles)
+            candidates -= set(blocked_by_course.get(code) or ())
+            if not candidates:
+                cohort = str(offering.get("cohort") or "").strip()
+                eligibility_conflict(
+                    code,
+                    cohort,
+                    ", ".join(sorted(allowed)),
+                    f"No active configured Allowed faculty can be assigned to "
+                    f"{code} in section {cohort}. Add an active teacher to the "
+                    "Allowed list or assign the course in the distribution.",
+                )
 
     auto_resolve = policy.auto_resolve_undeclared_off_days if policy is not None else True
 
@@ -784,11 +935,26 @@ def add_policy_constraints(
     topology: GridTopology,
     cfg: dict[str, Any],
     penalties: list[Any],
+    teacher_x: dict[tuple[int, str, int, int], cp_model.IntVar] | None = None,
+    teacher_candidates_by_oid: dict[int, list[str]] | None = None,
+    teacher_assign_vars: dict[tuple[int, str], cp_model.IntVar] | None = None,
 ) -> dict[str, Any]:
     """Attach R1-R15 hard constraints & soft objectives; return metadata for Phase 2 & D6."""
     policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
     physics_codes = effective_physics_codes(cfg)
     teacher_profiles: dict[str, dict[str, Any]] = cfg.get("teacher_profiles") or {}
+    teacher_x = teacher_x or {}
+    teacher_candidates_by_oid = teacher_candidates_by_oid or {}
+    teacher_assign_vars = teacher_assign_vars or {}
+
+    def teacher_slot_var(session: dict[str, Any], teacher: str, di: int, period: int):
+        return teacher_x.get((session["sid"], teacher, di, period))
+
+    def session_teachers(session: dict[str, Any]) -> list[str]:
+        return teacher_candidates_by_oid.get(session["oid"]) or (
+            session.get("teachers")
+            or ([session["teacher"]] if session.get("teacher") else [])
+        )
 
     r13_block_oids: set[int] = set()
     r12_pair_vars: dict[tuple[int, int, int, int], cp_model.IntVar] = {}
@@ -860,7 +1026,7 @@ def add_policy_constraints(
     pref_weight_base = policy.faculty_preference_weight if policy is not None else 20
 
     for s in sessions:
-        teachers = s.get("teachers") or ([s["teacher"]] if s.get("teacher") else [])
+        teachers = session_teachers(s)
         code_u = str(s["code"]).strip().upper()
         for t in teachers:
             tu = str(t).strip().upper()
@@ -868,6 +1034,9 @@ def add_policy_constraints(
             prefs = prof.get("preferred_slots") or ()
             if prefs and pref_weight_base > 0:
                 for (di, p) in slots_for[s["sid"]]:
+                    slot_var = teacher_slot_var(s, t, di, p)
+                    if slot_var is None:
+                        continue
                     dname = days[di]
                     pm = pmeta.get(p)
                     matched_prio: int | None = None
@@ -878,17 +1047,19 @@ def add_policy_constraints(
                             if matched_prio is None or prio < matched_prio:
                                 matched_prio = prio
                     if matched_prio is None:
-                        penalties.append(pref_weight_base * x[(s["sid"], di, p)])
+                        penalties.append(pref_weight_base * slot_var)
                     elif matched_prio > 1:
                         # Lower priority number (1) is preferred over 2, 3...
                         tier_pen = min(pref_weight_base // 2, (matched_prio - 1) * max(1, pref_weight_base // 5))
                         if tier_pen > 0:
-                            penalties.append(tier_pen * x[(s["sid"], di, p)])
+                            penalties.append(tier_pen * slot_var)
 
             ep = elig_prio.get((tu, code_u))
-            if ep is not None and ep > 1:
+            if ep is not None and ep > 1 and s["oid"] not in teacher_candidates_by_oid:
                 for (di, p) in slots_for[s["sid"]]:
-                    penalties.append(min(4, ep - 1) * x[(s["sid"], di, p)])
+                    slot_var = teacher_slot_var(s, t, di, p)
+                    if slot_var is not None:
+                        penalties.append(min(4, ep - 1) * slot_var)
 
     # ── R9: SUST adjunct compactness (hard gap <= max_gap, soft one-half-day)
     sust_max_gap = policy.sust_adjunct_max_gap if policy is not None else 2
@@ -904,7 +1075,11 @@ def add_policy_constraints(
             if len(seq) >= gap_forbid + 2:
                 occ = []
                 for p in seq:
-                    terms = [x[(s["sid"], di, p)] for s in t_sessions if (s["sid"], di, p) in x]
+                    terms = [
+                        teacher_slot_var(s, t, di, p)
+                        for s in t_sessions
+                        if teacher_slot_var(s, t, di, p) is not None
+                    ]
                     if terms:
                         v = model.NewBoolVar(f"t_occ_{tu}_{di}_{p}")
                         model.Add(v == sum(terms))
@@ -925,16 +1100,16 @@ def add_policy_constraints(
 
             if sust_single_half:
                 pre_terms = [
-                    x[(s["sid"], di, p)]
+                    teacher_slot_var(s, t, di, p)
                     for s in t_sessions
                     for p in topology.pre_break_pidx.get(di, [])
-                    if (s["sid"], di, p) in x
+                    if teacher_slot_var(s, t, di, p) is not None
                 ]
                 post_terms = [
-                    x[(s["sid"], di, p)]
+                    teacher_slot_var(s, t, di, p)
                     for s in t_sessions
                     for p in topology.post_break_pidx.get(di, [])
-                    if (s["sid"], di, p) in x
+                    if teacher_slot_var(s, t, di, p) is not None
                 ]
                 if pre_terms and post_terms:
                     pre_used = model.NewBoolVar(f"sust_pre_{tu}_{di}")
@@ -972,12 +1147,18 @@ def add_policy_constraints(
                 if dname in declared_set:
                     continue
                 distinct_periods = {
-                    p for s in t_sessions for p in pidx if (s["sid"], di, p) in x
+                    p
+                    for s in t_sessions
+                    for p in pidx
+                    if teacher_slot_var(s, t, di, p) is not None
                 }
                 per_day_slot_caps.append(len(distinct_periods))
             per_day_slot_caps.sort(reverse=True)
             max_5day_cap = sum(per_day_slot_caps[:max_teach_days])
-            if len(t_sessions) > max_5day_cap:
+            is_dynamic_candidate = any(
+                (s["oid"], tu) in teacher_assign_vars for s in t_sessions
+            )
+            if not is_dynamic_candidate and len(t_sessions) > max_5day_cap:
                 continue
 
             pref_days = {
@@ -990,7 +1171,12 @@ def add_policy_constraints(
             }
             day_off_map: dict[int, cp_model.IntVar] = {}
             for di, dname in enumerate(days):
-                terms = [x[(s["sid"], di, p)] for s in t_sessions for p in pidx if (s["sid"], di, p) in x]
+                terms = [
+                    teacher_slot_var(s, t, di, p)
+                    for s in t_sessions
+                    for p in pidx
+                    if teacher_slot_var(s, t, di, p) is not None
+                ]
                 t_act = model.NewBoolVar(f"perm_act_{tu}_{di}")
                 for t_var in terms:
                     model.Add(t_act >= t_var)
@@ -1137,22 +1323,80 @@ def add_policy_constraints(
         prof = teacher_profiles.get(tu) or {}
         if str(prof.get("employment_type") or "permanent").strip().lower() != "adjunct":
             continue
-        distinct_codes = sorted({str(s["code"]).strip().upper() for s in t_sessions if str(s.get("code") or "").strip()})
-        c = len(distinct_codes)
-        band: tuple[int, int] | None = None
-        if c == 2:
-            band = (1, bands.two_courses_max_days)
-        elif c == 3:
-            band = (bands.three_courses_min_days, bands.three_courses_max_days)
-        elif c >= 4:
-            band = (bands.four_plus_courses_min_days, bands.four_plus_courses_max_days)
-        adjunct_info[tu] = {"distinct_courses": distinct_codes, "target_band": band}
-        if band is None:
-            continue
+        code_offerings: dict[str, set[int]] = defaultdict(set)
+        for session in t_sessions:
+            code = str(session.get("code") or "").strip().upper()
+            if code:
+                code_offerings[code].add(session["oid"])
+
+        course_vars: list[cp_model.IntVar] = []
+        dynamic_course_assignment = False
+        distinct_codes = sorted(code_offerings)
+        for code in distinct_codes:
+            fixed_for_teacher = any(
+                oid not in teacher_candidates_by_oid
+                and any(
+                    t in session_teachers(session)
+                    for session in sessions_by_oid.get(oid, [])
+                )
+                for oid in code_offerings[code]
+            )
+            assignment_terms = [
+                teacher_assign_vars[(oid, t)]
+                for oid in code_offerings[code]
+                if (oid, t) in teacher_assign_vars
+            ]
+            if fixed_for_teacher:
+                course_vars.append(model.NewIntVar(1, 1, f"adj_course_{tu}_{code}"))
+            elif assignment_terms:
+                dynamic_course_assignment = True
+                course_var = model.NewBoolVar(f"adj_course_{tu}_{code}")
+                for assignment in assignment_terms:
+                    model.Add(course_var >= assignment)
+                model.Add(course_var <= sum(assignment_terms))
+                course_vars.append(course_var)
+
+        course_count = model.NewIntVar(
+            0, len(course_vars), f"adj_course_count_{tu}"
+        )
+        model.Add(course_count == sum(course_vars))
+        adjunct_info[tu] = {
+            "distinct_courses": distinct_codes,
+            "target_band": None,
+            "dynamic_course_assignment": dynamic_course_assignment,
+        }
+        category_bands = (
+            (2, (1, bands.two_courses_max_days)),
+            (3, (bands.three_courses_min_days, bands.three_courses_max_days)),
+            (4, (bands.four_plus_courses_min_days, bands.four_plus_courses_max_days)),
+        )
+        category_vars: list[tuple[cp_model.IntVar, tuple[int, int]]] = []
+        for count, band in category_bands:
+            category = model.NewBoolVar(f"adj_count_{tu}_{count}")
+            if count == 4:
+                model.Add(course_count >= 4).OnlyEnforceIf(category)
+                model.Add(course_count <= 3).OnlyEnforceIf(category.Not())
+            else:
+                model.Add(course_count == count).OnlyEnforceIf(category)
+                model.Add(course_count != count).OnlyEnforceIf(category.Not())
+            category_vars.append((category, band))
+        if not dynamic_course_assignment:
+            static_count = len(distinct_codes)
+            static_band = next(
+                (band for count, band in category_bands
+                 if (static_count == count if count < 4 else static_count >= 4)),
+                None,
+            )
+            adjunct_info[tu]["target_band"] = static_band
 
         day_used = []
         for di in range(len(days)):
-            terms = [x[(s["sid"], di, p)] for s in t_sessions for p in pidx if (s["sid"], di, p) in x]
+            terms = [
+                teacher_slot_var(s, t, di, p)
+                for s in t_sessions
+                for p in pidx
+                if teacher_slot_var(s, t, di, p) is not None
+            ]
             du = model.NewBoolVar(f"adj_du_{tu}_{di}")
             for t_var in terms:
                 model.Add(du >= t_var)
@@ -1161,16 +1405,18 @@ def add_policy_constraints(
 
         active_days = model.NewIntVar(0, len(days), f"adj_days_{tu}")
         model.Add(active_days == sum(day_used))
-        lo, hi = band
-        if strict_adjunct:
-            model.Add(active_days >= lo)
-            model.Add(active_days <= hi)
-        else:
-            under = model.NewIntVar(0, len(days), f"adj_under_{tu}")
-            over = model.NewIntVar(0, len(days), f"adj_over_{tu}")
-            model.Add(under >= lo - active_days)
-            model.Add(over >= active_days - hi)
-            penalties.append(40 * (under + over))
+        for category, (lo, hi) in category_vars:
+            if strict_adjunct:
+                model.Add(active_days >= lo).OnlyEnforceIf(category)
+                model.Add(active_days <= hi).OnlyEnforceIf(category)
+            else:
+                under = model.NewIntVar(0, len(days), f"adj_under_{tu}_{lo}_{hi}")
+                over = model.NewIntVar(0, len(days), f"adj_over_{tu}_{lo}_{hi}")
+                model.Add(under >= lo - active_days).OnlyEnforceIf(category)
+                model.Add(over >= active_days - hi).OnlyEnforceIf(category)
+                model.Add(under <= len(days) * category)
+                model.Add(over <= len(days) * category)
+                penalties.append(40 * (under + over))
 
     # ── R13 (D2): CSE 1/1.5/2-credit consecutive same-day block & 3-cr spread
     for o in offerings:

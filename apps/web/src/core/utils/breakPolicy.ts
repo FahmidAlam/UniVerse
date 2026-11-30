@@ -11,6 +11,12 @@ export interface MiddayBreakInfo {
   durationMinutes: number;
 }
 
+export interface BreakColumnLayout {
+  periods: PeriodDefinition[];
+  breakAfterPeriod: number;
+  breakCol: string;
+}
+
 const MIN_MIDDAY_BREAK_MINUTES = 15;
 const DEFAULT_BREAK_MINUTES = 25;
 const DEFAULT_TRANSITION_MINUTES = 5;
@@ -137,4 +143,72 @@ export function applyMiddayBreakToPeriods(
   }
 
   return [...updatedRegular, ...online];
+}
+
+function columnNumber(column: string): number {
+  return [...column.toUpperCase()].reduce(
+    (value, character) => value * 26 + character.charCodeAt(0) - 64,
+    0,
+  );
+}
+
+function columnLetter(column: number): string {
+  let value = column;
+  let label = "";
+  while (value > 0) {
+    value -= 1;
+    label = String.fromCharCode(65 + (value % 26)) + label;
+    value = Math.floor(value / 26);
+  }
+  return label;
+}
+
+/**
+ * Assigns physical day-sheet columns around the derived break position.
+ * Period identity remains its configured idx; only the workbook column moves.
+ */
+export function resolveBreakColumnLayout(
+  periods: readonly PeriodDefinition[],
+): BreakColumnLayout {
+  const regular = periods
+    .filter((period) => period.idx < ONLINE_SLOT_IDX)
+    .slice()
+    .sort((a, b) => a.idx - b.idx);
+  const online = periods.filter((period) => period.idx >= ONLINE_SLOT_IDX);
+
+  const clockBreak = resolveMiddayBreak(regular).afterPeriodIdx;
+  let breakPosition =
+    clockBreak === null
+      ? -1
+      : regular.findIndex((period) => period.idx === clockBreak);
+
+  if (breakPosition < 0) {
+    breakPosition = regular.findIndex((period, index) => {
+      const next = regular[index + 1];
+      return (
+        next !== undefined &&
+        columnNumber(next.col) - columnNumber(period.col) > 1
+      );
+    });
+  }
+
+  if (breakPosition < 0) {
+    breakPosition = Math.min(2, Math.max(0, regular.length - 2));
+  }
+
+  const breakAfterPeriod = regular[breakPosition]?.idx ?? 3;
+  const breakCol = columnLetter(4 + breakPosition + 1);
+  const remappedRegular = regular.map((period, index) => ({
+    ...period,
+    col: columnLetter(4 + index + (index > breakPosition ? 1 : 0)),
+  }));
+  const remappedOnline = online.map((period) => ({ ...period }));
+
+  return {
+    periods: [...remappedRegular, ...remappedOnline].sort(
+      (a, b) => a.idx - b.idx,
+    ),
+    breakAfterPeriod,
+    breakCol,
+  };
 }

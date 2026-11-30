@@ -49,12 +49,19 @@ function resolvePeriodIdx(
   row: RoutineRow,
   periods: readonly PeriodDefinition[],
 ): number | null {
+  const startHm = ClockTime.toHm(row.time_start);
+  const endHm = ClockTime.toHm(row.time_end);
+  const exact = periods.find(
+    (period) =>
+      ClockTime.toHm(period.start) === startHm &&
+      ClockTime.toHm(period.end) === endHm,
+  );
+  if (exact) return exact.idx;
+
   if (typeof row.period === "number" && Number.isFinite(row.period)) {
     return row.period;
   }
-  const startHm = ClockTime.toHm(row.time_start);
-  const match = periods.find((p) => ClockTime.toHm(p.start) === startHm);
-  return match ? match.idx : null;
+  return null;
 }
 
 function isLabCourse(row: RoutineRow): boolean {
@@ -79,6 +86,8 @@ export function CommitteeDaySheetView({
   filteredRows,
   configuredPeriods,
   breakBeforePeriodIdx,
+  overrideBreakAfterPeriod,
+  overrideBreakLabel,
   semesterLabel,
   activeDay,
   onSelectDay,
@@ -91,7 +100,9 @@ export function CommitteeDaySheetView({
   filteredRows: readonly RoutineRow[];
   configuredPeriods: readonly PeriodDefinition[];
   breakBeforePeriodIdx: number | null;
-  semesterLabel: string;
+  overrideBreakAfterPeriod?: number;
+  overrideBreakLabel?: string;
+  semesterLabel?: string;
   activeDay: string;
   onSelectDay: (day: string) => void;
   blockedPeriods: Record<string, number[]>;
@@ -168,9 +179,20 @@ export function CommitteeDaySheetView({
   );
 
   const breakColumnIndex = useMemo(() => {
+    if (overrideBreakAfterPeriod !== undefined) {
+      return overrideBreakAfterPeriod >= 0 &&
+        overrideBreakAfterPeriod < regularPeriods.length
+        ? overrideBreakAfterPeriod
+        : -1;
+    }
     if (breakBeforePeriodIdx === null) return -1;
     return regularPeriods.findIndex((p) => p.idx === breakBeforePeriodIdx);
-  }, [regularPeriods, breakBeforePeriodIdx]);
+  }, [regularPeriods, breakBeforePeriodIdx, overrideBreakAfterPeriod]);
+  const breakLabel =
+    overrideBreakLabel?.trim() ||
+    (middayBreak.start && middayBreak.end
+      ? `${middayBreak.start}–${middayBreak.end}`
+      : "");
 
   return (
     <div
@@ -252,7 +274,8 @@ export function CommitteeDaySheetView({
             Leading University · Dept. of CSE · Class Routine
           </div>
           <div className="mt-0.5 font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
-            {semesterLabel} · {activeDay} ({visibleCohorts.length} cohorts)
+            {semesterLabel || "Current Semester"} · {activeDay} (
+            {visibleCohorts.length} cohorts)
           </div>
         </div>
 
@@ -276,16 +299,19 @@ export function CommitteeDaySheetView({
                         key="break-col-header"
                         scope="col"
                         data-testid="committee-break-col"
-                        data-break-after={middayBreak.afterPeriodIdx ?? "none"}
-                        aria-label={`Midday Break ${middayBreak.start} to ${middayBreak.end}`}
-                        title={`Midday Break (${middayBreak.start}–${middayBreak.end})`}
+                        data-break-after={
+                          overrideBreakAfterPeriod ??
+                          middayBreak.afterPeriodIdx ??
+                          "none"
+                        }
+                        aria-label={`Midday Break${breakLabel ? ` ${breakLabel}` : ""}`}
+                        title={`Midday Break${breakLabel ? ` (${breakLabel})` : ""}`}
                         className="committee-break-col w-[52px] min-w-[52px] border-x border-[var(--border-strong)] bg-[var(--bg-canvas)] px-1 py-2 text-center font-mono-tabular text-[10px] font-semibold tracking-[0.14em] text-[var(--ink-muted)]"
                       >
                         <div>BREAK</div>
-                        {middayBreak.start && (
+                        {breakLabel && (
                           <div className="mt-0.5 text-[9px] font-normal leading-[1.15] tracking-normal text-[var(--ink-muted)]">
-                            <div>{middayBreak.start}</div>
-                            {middayBreak.end && <div>{middayBreak.end}</div>}
+                            <div>{breakLabel}</div>
                           </div>
                         )}
                       </th>

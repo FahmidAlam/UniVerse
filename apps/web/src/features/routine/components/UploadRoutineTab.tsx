@@ -72,6 +72,7 @@ export function UploadRoutineTab() {
   const [parsedResult, setParsedResult] =
     useState<ParsedRenderedWorkbookResponse | null>(null);
   const [warningsOpen, setWarningsOpen] = useState(false);
+  const [clashesOpen, setClashesOpen] = useState(false);
   const [confirmEmptyBaseline, setConfirmEmptyBaseline] = useState(false);
 
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -118,6 +119,27 @@ export function UploadRoutineTab() {
         : null,
     [parsedResult],
   );
+  const clashDetails = useMemo(() => {
+    const details = parsedResult?.validation.details;
+    if (!details) return [];
+    const groups = [
+      { key: "teacher_clashes", label: "Teacher clash" },
+      {
+        key: Array.isArray(details.section_clashes)
+          ? "section_clashes"
+          : "cohort_clashes",
+        label: "Section clash",
+      },
+      { key: "room_clashes", label: "Room clash" },
+    ];
+    return groups.flatMap(({ key, label }) =>
+      (details[key] ?? []).map((detail, index) => ({
+        key: `${key}-${index}`,
+        label,
+        detail,
+      })),
+    );
+  }, [parsedResult]);
 
   const coTeacherBlockers = useMemo(
     () =>
@@ -218,6 +240,10 @@ export function UploadRoutineTab() {
         });
       }
       setParsedResult(parsed);
+      setSemesterLabel((current) =>
+        current.trim() ? current : (parsed.detected_semester ?? ""),
+      );
+      setClashesOpen(false);
       setWarningsOpen(parsed.warnings.length > 0 && parsed.warnings.length <= 5);
       toast.success(
         `Parsed ${parsed.rows.length + parsed.service_rows.length} routine slots (${parsed.detected_format})`,
@@ -707,7 +733,86 @@ export function UploadRoutineTab() {
                   className="mt-0.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span>{validationBlocker}</span>
+                <div>
+                  <div className="font-semibold">
+                    This uploaded workbook has blocking schedule clashes or
+                    invalid slots.
+                  </div>
+                  <p className="mt-0.5">
+                    Correct the conflicting cells in Excel, then parse the
+                    workbook again before publishing.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {clashDetails.length > 0 && (
+              <div
+                data-testid="upload-clash-details"
+                className="overflow-hidden rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+              >
+                <button
+                  type="button"
+                  aria-expanded={clashesOpen}
+                  data-testid="upload-clash-details-toggle"
+                  onClick={() => setClashesOpen((open) => !open)}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                >
+                  <span className="flex items-center gap-1.5">
+                    {clashesOpen ? (
+                      <CaretDown size={14} aria-hidden="true" />
+                    ) : (
+                      <CaretRight size={14} aria-hidden="true" />
+                    )}
+                    <span>Conflicting workbook slots</span>
+                  </span>
+                  <Badge tone="conflict" mono>
+                    {clashDetails.length}
+                  </Badge>
+                </button>
+                {clashesOpen && (
+                  <ol className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                    {clashDetails.map(({ key, label, detail }) => {
+                      const first = detail.first_row;
+                      const second = detail.second_row;
+                      const rows = [first, second].filter(
+                        (row): row is Record<string, unknown> =>
+                          Boolean(row) &&
+                          typeof row === "object" &&
+                          !Array.isArray(row),
+                      );
+                      const time = `${String(detail.start_time ?? "").slice(0, 5)}–${String(detail.end_time ?? "").slice(0, 5)}`;
+                      return (
+                        <li
+                          key={key}
+                          className="space-y-1.5 px-3.5 py-2.5 text-[12px] text-[var(--ink-secondary)]"
+                        >
+                          <div className="font-medium text-[var(--ink-primary)]">
+                            {String(detail.day ?? "Unknown day")} · {time} ·{" "}
+                            {label}: {String(detail.entity_name ?? "resource")}
+                          </div>
+                          {rows.length > 0 ? (
+                            <ul className="space-y-1">
+                              {rows.map((row, rowIndex) => (
+                                <li key={`${key}-row-${rowIndex}`}>
+                                  Course {String(row.course ?? "Unknown")} ·
+                                  Section {String(row.section ?? "Unknown")} ·
+                                  Teacher {String(row.teacher ?? "Unknown")} ·
+                                  Room {String(row.room ?? "Unknown")}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p>
+                              {String(detail.first ?? "")} conflicts with{" "}
+                              {String(detail.second ?? "")}
+                            </p>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
               </div>
             )}
 
@@ -829,8 +934,27 @@ export function UploadRoutineTab() {
 
             <AcademicTimetableMatrix
               overrideRows={allParsedRows}
+              overridePeriods={parsedResult.detected_periods?.map((period) => ({
+                idx: period.period_index,
+                col: period.col_letter,
+                start: period.start_time,
+                end: period.end_time,
+                label: `${period.start_time.slice(0, 5)}-${period.end_time.slice(0, 5)}`,
+              }))}
+              overrideBreakAfterPeriod={
+                parsedResult.detected_break?.after_period_index
+              }
+              overrideBreakLabel={parsedResult.detected_break?.label}
+              semesterLabel={
+                semesterLabel.trim() ||
+                parsedResult.detected_semester ||
+                undefined
+              }
               overrideSourceLabel={
-                semesterLabel.trim() || selectedFile?.name || "Uploaded Routine"
+                semesterLabel.trim() ||
+                parsedResult.detected_semester ||
+                selectedFile?.name ||
+                "Uploaded Routine"
               }
               hideCandidateBanner
               coTeacherStorageLive={coTeacherStorageLive}

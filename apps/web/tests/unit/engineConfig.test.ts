@@ -7,6 +7,7 @@ import {
   setOnlineSlotEnabled,
   setRegularSlotCount,
 } from "@/features/admin/services/settingsService";
+import { applyMiddayBreakToPeriods } from "@/core/utils/breakPolicy";
 import { assembleEngineConfigFromRecords } from "@/features/routine/services/buildEngineConfig";
 
 describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
@@ -69,6 +70,8 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
       course_code: "CSE-3101",
       is_eligible: true,
       priority: 1,
+      preferred_sections: [],
+      section_constraint_mode: "none" as const,
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     },
@@ -116,6 +119,33 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     }
   });
 
+  it("forwards section-required eligibility rules to the engine contract", () => {
+    const config = assembleEngineConfigFromRecords({
+      rooms: sampleRooms,
+      faculty: sampleFaculty,
+      eligibility: [
+        {
+          ...sampleEligibility[0]!,
+          preferred_sections: ["66-A"],
+          section_constraint_mode: "required",
+        },
+      ],
+      settings: getDefaultSettings(),
+      hasSettings: true,
+    }).config;
+
+    expect(config.eligibility).toEqual([
+      {
+        acronym: "EBH",
+        course_code: "CSE-3101",
+        eligible: true,
+        priority: 1,
+        preferred_sections: ["66-A"],
+        section_constraint_mode: "required",
+      },
+    ]);
+  });
+
   it("produces valid unique idx & col across (a) 7-slot + online off, (b) 7-slot + idx 8 Col L, and (c) 6-slot + idx 8 Col L", () => {
     // Mode (a): 7 regular on-campus slots, online disabled
     const modeA = setOnlineSlotEnabled(
@@ -137,7 +167,7 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
       "D",
       "E",
       "F",
-      "H",
+      "G",
       "I",
       "J",
       "K",
@@ -162,7 +192,7 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
       "D",
       "E",
       "F",
-      "H",
+      "G",
       "I",
       "J",
       "K",
@@ -188,19 +218,81 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
       "D",
       "E",
       "F",
-      "H",
+      "G",
       "I",
       "J",
       ONLINE_SLOT_COL,
     ]);
-    // Ensure no break-column 'G' collisions and all cols/idx unique
+    // P4 is the default break position, so H is reserved.
     for (const cfg of [cfgA, cfgB, cfgC]) {
       const cols = cfg.settings.periods.map((p) => p.col);
       const idxs = cfg.settings.periods.map((p) => p.idx);
       expect(new Set(cols).size).toBe(cols.length);
       expect(new Set(idxs).size).toBe(idxs.length);
-      expect(cols).not.toContain("G");
+      expect(cols).not.toContain("H");
     }
+  });
+
+  it("emits canonical break metadata and non-colliding columns for P3 and P4 breaks", () => {
+    const p3Base = setOnlineSlotEnabled(
+      setRegularSlotCount(getDefaultSettings(), 7),
+      false,
+    );
+    const p3Settings = {
+      ...p3Base,
+      periods: applyMiddayBreakToPeriods(p3Base.periods, 3),
+    };
+    const p3Config = assembleEngineConfigFromRecords({
+      rooms: sampleRooms,
+      faculty: sampleFaculty,
+      eligibility: sampleEligibility,
+      settings: p3Settings,
+      hasSettings: true,
+    }).config;
+
+    expect(p3Config.break_after_period).toBe(3);
+    expect(p3Config.break_col).toBe("G");
+    expect(p3Config.settings.break_after_period).toBe(3);
+    expect(p3Config.settings.break_col).toBe("G");
+    expect(p3Config.settings.periods.map((period) => period.col)).toEqual([
+      "D",
+      "E",
+      "F",
+      "H",
+      "I",
+      "J",
+      "K",
+    ]);
+
+    const p4Base = setOnlineSlotEnabled(
+      setRegularSlotCount(getDefaultSettings(), 7),
+      false,
+    );
+    const p4Settings = {
+      ...p4Base,
+      periods: applyMiddayBreakToPeriods(p4Base.periods, 4),
+    };
+    const p4Config = assembleEngineConfigFromRecords({
+      rooms: sampleRooms,
+      faculty: sampleFaculty,
+      eligibility: sampleEligibility,
+      settings: p4Settings,
+      hasSettings: true,
+    }).config;
+
+    expect(p4Config.break_after_period).toBe(4);
+    expect(p4Config.break_col).toBe("H");
+    expect(p4Config.settings.break_after_period).toBe(4);
+    expect(p4Config.settings.break_col).toBe("H");
+    expect(p4Config.settings.periods.map((period) => period.col)).toEqual([
+      "D",
+      "E",
+      "F",
+      "G",
+      "I",
+      "J",
+      "K",
+    ]);
   });
 
   it("repairs colliding break column G or duplicate idx in ensureSolverSafePeriods", () => {

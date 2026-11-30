@@ -101,7 +101,6 @@ export const CAPABILITY_REGISTRY: readonly CapabilityDescriptor[] = [
     status: "fail-closed-gate",
     implementedInPhase1A: false,
     plannedPhaseLabel: "Phase 4B · Track 2 Workbench",
-    sidebarBadge: "GATED",
     summary:
       "5-stage committee workbook distribution ledger, R1–R16 policy studio, preflight readiness, CP-SAT solve, and candidate diff/publish workbench (live mode gated per Gate A–D; Design Preview available).",
     governanceNote: "Fail-closed in live mode until Track 2 Gates A–D verify cleanly.",
@@ -178,7 +177,6 @@ export const CAPABILITY_REGISTRY: readonly CapabilityDescriptor[] = [
     status: "staged-no-db",
     implementedInPhase1A: false,
     plannedPhaseLabel: "Catalog Pending Schema",
-    sidebarBadge: "STAGED",
     summary:
       "Course catalog management is staged without database writes until institutional catalog storage is promoted to production.",
     governanceNote: "Staged preview — writes disabled to avoid silent data loss.",
@@ -194,7 +192,6 @@ export const CAPABILITY_REGISTRY: readonly CapabilityDescriptor[] = [
     status: "staged-no-db",
     implementedInPhase1A: false,
     plannedPhaseLabel: "Catalog Pending Schema",
-    sidebarBadge: "STAGED",
     summary:
       "Cohort, section, and joint offering management remains staged without persistence until academic grouping tables are enabled in production.",
     governanceNote: "Staged preview — writes disabled to avoid silent data loss.",
