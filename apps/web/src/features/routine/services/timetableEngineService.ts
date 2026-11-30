@@ -274,6 +274,25 @@ const ParsedRenderedWorkbookSchema = z.object({
     .passthrough(),
   detected_format: z.string().default("UniVerse day sheets"),
   sheet_names: z.array(z.string()).default([]),
+  detected_periods: z
+    .array(
+      z.object({
+        period_index: z.number(),
+        col_letter: z.string(),
+        start_time: z.string(),
+        end_time: z.string(),
+      }),
+    )
+    .optional(),
+  detected_break: z
+    .object({
+      after_period_index: z.number(),
+      label: z.string(),
+      col_letter: z.string(),
+    })
+    .nullable()
+    .optional(),
+  detected_semester: z.string().nullable().optional(),
 });
 
 function parseRetryAfterHeader(res: Response): number | undefined {
@@ -329,6 +348,9 @@ export async function buildDevPreviewParsedWorkbook(
     },
     detected_format: "UniVerse day sheets",
     sheet_names: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+    detected_periods: [],
+    detected_break: null,
+    detected_semester: null,
   };
 }
 

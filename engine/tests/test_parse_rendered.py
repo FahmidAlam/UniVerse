@@ -13,6 +13,7 @@ import xml.sax.saxutils as saxutils
 import zipfile
 from pathlib import Path
 
+import openpyxl
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -168,6 +169,32 @@ def _pair(
     return _workbook("Assignments", f'<row r="1">{h_xml}</row>{r_xml}')
 
 
+def _day_sheet_workbook(
+    sheets: dict[str, tuple[dict[str, str], dict[str, str]]],
+) -> bytes:
+    """Build day sheets from {day: (column headers, scheduled cells)}."""
+    wb = openpyxl.Workbook()
+    first = True
+    for day, (headers, sessions) in sheets.items():
+        ws = wb.active if first else wb.create_sheet()
+        first = False
+        ws.title = day
+        ws["A1"] = "Class Routine, Fall-2026"
+        ws["B5"] = "Batch"
+        ws["C5"] = "Section"
+        for col, value in headers.items():
+            ws[f"{col}5"] = value
+        ws["B6"] = "66"
+        ws["C6"] = "A"
+        for col, value in sessions.items():
+            ws[f"{col}6"] = value
+        ws["B10"] = "BUS TIME"
+        ws["B11"] = "STUDENT NO."
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 @pytest.fixture(autouse=True)
 def _reset_state(monkeypatch: pytest.MonkeyPatch):
     auth.set_token_verifier(None)
@@ -299,6 +326,82 @@ def test_overlaps_joint_sections_and_adjacent_intervals():
     assert adjacent["ok"] is True
 
 
+def test_friday_omitted_p4_keeps_global_period_indices_and_detects_real_p4():
+    regular_headers = {
+        "D": "08:50-10:05",
+        "E": "10:10-11:25",
+        "F": "11:30-12:45",
+        "G": "Break",
+        "H": "13:10-14:25",
+        "I": "14:30-15:45",
+        "J": "15:50-17:05",
+        "K": "17:10-18:25",
+    }
+    friday_headers = {
+        col: value
+        for col, value in regular_headers.items()
+        if col != "H"
+    }
+    workbook = _day_sheet_workbook(
+        {
+            "Sunday": (regular_headers, {}),
+            "Friday": (
+                friday_headers,
+                {
+                    "I": "CSE-1101 AAA ROOM-1",
+                    "J": "CSE-1201 BBB ROOM-2",
+                },
+            ),
+        }
+    )
+    result = parse_rendered.parse_rendered_workbook(
+        workbook, config={"friday_no_p4": True}
+    )
+
+    friday_rows = [row for row in result["rows"] if row["day"] == "Friday"]
+    assert [(row["period"], row["time_start"]) for row in friday_rows] == [
+        (5, "14:30:00"),
+        (6, "15:50:00"),
+    ]
+    assert result["validation"]["blocked_period_violations"] == 0
+    assert not any("could not be read" in warning for warning in result["warnings"])
+    assert not any(
+        "row 10" in warning or "row 11" in warning
+        for warning in result["warnings"]
+    )
+
+    actual_p4 = _day_sheet_workbook(
+        {
+            "Friday": (
+                regular_headers,
+                {"H": "CSE-2101 CCC ROOM-3"},
+            )
+        }
+    )
+    p4_result = parse_rendered.parse_rendered_workbook(
+        actual_p4, config={"friday_no_p4": True}
+    )
+    assert p4_result["rows"][0]["period"] == 4
+    assert p4_result["validation"]["blocked_period_violations"] == 1
+
+
+def test_spaced_hyphen_course_code_in_schedule_cell_is_parsed():
+    wb = openpyxl.load_workbook(
+        io.BytesIO(_day("14:30-15:45", col="I"))
+    )
+    wb["Sunday"]["I3"] = "CSE- 3111 JIM RAB-302"
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    result = parse_rendered.parse_rendered_workbook(buf.getvalue())
+
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["subject_code"] == "CSE-3111"
+    assert result["rows"][0]["teacher_code"] == "JIM"
+    assert result["rows"][0]["room"] == "RAB-302"
+    assert not any("could not be read" in warning for warning in result["warnings"])
+
+
 @pytest.mark.parametrize(
     ("wb_bytes", "exp_start", "exp_end"),
     [
@@ -337,6 +440,142 @@ def test_afternoon_sequence_repair_and_conflicting_grid_warning():
     assert res["rows"][0]["time_start"] == "08:30:00"
     assert res["rows"][0]["time_end"] == "09:45:00"
     assert any("09:00:00-10:05:00" in w and "workbook time retained" in w for w in res["warnings"])
+
+
+def test_dynamic_four_before_break_schedule_metadata_footer_and_clash_details():
+    period_specs = [
+        ("D", "08:30", "09:30"),
+        ("E", "09:30", "10:30"),
+        ("F", "10:30", "11:30"),
+        ("G", "11:30", "12:30"),
+        ("I", "13:10", "14:10"),
+        ("J", "14:10", "15:10"),
+        ("K", "15:10", "16:10"),
+    ]
+    headers = "".join(
+        _text(f"{col}5", f"{start} - {end}")
+        for col, start, end in period_specs
+    )
+    headers += _text("H5", "12:30 - 1:10 PM")
+
+    body_rows = [
+        (
+            7,
+            "B",
+            "66",
+            "A",
+            {
+                "D": "CSE-1101 EBH ROOM-1",
+                "E": "CSE-1102 FAC2 ROOM-2",
+                "F": "CSE-1103 FAC3 ROOM-3",
+                "G": "CSE-1104 FAC4 ROOM-4",
+                "I": "CSE-1105 FAC5 ROOM-5",
+                "J": "CSE-1106 FAC6 ROOM-6",
+                "K": "CSE-1107 FAC7 ROOM-7",
+            },
+        ),
+        (
+            8,
+            "R",
+            "66",
+            "A",
+            {"D": "CSE-1201 EBH ROOM-1"},
+        ),
+        (9, "E", "", "", {}),
+        (10, "A", "", "", {}),
+        (11, "K", "", "", {}),
+    ]
+    rows_xml = (
+        f'<row r="1">{_text("A1", "Class Routine, Fall-2026")}</row>'
+        f'<row r="5">{_text("B5", "Batch")}{_text("C5", "Section")}{headers}</row>'
+    )
+    for row_no, break_letter, batch, section, sessions in body_rows:
+        cells = (
+            _text(f"B{row_no}", batch)
+            + _text(f"C{row_no}", section)
+            + _text(f"H{row_no}", break_letter)
+        )
+        cells += "".join(
+            _text(f"{col}{row_no}", value) for col, value in sessions.items()
+        )
+        rows_xml += f'<row r="{row_no}">{cells}</row>'
+    rows_xml += (
+        f'<row r="12">{_text("B12", "BUS TIME")}{_text("C12", "STUDENT NO.")}</row>'
+        f'<row r="13">{_text("A13", "ISH, NI, AMH...")}</row>'
+    )
+
+    config = {
+        "settings": {
+            "periods": [
+                {
+                    "idx": index,
+                    "col": col,
+                    "start": start,
+                    "end": end,
+                }
+                for index, (col, start, end) in enumerate(period_specs, start=1)
+            ]
+        }
+    }
+    result = parse_rendered.parse_rendered_workbook(
+        _workbook("Sunday", rows_xml),
+        config=config,
+    )
+
+    assert not any(
+        "column H could not be read" in warning
+        or "BUS TIME" in warning
+        or "STUDENT NO" in warning
+        or "ISH, NI, AMH" in warning
+        for warning in result["warnings"]
+    )
+    assert result["detected_periods"] == [
+        {
+            "period_index": index,
+            "col_letter": col,
+            "start_time": f"{start}:00",
+            "end_time": f"{end}:00",
+        }
+        for index, (col, start, end) in enumerate(period_specs, start=1)
+    ]
+    assert result["detected_break"] == {
+        "after_period_index": 4,
+        "label": "12:30–13:10",
+        "col_letter": "H",
+    }
+    assert result["detected_semester"] == "Fall-2026"
+    assert len(
+        {
+            (period["start_time"], period["end_time"])
+            for period in result["detected_periods"]
+        }
+    ) == 7
+
+    validation = result["validation"]
+    assert validation["teacher_clashes"] > 0
+    assert validation["cohort_clashes"] > 0
+    assert validation["room_clashes"] > 0
+    for conflict_key in ("teacher_clashes", "section_clashes", "room_clashes"):
+        detail = validation["details"][conflict_key][0]
+        assert detail["day"] == "Sunday"
+        assert detail["start_time"] == "08:30:00"
+        assert detail["end_time"] == "09:30:00"
+        assert detail["first_row"]["course"]
+        assert detail["first_row"]["section"] == "66-A"
+        assert detail["first_row"]["teacher"]
+        assert detail["first_row"]["room"]
+
+
+def test_noon_crossing_range_keeps_morning_start_and_distinct_pm_periods():
+    result = parse_rendered.parse_rendered_workbook(_day("11:30 - 12:30 PM"))
+    row = result["rows"][0]
+    assert (row["time_start"], row["time_end"]) == ("11:30:00", "12:30:00")
+    assert parse_rendered._time_range("12:30 - 1:10 PM") == parse_rendered._PeriodSlot(
+        "12:30:00", "13:10:00"
+    )
+    assert parse_rendered._time_range("1:10 - 2:10 PM") == parse_rendered._PeriodSlot(
+        "13:10:00", "14:10:00"
+    )
 
 
 def test_service_rows_subject_titles_and_friday_p4_jummah():

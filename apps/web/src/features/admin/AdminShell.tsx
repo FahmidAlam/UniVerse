@@ -776,7 +776,11 @@ export function AdminShell() {
         </main>
       </div>
 
-      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        liveGates={liveGatesQuery.data}
+      />
     </div>
   );
 }

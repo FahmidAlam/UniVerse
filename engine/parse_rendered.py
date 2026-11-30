@@ -418,7 +418,13 @@ def _parse_endpoints(start: str, end: str) -> _PeriodSlot | None:
     inherited_start = a
     inherited_end = b
     if am is None and bm is not None and _BARE_CLOCK_RE.match(s):
-        inherited_start = clock_normalize(_clean_text(f"{s} {bm}")) or a
+        start_match = _CLOCK_RE.search(s)
+        end_hour_match = _CLOCK_RE.search(e)
+        start_hour = int(start_match.group(1)) if start_match else 0
+        end_hour = int(end_hour_match.group(1)) if end_hour_match else 0
+        crosses_noon = bm == "pm" and start_hour == 11 and end_hour in {12, 1, 2, 3, 4}
+        if not crosses_noon:
+            inherited_start = clock_normalize(_clean_text(f"{s} {bm}")) or a
     elif bm is None and am is not None and _BARE_CLOCK_RE.match(e):
         inherited_end = clock_normalize(_clean_text(f"{e} {am}")) or b
 
@@ -534,10 +540,10 @@ def _parse_session_text(text: str) -> _ParsedCell | None:
     # Support spaced course code like "CSE 1101 EBH RAB-302"
     if (
         len(parts) >= 4
-        and re.match(r"^[A-Z]{2,5}$", parts[0].upper())
+        and re.match(r"^[A-Z]{2,5}-?$", parts[0].upper())
         and re.match(r"^\d{3,4}[A-Z]?$", parts[1].upper())
     ):
-        code = f"{parts[0].upper()}-{parts[1].upper()}"
+        code = f"{parts[0].upper().rstrip('-')}-{parts[1].upper()}"
         rest_idx = 2
 
     if not _COURSE_CODE_EXACT_RE.match(code):
@@ -589,7 +595,9 @@ def _extract_room_alias_footers(grid: dict[int, dict[str, str]]) -> dict[str, st
     return aliases
 
 
-def _cohort_columns_for_day_sheet(grid: dict[int, dict[str, str]]) -> tuple[str, str]:
+def _cohort_columns_for_day_sheet(
+    grid: dict[int, dict[str, str]],
+) -> tuple[str, str, int]:
     for row_no in sorted(grid.keys())[:16]:
         batch_col: str | None = None
         section_col: str | None = None
@@ -600,8 +608,110 @@ def _cohort_columns_for_day_sheet(grid: dict[int, dict[str, str]]) -> tuple[str,
             elif field == "section":
                 section_col = col
         if batch_col and section_col:
-            return batch_col, section_col
-    return "B", "C"
+            return batch_col, section_col, row_no
+    return "B", "C", 2
+
+
+def _semester_label_from_day_sheet(grid: dict[int, dict[str, str]]) -> str | None:
+    for row_no in sorted(row for row in grid if row <= 3):
+        cells = grid[row_no]
+        ordered = [cells[col] for col in sorted(cells, key=_column_index)]
+        for index, value in enumerate(ordered):
+            match = re.search(
+                r"\bclass\s+routine\s*[,:\-–]\s*(.+?)\s*$",
+                value,
+                re.IGNORECASE,
+            )
+            if match:
+                label = _clean_text(match.group(1))
+                if label:
+                    return label
+            if re.fullmatch(r"class\s+routine", value.strip(), re.IGNORECASE):
+                if index + 1 < len(ordered):
+                    label = _clean_text(ordered[index + 1])
+                    if label:
+                        return label
+    return None
+
+
+def _format_slot_label(slot: _PeriodSlot | None) -> str:
+    if slot is None:
+        return "Break"
+    start = clock_to_minutes(slot.start)
+    end = clock_to_minutes(slot.end)
+    if start is None or end is None:
+        return "Break"
+    return f"{clock_from_minutes(start)[:5]}–{clock_from_minutes(end)[:5]}"
+
+
+def _break_column_for_day_sheet(
+    grid: dict[int, dict[str, str]],
+    batch_col: str,
+    section_col: str,
+    header_row: int,
+) -> tuple[str, _PeriodSlot | None] | None:
+    columns = sorted(
+        {col for cells in grid.values() for col in cells},
+        key=_column_index,
+    )
+    for col in columns:
+        if col in (batch_col, section_col):
+            continue
+        header_values = [
+            cells.get(col, "")
+            for row_no, cells in grid.items()
+            if row_no <= 16
+        ]
+        body_values = [
+            cells.get(col, "")
+            for row_no, cells in sorted(grid.items())
+            if row_no > header_row
+        ]
+        header_has_break = any(
+            re.search(r"\bbreak\b", value, re.IGNORECASE)
+            for value in header_values
+        )
+        has_course = any(_parse_session_cells(value) for value in body_values)
+        body_letters = "".join(
+            re.sub(r"[^A-Z]", "", value.upper()) for value in body_values
+        )
+        body_has_vertical_break = (
+            not has_course and ("BREAK" in body_letters or "BREAK" in body_values)
+        )
+        if not header_has_break and not body_has_vertical_break:
+            continue
+        break_slot = next(
+            (slot for value in header_values if (slot := _time_range(combined=value))),
+            None,
+        )
+        return col, break_slot
+    return None
+
+
+def _is_schedule_footer(
+    cells: dict[str, str],
+    batch_col: str,
+    section_col: str,
+) -> bool:
+    values = [_clean_text(value) for value in cells.values() if _clean_text(value)]
+    joined = " ".join(values)
+    if re.search(
+        r"\bBUS\s+TIME\b|\bSTUDENT\s+NO(?:\.|\b)|\bTBA\s*=|"
+        r"\bTO\s+BE\s+ANNOUNCED\b|\bBATCH\s+SECTION\s+DISTRIBUTION\b|"
+        r"\bROOM\s+ALIAS\b",
+        joined,
+        re.IGNORECASE,
+    ):
+        return True
+    if _clean_text(cells.get(batch_col)) or _clean_text(cells.get(section_col)):
+        return False
+    return any(
+        re.fullmatch(
+            r"\s*[A-Z]{1,5}(?:\s*,\s*[A-Z]{1,5})+(?:\s*,?\s*\.{2,})?\s*",
+            value,
+        )
+        for value in values
+    )
 
 
 def _day_sheet_slots(
@@ -612,11 +722,15 @@ def _day_sheet_slots(
     warnings: list[str],
     day: str,
     configured_columns: set[str],
-) -> dict[str, _PeriodSlot]:
+    period_index_by_col: dict[str, int] | None = None,
+) -> tuple[dict[str, _PeriodSlot], list[dict[str, Any]], dict[str, Any] | None]:
     slots: dict[str, _PeriodSlot] = dict(period_by_col)
     row_numbers = sorted(grid.keys())
+    header_slots: dict[str, _PeriodSlot] = {}
 
-    for row_no in row_numbers[:16]:
+    for row_no in row_numbers:
+        if row_no > 16:
+            break
         for col, text in grid[row_no].items():
             if col in (batch_col, section_col):
                 continue
@@ -628,41 +742,162 @@ def _day_sheet_slots(
                     and configured is not None
                     and (configured.start != slot.start or configured.end != slot.end)
                 ):
-                    warnings.append(
-                        f"{day} column {col}: workbook time "
-                        f"{slot.start}-{slot.end} differs from configured time "
-                        f"{configured.start}-{configured.end}; workbook time retained."
+                    warning = (
+                        f"Workbook uses a custom slot schedule: column {col} "
+                        f"workbook time {slot.start}-{slot.end} differs from "
+                        f"configured time {configured.start}-{configured.end}; "
+                        "workbook time retained."
                     )
-                slots[col] = _PeriodSlot(
-                    slot.start,
-                    slot.end,
-                    idx=configured.idx if configured is not None else None,
-                )
+                    if warning not in warnings:
+                        warnings.append(warning)
+                header_slots[col] = slot
 
     routine_cols: set[str] = set()
+    header_row = _cohort_header_row(grid, batch_col, section_col)
     for row_no in row_numbers:
-        if row_no < _FIRST_DATA_ROW:
+        if row_no < max(_FIRST_DATA_ROW, header_row + 1):
             continue
         cells = grid[row_no]
         if not _clean_batch(cells.get(batch_col)):
             continue
         for col, text in cells.items():
-            if col in (batch_col, section_col) or col in slots:
+            if col in (batch_col, section_col):
                 continue
             if _parse_session_cells(text):
                 routine_cols.add(col)
+
+    break_column = _break_column_for_day_sheet(
+        grid, batch_col, section_col, header_row
+    )
+    break_col = break_column[0] if break_column else None
+    if header_slots:
+        teaching_cols = {
+            col for col in header_slots if col != break_col
+        } | {col for col in routine_cols if col != break_col}
+        for col in teaching_cols:
+            if col not in header_slots and col in period_by_col:
+                header_slots[col] = period_by_col[col]
+        ordered_teaching_cols = sorted(teaching_cols, key=_column_index)
+        slots = {
+            col: _PeriodSlot(
+                header_slots[col].start,
+                header_slots[col].end,
+                idx=index,
+            )
+            for index, col in enumerate(ordered_teaching_cols, start=1)
+            if col in header_slots
+        }
+    else:
+        slots = {
+            col: slot
+            for col, slot in slots.items()
+            if col != break_col
+        }
 
     fallback_slots = [
         _PeriodSlot(start, end, idx=idx)
         for col in _FALLBACK_SESSION_COLS
         for start, end, idx in (_DEFAULT_PERIOD_SLOTS[col],)
     ]
-    for i, col in enumerate(sorted(routine_cols, key=_column_index)):
-        if i >= len(fallback_slots):
-            break
-        slots[col] = fallback_slots[i]
+    if not header_slots:
+        for i, col in enumerate(sorted(routine_cols, key=_column_index)):
+            if col == break_col or col in slots or i >= len(fallback_slots):
+                continue
+            slots[col] = fallback_slots[i]
 
-    return {col: slots[col] for col in sorted(slots.keys(), key=_column_index)}
+    if period_index_by_col:
+        slots = {
+            col: _PeriodSlot(
+                slot.start,
+                slot.end,
+                idx=period_index_by_col.get(col, slot.idx),
+            )
+            for col, slot in slots.items()
+        }
+
+    detected_periods = [
+        {
+            "period_index": slot.idx or index,
+            "col_letter": col,
+            "start_time": slot.start,
+            "end_time": slot.end,
+        }
+        for index, (col, slot) in enumerate(
+            sorted(slots.items(), key=lambda item: _column_index(item[0])),
+            start=1,
+        )
+        if col in header_slots or col in routine_cols
+    ]
+    detected_break: dict[str, Any] | None = None
+    if break_column:
+        break_col, break_slot = break_column
+        break_after = max(
+            (
+                slot.idx or 0
+                for col, slot in slots.items()
+                if _column_index(col) < _column_index(break_col)
+            ),
+            default=0,
+        )
+        detected_break = {
+            "after_period_index": break_after,
+            "label": _format_slot_label(break_slot),
+            "col_letter": break_col,
+        }
+
+    return (
+        {col: slots[col] for col in sorted(slots.keys(), key=_column_index)},
+        detected_periods,
+        detected_break,
+    )
+
+
+def _canonical_period_indices(
+    detected_by_sheet: list[list[dict[str, Any]]],
+    configured_periods: list[dict[str, Any]],
+) -> dict[str, int]:
+    """Keep each physical teaching column's period identity stable across days."""
+    observed_cols = {
+        str(period["col_letter"]).upper()
+        for periods in detected_by_sheet
+        for period in periods
+        if period.get("col_letter")
+    }
+    configured_indices: dict[str, int] = {}
+    for period in configured_periods:
+        col = str(period.get("col") or "").strip().upper()
+        try:
+            index = int(period["idx"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if col in observed_cols and index > 0:
+            configured_indices[col] = index
+
+    indices = dict(configured_indices)
+    used_indices = set(indices.values())
+    for col in sorted(observed_cols, key=_column_index):
+        if col in indices:
+            continue
+        index = 1
+        while index in used_indices:
+            index += 1
+        indices[col] = index
+        used_indices.add(index)
+    return indices
+
+
+def _cohort_header_row(
+    grid: dict[int, dict[str, str]],
+    batch_col: str,
+    section_col: str,
+) -> int:
+    for row_no in sorted(grid.keys())[:16]:
+        if (
+            _field_for_header(grid[row_no].get(batch_col, "")) == "batch"
+            and _field_for_header(grid[row_no].get(section_col, "")) == "section"
+        ):
+            return row_no
+    return 2
 
 
 def _parse_day_sheet(
@@ -673,14 +908,17 @@ def _parse_day_sheet(
     configured_columns: set[str],
     warnings: list[str],
     discovered_aliases: dict[str, str],
-) -> list[_RawRoutineCell]:
-    grid = _read_grid(xml_bytes, shared_strings)
+    period_index_by_col: dict[str, int] | None = None,
+    grid: dict[int, dict[str, str]] | None = None,
+) -> tuple[list[_RawRoutineCell], list[dict[str, Any]], dict[str, Any] | None, str | None]:
+    if grid is None:
+        grid = _read_grid(xml_bytes, shared_strings)
     if not grid:
-        return []
+        return [], [], None, None
 
     discovered_aliases.update(_extract_room_alias_footers(grid))
-    batch_col, section_col = _cohort_columns_for_day_sheet(grid)
-    slots_by_col = _day_sheet_slots(
+    batch_col, section_col, header_row = _cohort_columns_for_day_sheet(grid)
+    slots_by_col, detected_periods, detected_break = _day_sheet_slots(
         grid=grid,
         period_by_col=period_by_col,
         batch_col=batch_col,
@@ -688,11 +926,14 @@ def _parse_day_sheet(
         warnings=warnings,
         day=day,
         configured_columns=configured_columns,
+        period_index_by_col=period_index_by_col,
     )
 
     rows: list[_RawRoutineCell] = []
     for row_no in sorted(r for r in grid.keys() if r >= _FIRST_DATA_ROW):
         cells = grid[row_no]
+        if _is_schedule_footer(cells, batch_col, section_col):
+            break
         batch = _clean_batch(cells.get(batch_col))
         section = _clean_section(cells.get(section_col))
         if not batch or not section or _is_cohort_header(batch, section):
@@ -704,7 +945,11 @@ def _parse_day_sheet(
                 continue
             parsed_cells = _parse_session_cells(value)
             if not parsed_cells:
-                warnings.append(f"{day} row {row_no} column {col} could not be read.")
+                snippet = re.sub(r"\s+", " ", value).strip()[:120]
+                warnings.append(
+                    f"{day} row {row_no} column {col} could not be read: "
+                    f"{snippet!r}."
+                )
                 continue
             for parsed in parsed_cells:
                 rows.append(
@@ -721,7 +966,7 @@ def _parse_day_sheet(
                         period=slot.idx,
                     )
                 )
-    return rows
+    return rows, detected_periods, detected_break, _semester_label_from_day_sheet(grid)
 
 
 def _find_tabular_header(
@@ -999,6 +1244,7 @@ def _validate_rows(
     details: dict[str, list[dict[str, Any]]] = {
         "teacher_clashes": [],
         "cohort_clashes": [],
+        "section_clashes": [],
         "room_clashes": [],
         "invalid_time_slots": [],
         "unavailable_room_assignments": [],
@@ -1103,6 +1349,7 @@ def _validate_rows(
     def count_clashes(
         bucket: dict[str, list[tuple[int, int, dict[str, Any]]]],
         detail_key: str,
+        entity_type: str,
     ) -> int:
         total = 0
         for resource_key, intervals in bucket.items():
@@ -1115,19 +1362,55 @@ def _validate_rows(
                         break
                     if s_i < e_j:
                         total += 1
+                        overlap_start = max(s_i, s_j)
+                        overlap_end = min(e_i, e_j)
+
+                        def row_labels(row: dict[str, Any]) -> dict[str, Any]:
+                            teachers = row.get("teachers") or []
+                            teacher = (
+                                "/".join(str(code) for code in teachers)
+                                or row.get("teacher_code")
+                                or row.get("teacher_name")
+                                or "Pending"
+                            )
+                            return {
+                                "course": row.get("subject_code") or row.get("subject") or "Unknown",
+                                "section": f"{row.get('batch', '')}-{row.get('section', '')}".strip("-"),
+                                "teacher": teacher,
+                                "room": row.get("room") or "Unknown",
+                                "start_time": row.get("time_start"),
+                                "end_time": row.get("time_end"),
+                            }
+
+                        resource_parts = resource_key.split("|")
+                        entity_name = resource_parts[-1]
+                        if entity_type == "section" and len(resource_parts) > 2:
+                            entity_name = f"{resource_parts[-2]}-{resource_parts[-1]}"
+                        elif entity_name.startswith("code:"):
+                            entity_name = entity_name.removeprefix("code:")
+                        elif entity_name.startswith("name:"):
+                            entity_name = entity_name.removeprefix("name:")
                         details[detail_key].append(
                             {
                                 "resource": resource_key,
                                 "day": row_i["day"],
                                 "first": f"{row_i['subject_code']} ({row_i['batch']}-{row_i['section']})",
                                 "second": f"{row_j['subject_code']} ({row_j['batch']}-{row_j['section']})",
+                                "entity_type": entity_type,
+                                "entity_name": entity_name,
+                                "start_time": clock_from_minutes(overlap_start),
+                                "end_time": clock_from_minutes(overlap_end),
+                                "first_row": row_labels(row_i),
+                                "second_row": row_labels(row_j),
                             }
                         )
         return total
 
-    teacher_clashes = count_clashes(teacher_slots, "teacher_clashes")
-    cohort_clashes = count_clashes(cohort_slots, "cohort_clashes")
-    room_clashes = count_clashes(room_slots, "room_clashes")
+    teacher_clashes = count_clashes(teacher_slots, "teacher_clashes", "teacher")
+    cohort_clashes = count_clashes(cohort_slots, "cohort_clashes", "section")
+    room_clashes = count_clashes(room_slots, "room_clashes", "room")
+    if details["cohort_clashes"]:
+        details["section_clashes"] = list(details["cohort_clashes"])
 
     non_empty_details = {k: v for k, v in details.items() if v}
 
@@ -1214,22 +1497,61 @@ def parse_rendered_workbook(
         raw_rows: list[_RawRoutineCell] = []
         day_warnings: list[str] = []
         discovered_aliases: dict[str, str] = {}
+        detected_periods: list[dict[str, Any]] = []
+        detected_break: dict[str, Any] | None = None
+        detected_semester: str | None = None
         sheets_parsed = 0
 
+        day_xml: dict[str, bytes] = {}
+        day_grids: dict[str, dict[int, dict[str, str]]] = {}
+        detected_by_sheet: list[list[dict[str, Any]]] = []
         for day, path in day_sheets.items():
             xml_bytes = _find_zip_member(zf, path)
             if xml_bytes is None:
                 day_warnings.append(f'Worksheet file for "{day}" was missing.')
                 continue
-            parsed = _parse_day_sheet(
+            grid = _read_grid(xml_bytes, shared_strings)
+            day_xml[day] = xml_bytes
+            day_grids[day] = grid
+            if not grid:
+                detected_by_sheet.append([])
+                continue
+            batch_col, section_col, _ = _cohort_columns_for_day_sheet(grid)
+            _, day_periods, _ = _day_sheet_slots(
+                grid=grid,
+                period_by_col=period_by_col,
+                batch_col=batch_col,
+                section_col=section_col,
+                warnings=[],
                 day=day,
-                xml_bytes=xml_bytes,
+                configured_columns=configured_columns,
+            )
+            detected_by_sheet.append(day_periods)
+
+        period_index_by_col = _canonical_period_indices(
+            detected_by_sheet, periods_cfg
+        )
+
+        for day in day_sheets:
+            if day not in day_xml:
+                continue
+            parsed, day_periods, day_break, day_semester = _parse_day_sheet(
+                day=day,
+                xml_bytes=day_xml[day],
                 shared_strings=shared_strings,
                 period_by_col=period_by_col,
                 configured_columns=configured_columns,
                 warnings=day_warnings,
                 discovered_aliases=discovered_aliases,
+                period_index_by_col=period_index_by_col,
+                grid=day_grids[day],
             )
+            if not detected_periods and day_periods:
+                detected_periods = day_periods
+            if detected_break is None and day_break is not None:
+                detected_break = day_break
+            if detected_semester is None and day_semester is not None:
+                detected_semester = day_semester
             if parsed:
                 sheets_parsed += 1
             raw_rows.extend(parsed)
@@ -1395,4 +1717,7 @@ def parse_rendered_workbook(
         "validation": validation,
         "detected_format": detected_format,
         "sheet_names": sheet_names,
+        "detected_periods": detected_periods,
+        "detected_break": detected_break,
+        "detected_semester": detected_semester,
     }

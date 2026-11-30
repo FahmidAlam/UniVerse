@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "@/components/ui/CommandPalette";
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
+import type { SchedulingGateState } from "@/features/scheduling/types";
 
 const celebrateMilestoneMock = vi.fn(() => true);
 
@@ -173,6 +174,11 @@ describe("Pass 4 Admin Power-User Polish", () => {
     );
 
     expect(screen.getByTestId("command-palette-dialog")).toBeTruthy();
+    const paletteText = document.body.textContent ?? "";
+    expect(paletteText).toContain("Courses");
+    expect(paletteText).toContain("Batches & Sections");
+    expect(paletteText).toContain("Workbench");
+    expect(paletteText).not.toMatch(/\b(?:STAGED|GATED)\b/);
     const hints = screen.getByTestId("command-palette-hints");
     expect(hints.textContent).toContain("Navigate");
     expect(hints.textContent).toContain("Open");
@@ -181,6 +187,62 @@ describe("Pass 4 Admin Power-User Polish", () => {
     const input = screen.getByPlaceholderText(/Jump to dashboard/i);
     fireEvent.change(input, { target: { value: "Archive" } });
     expect(document.body.textContent).toContain("Routine Archive");
+  });
+
+  it("CommandPalette resolves live catalog state and keeps Workbench fail-closed", () => {
+    const makeGate = (
+      key: "gateA" | "gateB" | "gateC" | "gateD",
+      code: "A" | "B" | "C" | "D",
+      unlocked: boolean,
+    ) => ({
+      key,
+      code,
+      label: `Gate ${code}`,
+      contractName: `Gate ${code} contract`,
+      unlocked,
+      reason: unlocked ? "Verified" : "Contract not ready",
+    });
+    const liveGates: SchedulingGateState = {
+      gateA: makeGate("gateA", "A", true),
+      gateB: makeGate("gateB", "B", true),
+      gateC: makeGate("gateC", "C", true),
+      gateD: makeGate("gateD", "D", false),
+      catalogs: {
+        coursesLive: true,
+        batchesLive: true,
+        facultyExtendedLive: true,
+        roomsExtendedLive: true,
+        coTeacherStorageLive: true,
+      },
+      probedAt: "2026-11-28T00:00:00.000Z",
+    };
+
+    render(
+      <MemoryRouter>
+        <CommandPalette
+          open={true}
+          onOpenChange={vi.fn()}
+          liveGates={liveGates}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByTestId("command-palette-item-admin.courses").getAttribute(
+        "data-capability-status",
+      ),
+    ).toBe("live-persisted");
+    expect(
+      screen.getByTestId("command-palette-item-admin.batches").getAttribute(
+        "data-capability-status",
+      ),
+    ).toBe("live-persisted");
+    expect(
+      screen.getByTestId("command-palette-item-admin.scheduling").getAttribute(
+        "data-capability-status",
+      ),
+    ).toBe("fail-closed-gate");
+    expect(document.body.textContent).not.toMatch(/\b(?:STAGED|GATED)\b/);
   });
 
   it("GenerateRoutineTab fires celebrateMilestone('validation') once per passing jobId, skips failed validation, and renders HoldToConfirmButton in Publish modal", async () => {

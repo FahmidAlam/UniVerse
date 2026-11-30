@@ -18,19 +18,19 @@ describe("Centralized CapabilityRegistry contract", () => {
     expect(paths.size).toBe(14);
   });
 
-  it("marks Courses and Batches strictly as staged-no-db with STAGED badges", () => {
+  it("keeps Courses and Batches staged without obsolete command-palette badges", () => {
     const courses = getCapabilityById("admin.courses");
     const batches = getCapabilityById("admin.batches");
     expect(courses?.status).toBe("staged-no-db");
-    expect(courses?.sidebarBadge).toBe("STAGED");
+    expect(courses?.sidebarBadge).toBeUndefined();
     expect(batches?.status).toBe("staged-no-db");
-    expect(batches?.sidebarBadge).toBe("STAGED");
+    expect(batches?.sidebarBadge).toBeUndefined();
   });
 
   it("marks Scheduling Workbench as fail-closed-gate and Track 1 upload as live-persisted (Phase 3B)", () => {
     const workbench = getCapabilityByPath("/admin/scheduling");
     expect(workbench?.status).toBe("fail-closed-gate");
-    expect(workbench?.sidebarBadge).toBe("GATED");
+    expect(workbench?.sidebarBadge).toBeUndefined();
 
     const upload = SUBFEATURE_CAPABILITIES.find(
       (s) => s.id === "track1.workbook-upload",

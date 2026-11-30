@@ -96,6 +96,8 @@ export interface EngineSlotWindow {
 }
 
 export interface EngineConfigPayload {
+  break_after_period?: number;
+  break_col?: string;
   rooms: Array<{
     name: string;
     is_lab: boolean;
@@ -121,6 +123,8 @@ export interface EngineConfigPayload {
     course_code: string;
     eligible: boolean;
     priority: number | null;
+    preferred_sections: string[];
+    section_constraint_mode: "none" | "preferred" | "required";
   }>;
   days?: string[];
   room_aliases?: Record<string, string>;
@@ -144,6 +148,8 @@ export interface EngineConfigPayload {
   }>;
   settings: {
     semester_label: string | null;
+    break_after_period?: number;
+    break_col?: string;
     periods: Array<{
       idx: number;
       label: string;
@@ -381,6 +387,19 @@ export interface ParsedWorkbookStats {
   [key: string]: unknown;
 }
 
+export interface DetectedWorkbookPeriod {
+  period_index: number;
+  col_letter: string;
+  start_time: string;
+  end_time: string;
+}
+
+export interface DetectedWorkbookBreak {
+  after_period_index: number;
+  label: string;
+  col_letter: string;
+}
+
 export interface ParsedRenderedWorkbookResponse {
   rows: RoutineRow[];
   service_rows: RoutineRow[];
@@ -389,6 +408,9 @@ export interface ParsedRenderedWorkbookResponse {
   validation: EngineValidation;
   detected_format: string;
   sheet_names: string[];
+  detected_periods?: DetectedWorkbookPeriod[];
+  detected_break?: DetectedWorkbookBreak | null;
+  detected_semester?: string | null;
 }
 
 export interface RetryAuditParams {

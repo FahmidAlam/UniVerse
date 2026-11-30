@@ -8,6 +8,7 @@ import openpyxl
 from conftest import build_workbook, make_config, make_row
 
 import ingest
+import parse_rendered
 import render
 import solver
 
@@ -82,6 +83,59 @@ def test_break_column_header_uses_midday_gap_not_morning_passing_gap():
         assert ws.cell(row=2, column=7).value == "12:45-12:50PM", f"{day} break header mismatch"
 
 
+def test_p4_break_renders_in_column_h_and_round_trips_with_global_index():
+    p4_periods = [
+        {"idx": 1, "label": "08:50-10:05", "start": "08:50", "end": "10:05", "col": "D"},
+        {"idx": 2, "label": "10:10-11:25", "start": "10:10", "end": "11:25", "col": "E"},
+        {"idx": 3, "label": "11:30-12:45", "start": "11:30", "end": "12:45", "col": "F"},
+        {"idx": 4, "label": "12:50-14:05", "start": "12:50", "end": "14:05", "col": "G"},
+        {"idx": 5, "label": "14:30-15:45", "start": "14:30", "end": "15:45", "col": "I"},
+        {"idx": 6, "label": "15:50-17:05", "start": "15:50", "end": "17:05", "col": "J"},
+        {"idx": 7, "label": "17:10-18:25", "start": "17:10", "end": "18:25", "col": "K"},
+    ]
+    cfg = solver.load_config(
+        override=make_config(
+            teachers=("T1",),
+            periods=p4_periods,
+            break_after_period=4,
+            break_col="H",
+        )
+    )
+    cohorts = ["70-A", "69-A", "68-A", "67-A", "66-A"]
+    rows = [
+        {
+            "day": "Sunday",
+            "batch": cohort.split("-")[0],
+            "section": "A",
+            "period": 1,
+            "subject_code": "CSE-1101",
+            "teacher_code": "T1",
+            "teacher_codes": ["T1"],
+            "room": "R-101",
+            "time_start": "08:50:00",
+            "time_end": "10:05:00",
+        }
+        for cohort in cohorts
+    ]
+    wb = openpyxl.load_workbook(
+        io.BytesIO(render.render_bytes(rows, cohorts, cfg, semester_label="Fall-2026"))
+    )
+
+    ws = wb["Sunday"]
+    assert ws["H2"].value == "2:05-2:30PM"
+    assert ws["G2"].value == "12:50-2:05PM"
+    assert ws["I2"].value == "2:30-3:45PM"
+    assert "".join(
+        str(ws.cell(row=row, column=8).value or "") for row in range(3, 8)
+    ) == "BREAK"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    parsed = parse_rendered.parse_rendered_workbook(buf.getvalue())
+    assert parsed["detected_break"]["after_period_index"] == 4
+    assert parsed["detected_break"]["col_letter"] == "H"
+
+
 def test_student_and_teacher_day_off_sheets_rebuilt_from_current_run():
     res, ds, wb = _solve_and_render(semester_label="Fall-2026")
 
@@ -131,6 +185,45 @@ def test_student_and_teacher_day_off_sheets_rebuilt_from_current_run():
 
     assert teachers_seen == ["T1", "T2"]
     assert "MKJ" not in teachers_seen
+
+
+def test_teacher_day_off_includes_scheduled_coteachers_absent_from_config():
+    wb = openpyxl.Workbook()
+    rows = [
+        {
+            "day": "Sunday",
+            "teacher_code": "ABM/SRS",
+            "teacher_codes": ["ABM", "SRS"],
+        }
+    ]
+    config = {
+        "teachers": [
+            {"acronym": "CFG", "is_active": True},
+            {"acronym": "INACTIVE", "is_active": False},
+        ]
+    }
+
+    render._rebuild_teacher_day_off_sheet(wb, rows, config, "Fall-2026")
+
+    ws = wb["Teacher Day Off"]
+    teacher_rows = {}
+    row_no = 5
+    while ws.cell(row=row_no, column=2).value is not None:
+        teacher_rows[ws.cell(row=row_no, column=2).value] = row_no
+        row_no += 1
+    assert set(teacher_rows) == {"ABM", "CFG", "SRS"}
+
+    for teacher in ("ABM", "SRS"):
+        row_no = teacher_rows[teacher]
+        flags = [ws.cell(row=row_no, column=3 + idx).value for idx in range(7)]
+        assert flags == [False, True, True, True, True, True, True]
+        assert ws.cell(row=row_no, column=10).value == 6
+        assert ws.cell(row=row_no, column=11).value == "Mon, Tue, Wed, Thu, Fri, Sat"
+
+    cfg_row = teacher_rows["CFG"]
+    assert all(ws.cell(row=cfg_row, column=3 + idx).value is True for idx in range(7))
+    assert ws.cell(row=cfg_row, column=10).value == 7
+    assert ws.cell(row=cfg_row, column=11).value == "Sun, Mon, Tue, Wed, Thu, Fri, Sat"
 
 
 def test_resolve_semester_label_auto_detect_and_fallback():

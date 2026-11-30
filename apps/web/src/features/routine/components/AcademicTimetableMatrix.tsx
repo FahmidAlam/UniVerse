@@ -169,15 +169,21 @@ function resolvePeriodIdx(
   row: RoutineRow,
   periods: readonly PeriodDefinition[],
 ): number | null {
+  const rowStartHm = ClockTime.toHm(row.time_start);
+  const rowEndHm = ClockTime.toHm(row.time_end);
+  const exact = periods.find(
+    (p) =>
+      ClockTime.toHm(p.start) === rowStartHm &&
+      ClockTime.toHm(p.end) === rowEndHm,
+  );
+  if (exact) return exact.idx;
+
   if (
     typeof row.period === "number" &&
     periods.some((p) => p.idx === row.period)
   ) {
     return row.period;
   }
-  const rowStartHm = ClockTime.toHm(row.time_start);
-  const exact = periods.find((p) => ClockTime.toHm(p.start) === rowStartHm);
-  if (exact) return exact.idx;
   const startMin = ClockTime.toMinutes(row.time_start);
   if (startMin === null) return null;
   const containing = periods.find((p) => {
@@ -197,6 +203,9 @@ export interface AcademicTimetableMatrixProps {
   hideCandidateBanner?: boolean;
   /** Optional custom period definitions for override mode (inferred from rows when omitted). */
   overridePeriods?: readonly PeriodDefinition[];
+  overrideBreakAfterPeriod?: number;
+  overrideBreakLabel?: string;
+  semesterLabel?: string;
   /** Whether `routines.teacher_codes text[]` storage is live (Stage 5C Gate D). */
   coTeacherStorageLive?: boolean;
 }
@@ -214,6 +223,9 @@ export function AcademicTimetableMatrix({
   overrideSourceLabel,
   hideCandidateBanner = false,
   overridePeriods,
+  overrideBreakAfterPeriod,
+  overrideBreakLabel,
+  semesterLabel,
   coTeacherStorageLive,
 }: AcademicTimetableMatrixProps = {}) {
   const isOverrideMode = Boolean(overrideRows);
@@ -505,45 +517,58 @@ export function AcademicTimetableMatrix({
       list.push(onlinePeriod);
     }
     if (isOverrideMode && overrideRows && overrideRows.length > 0) {
-      const unmatched = new Map<string, { start: string; end: string }>();
-      for (const r of overrideRows) {
-        if (resolvePeriodIdx(r, list) === null) {
-          const s = ClockTime.toHm(r.time_start);
-          const e = ClockTime.toHm(r.time_end);
-          const key = `${s}-${e}`;
+      const hasUnmatchedSlot = overrideRows.some(
+        (row) =>
+          !list.some(
+            (period) =>
+              ClockTime.toHm(period.start) ===
+                ClockTime.toHm(row.time_start) &&
+              ClockTime.toHm(period.end) === ClockTime.toHm(row.time_end),
+          ),
+      );
+      if (hasUnmatchedSlot) {
+        const uniqueSlots = new Map<string, { start: string; end: string }>();
+        for (const row of overrideRows) {
+          const start = ClockTime.toHm(row.time_start);
+          const end = ClockTime.toHm(row.time_end);
           if (
-            !unmatched.has(key) &&
-            ClockTime.toMinutes(s) !== null &&
-            ClockTime.toMinutes(e) !== null
+            ClockTime.toMinutes(start) === null ||
+            ClockTime.toMinutes(end) === null
           ) {
-            unmatched.set(key, { start: s, end: e });
+            continue;
           }
+          uniqueSlots.set(`${start}-${end}`, { start, end });
         }
-      }
-      if (unmatched.size > 0) {
-        let nextIdx = Math.max(0, ...list.map((p) => p.idx)) + 1;
-        const cols = ["D", "E", "F", "H", "I", "J", "K", "L", "M", "N"];
-        const merged = [...list];
-        for (const slot of Array.from(unmatched.values()).sort(
-          (a, b) =>
-            (ClockTime.toMinutes(a.start) ?? 0) -
-            (ClockTime.toMinutes(b.start) ?? 0),
-        )) {
-          merged.push({
-            idx: nextIdx,
-            col: cols[nextIdx - 1] ?? `P${nextIdx}`,
+        const fallbackColumns = [
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+        ];
+        return Array.from(uniqueSlots.values())
+          .sort(
+            (a, b) =>
+              (ClockTime.toMinutes(a.start) ?? 0) -
+                (ClockTime.toMinutes(b.start) ?? 0) ||
+              (ClockTime.toMinutes(a.end) ?? 0) -
+                (ClockTime.toMinutes(b.end) ?? 0),
+          )
+          .map((slot, index) => ({
+            idx: index + 1,
+            col: fallbackColumns[index] ?? `P${index + 1}`,
             start: slot.start,
             end: slot.end,
             label: `${slot.start}-${slot.end}`,
-          });
-          nextIdx += 1;
-        }
-        return merged.sort(
-          (a, b) =>
-            (ClockTime.toMinutes(a.start) ?? 0) -
-            (ClockTime.toMinutes(b.start) ?? 0),
-        );
+          }));
       }
+
     }
     return list;
   }, [isOverrideMode, overridePeriods, overrideRows, settings]);
@@ -553,10 +578,21 @@ export function AcademicTimetableMatrix({
     () => resolveMiddayBreak(configuredPeriods),
     [configuredPeriods],
   );
-  const breakBeforePeriodIdx = useMemo(
-    () => resolveBreakBeforePeriodIdx(configuredPeriods),
-    [configuredPeriods],
-  );
+  const breakBeforePeriodIdx = useMemo(() => {
+    if (overrideBreakAfterPeriod === undefined) {
+      return resolveBreakBeforePeriodIdx(configuredPeriods);
+    }
+    const regularPeriods = configuredPeriods
+      .filter((period) => period.idx < ONLINE_SLOT_IDX)
+      .slice()
+      .sort((a, b) => a.idx - b.idx);
+    return regularPeriods[overrideBreakAfterPeriod]?.idx ?? null;
+  }, [configuredPeriods, overrideBreakAfterPeriod]);
+  const breakLabel =
+    overrideBreakLabel?.trim() ||
+    (middayBreak.start && middayBreak.end
+      ? `${middayBreak.start}–${middayBreak.end}`
+      : "");
 
   const visibleDays = useMemo(() => {
     const baseDays =
@@ -902,8 +938,11 @@ export function AcademicTimetableMatrix({
           return (
             <td
               key={`${entry.id}-${period.idx}`}
+              data-slot-count={slots.length}
               data-testid={
-                isFridayJummah ? `jummah-cell-${entry.id}` : undefined
+                isFridayJummah
+                  ? `jummah-cell-${entry.id}`
+                  : `matrix-cell-${entry.day}-${period.idx}`
               }
               className={cn(
                 "min-w-[126px] border-l border-[var(--border-subtle)] p-1.5",
@@ -1482,10 +1521,13 @@ export function AcademicTimetableMatrix({
               filteredRows={rowsAfterServiceAndSearch}
               configuredPeriods={configuredPeriods}
               breakBeforePeriodIdx={breakBeforePeriodIdx}
+              overrideBreakAfterPeriod={overrideBreakAfterPeriod}
+              overrideBreakLabel={overrideBreakLabel}
               semesterLabel={
+                semesterLabel ??
                 activeVersionQuery.data?.semester_label ??
                 settings?.semester_label ??
-                "Active Term"
+                "Current Semester"
               }
               activeDay={
                 effectiveDayFilter === "ALL" ? "Sunday" : effectiveDayFilter
@@ -1534,6 +1576,8 @@ export function AcademicTimetableMatrix({
                           <th
                             key={period.idx}
                             scope="col"
+                            data-testid={`matrix-period-header-${period.idx}`}
+                            data-col-letter={period.col}
                             className={cn(
                               "min-w-[126px] border-l border-[var(--border-subtle)] px-2 py-2 align-bottom",
                               hasBreakBefore &&
@@ -1668,8 +1712,8 @@ export function AcademicTimetableMatrix({
                   </span>
                 </div>
                 <span className="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
-                  {middayBreak.afterPeriodIdx !== null
-                    ? `Vertical thick rule marks Midday Break (after P${middayBreak.afterPeriodIdx} · ${middayBreak.start}–${middayBreak.end})`
+                  {breakBeforePeriodIdx !== null
+                    ? `Vertical thick rule marks Midday Break (after P${overrideBreakAfterPeriod ?? middayBreak.afterPeriodIdx ?? "?"}${breakLabel ? ` · ${breakLabel}` : ""})`
                     : "No midday break configured"}
                 </span>
               </div>

@@ -1044,6 +1044,25 @@ export function RoutineArchiveTab() {
         ) : (
           <AcademicTimetableMatrix
             overrideRows={previewRows}
+            overridePeriods={archivePreviewQuery.data?.detected_periods?.map(
+              (period) => ({
+                idx: period.period_index,
+                col: period.col_letter,
+                start: period.start_time,
+                end: period.end_time,
+                label: `${period.start_time.slice(0, 5)}-${period.end_time.slice(0, 5)}`,
+              }),
+            )}
+            overrideBreakAfterPeriod={
+              archivePreviewQuery.data?.detected_break?.after_period_index
+            }
+            overrideBreakLabel={
+              archivePreviewQuery.data?.detected_break?.label
+            }
+            semesterLabel={
+              archivePreviewQuery.data?.detected_semester ??
+              previewItem.semesterLabel
+            }
             overrideSourceLabel={previewItem.semesterLabel}
             hideCandidateBanner
           />

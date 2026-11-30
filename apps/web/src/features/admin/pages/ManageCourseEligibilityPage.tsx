@@ -16,7 +16,6 @@ import {
   LedgerErrorRecovery,
   LedgerFilterEmpty,
   LedgerTableSkeleton,
-  StagedFeatureNotice,
 } from "@/components/ui/AsyncStates";
 import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
@@ -41,17 +40,31 @@ import {
   batchSaveFacultyEligibility,
   bulkSetEligibilityStatus,
   deleteEligibilityRecords,
+  fetchAvailableSections,
   fetchDynamicCourseOptions,
   fetchEligibilityRecords,
   upsertEligibilityRecord,
   type CourseEligibilityRecord,
   type FacultyCourseAssignmentDraft,
+  type SectionConstraintMode,
 } from "@/features/admin/services/eligibilityService";
 import { fetchFaculty } from "@/features/admin/services/facultyService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { cn } from "@/lib/utils";
 
-type EligibilityFilter = "all" | "eligible" | "blocked" | "prioritized";
+type EligibilityFilter =
+  | "all"
+  | "eligible"
+  | "blocked"
+  | "prioritized"
+  | "section-ruled";
+
+type FacultyCourseDraftState = {
+  status: "default" | "allowed" | "blocked";
+  priority: number | null;
+  preferredSections: string[];
+  sectionConstraintMode: SectionConstraintMode;
+};
 
 const eligibilitySchema = z.object({
   acronym: z
@@ -65,6 +78,8 @@ const eligibilitySchema = z.object({
     .min(1, "Select or enter a course code (e.g. CSE-2101).")
     .max(40, "Course code is too long."),
   is_eligible: z.boolean(),
+  preferred_sections: z.array(z.string()),
+  section_constraint_mode: z.enum(["none", "preferred", "required"]),
   priority: z
     .string()
     .trim()
@@ -74,6 +89,18 @@ const eligibilitySchema = z.object({
         (/^\d+$/.test(v) && Number.parseInt(v, 10) >= 1 && Number.parseInt(v, 10) <= 99),
       "Priority must be a whole number from 1 to 99, or left blank.",
     ),
+}).superRefine((values, context) => {
+    if (
+      values.is_eligible &&
+      values.section_constraint_mode !== "none" &&
+      values.preferred_sections.length === 0
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["preferred_sections"],
+        message: "Select at least one active section for this section rule.",
+      });
+    }
 });
 
 type EligibilityFormValues = z.infer<typeof eligibilitySchema>;
@@ -85,6 +112,8 @@ function toFormValues(record: CourseEligibilityRecord | null): EligibilityFormVa
       course_code: "",
       is_eligible: true,
       priority: "",
+      preferred_sections: [],
+      section_constraint_mode: "none",
     };
   }
   return {
@@ -92,6 +121,8 @@ function toFormValues(record: CourseEligibilityRecord | null): EligibilityFormVa
     course_code: record.course_code,
     is_eligible: record.is_eligible,
     priority: record.priority !== null ? String(record.priority) : "",
+    preferred_sections: record.preferred_sections,
+    section_constraint_mode: record.section_constraint_mode,
   };
 }
 
@@ -108,7 +139,7 @@ export function ManageCourseEligibilityPage() {
   const [customCourses, setCustomCourses] = useState<string[]>([]);
   const [newCustomCourse, setNewCustomCourse] = useState("");
   const [assignDrafts, setAssignDrafts] = useState<
-    Record<string, { checked: boolean; priority: number | null }>
+    Record<string, FacultyCourseDraftState>
   >({});
   const [assignDirty, setAssignDirty] = useState(false);
   const [selectedId, setSelectedId] = useState<string | "new" | null>(null);
@@ -134,6 +165,13 @@ export function ManageCourseEligibilityPage() {
     queryFn: () => fetchFaculty(isDevPreview),
     retry: false,
   });
+
+  const sectionsQuery = useQuery({
+    queryKey: ["admin-eligibility-sections", isDevPreview],
+    queryFn: () => fetchAvailableSections(isDevPreview),
+    retry: false,
+  });
+  const availableSections = sectionsQuery.data ?? [];
 
   const facultyCoursesUnion = useMemo(() => {
     const all = new Set<string>();
@@ -267,6 +305,8 @@ export function ManageCourseEligibilityPage() {
           course_code: values.course_code,
           is_eligible: values.is_eligible,
           priority: parsedPriority,
+          preferred_sections: values.preferred_sections,
+          section_constraint_mode: values.section_constraint_mode,
         },
         isDevPreview,
       );
@@ -340,6 +380,9 @@ export function ManageCourseEligibilityPage() {
       eligible: records.filter((r) => r.is_eligible).length,
       blocked: records.filter((r) => !r.is_eligible).length,
       prioritized: records.filter((r) => r.priority !== null).length,
+      sectionRuled: records.filter(
+        (r) => r.section_constraint_mode !== "none",
+      ).length,
     }),
     [records],
   );
@@ -350,6 +393,9 @@ export function ManageCourseEligibilityPage() {
       if (filter === "eligible" && !row.is_eligible) return false;
       if (filter === "blocked" && row.is_eligible) return false;
       if (filter === "prioritized" && row.priority === null) return false;
+      if (filter === "section-ruled" && row.section_constraint_mode === "none") {
+        return false;
+      }
       if (!q) return true;
       const facultyName = (
         facultyNameByAcronym.get(row.acronym.toUpperCase()) ?? ""
@@ -383,6 +429,11 @@ export function ManageCourseEligibilityPage() {
                 <div className="truncate text-[11.5px] text-[var(--ink-muted)]">
                   {fullName}
                 </div>
+              )}
+              {errors.preferred_sections && (
+                <p className="text-[12px] text-[var(--sem-conflict-ink)]">
+                  {errors.preferred_sections.message}
+                </p>
               )}
             </div>
           );
@@ -434,6 +485,29 @@ export function ManageCourseEligibilityPage() {
             {r.priority !== null ? `#${r.priority}` : "—"}
           </span>
         ),
+      },
+      {
+        id: "sections",
+        header: "Section rule",
+        accessor: (r) =>
+          r.section_constraint_mode === "none"
+            ? "None"
+            : `${r.section_constraint_mode}: ${r.preferred_sections.join(", ")}`,
+        cell: (r) =>
+          r.section_constraint_mode === "none" ? (
+            <span className="text-[var(--ink-muted)]">No restriction</span>
+          ) : (
+            <div className="min-w-0">
+              <Badge tone="neutral">
+                {r.section_constraint_mode === "required"
+                  ? "Must teach"
+                  : "Preferred"}
+              </Badge>
+              <div className="mt-1 max-w-[220px] truncate text-[11.5px] text-[var(--ink-secondary)]">
+                {r.preferred_sections.join(", ")}
+              </div>
+            </div>
+          ),
       },
     ],
     [facultyNameByAcronym, courseTitleByCode],
@@ -510,12 +584,14 @@ export function ManageCourseEligibilityPage() {
   const selectFacultyForBatch = (acronym: string) => {
     const clean = acronym.trim().toUpperCase();
     setAssignFacultyAcronym(clean);
-    const nextDrafts: Record<string, { checked: boolean; priority: number | null }> = {};
+    const nextDrafts: Record<string, FacultyCourseDraftState> = {};
     for (const r of records) {
-      if (r.acronym.toUpperCase() === clean && r.is_eligible) {
+      if (r.acronym.toUpperCase() === clean) {
         nextDrafts[r.course_code.toUpperCase()] = {
-          checked: true,
+          status: r.is_eligible ? "allowed" : "blocked",
           priority: r.priority,
+          preferredSections: r.preferred_sections,
+          sectionConstraintMode: r.section_constraint_mode,
         };
       }
     }
@@ -529,13 +605,16 @@ export function ManageCourseEligibilityPage() {
       const existingForFaculty = records.filter(
         (r) => r.acronym.toUpperCase() === assignFacultyAcronym.toUpperCase(),
       );
-      const drafts: FacultyCourseAssignmentDraft[] = Object.entries(assignDrafts).map(
-        ([courseCode, st]) => ({
-          courseCode,
-          checked: st.checked,
-          priority: st.priority,
-        }),
-      );
+      const drafts: FacultyCourseAssignmentDraft[] =
+        allAssignableCourses.map(({ code }) => ({
+          courseCode: code,
+          ...(assignDrafts[code] ?? {
+            status: "default" as const,
+            priority: null,
+            preferredSections: [],
+            sectionConstraintMode: "none" as const,
+          }),
+        }));
       await batchSaveFacultyEligibility(
         assignFacultyAcronym,
         drafts,
@@ -561,13 +640,14 @@ export function ManageCourseEligibilityPage() {
     { id: "eligible", label: "Eligible", count: counts.eligible },
     { id: "blocked", label: "Blocked", count: counts.blocked },
     { id: "prioritized", label: "Prioritized", count: counts.prioritized },
+    { id: "section-ruled", label: "Section rules", count: counts.sectionRuled },
   ];
 
   return (
     <div className="space-y-4">
       <AdminPageHeader
         title="Course Eligibility"
-        subtitle="Faculty-course pairing permissions and priority order used during schedule generation."
+        subtitle="Set who may teach each course, preferred assignments, and section-specific requirements."
         count={records.length}
         countLabel="rules"
         actions={
@@ -661,8 +741,8 @@ export function ManageCourseEligibilityPage() {
                 emptyLabel="No faculty found."
               />
               <p className="text-[12px] text-[var(--ink-secondary)]">
-                Check courses this instructor can teach and optionally set
-                priority (1 = highest).
+                Set each course to Default, Allowed, or Blocked. Lower priority
+                numbers are preferred when the engine assigns pending faculty.
               </p>
             </div>
 
@@ -703,10 +783,20 @@ export function ManageCourseEligibilityPage() {
                         prev.includes(code) ? prev : [...prev, code],
                       );
                       if (assignFacultyAcronym) {
-                        setAssignDrafts((prev) => ({
-                          ...prev,
-                          [code]: { checked: true, priority: prev[code]?.priority ?? null },
-                        }));
+                        setAssignDrafts((prev) => {
+                          const existing = prev[code];
+                          return {
+                            ...prev,
+                            [code]: {
+                              status: "allowed",
+                              priority: existing?.priority ?? null,
+                              preferredSections:
+                                existing?.preferredSections ?? [],
+                              sectionConstraintMode:
+                                existing?.sectionConstraintMode ?? "none",
+                            },
+                          };
+                        });
                         setAssignDirty(true);
                       }
                       setNewCustomCourse("");
@@ -740,75 +830,174 @@ export function ManageCourseEligibilityPage() {
                     })
                     .map((c) => {
                       const draft = assignDrafts[c.code] ?? {
-                        checked: false,
+                        status: "default" as const,
                         priority: null,
+                        preferredSections: [],
+                        sectionConstraintMode: "none" as const,
                       };
                       return (
                         <div
                           key={c.code}
-                          className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"
+                          className="space-y-2 px-3.5 py-2.5"
                         >
-                          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={draft.checked}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
-                                setAssignDrafts((prev) => ({
-                                  ...prev,
-                                  [c.code]: {
-                                    checked,
-                                    priority: prev[c.code]?.priority ?? null,
-                                  },
-                                }));
-                                setAssignDirty(true);
-                              }}
-                              className="h-4 w-4 accent-[var(--accent-brand)]"
-                            />
-                            <span className="font-mono-tabular text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                              {c.code}
-                            </span>
-                            {c.title !== c.code && (
-                              <span className="truncate text-[12.5px] text-[var(--ink-secondary)]">
-                                {c.title}
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                              <span className="font-mono-tabular text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                                {c.code}
                               </span>
-                            )}
-                          </label>
-
-                          <div className="flex items-center gap-2">
-                            <label
-                              htmlFor={`prio-${c.code}`}
-                              className="text-[11.5px] text-[var(--ink-muted)]"
-                            >
-                              Priority
+                              {c.title !== c.code && (
+                                <span className="truncate text-[12.5px] text-[var(--ink-secondary)]">
+                                  {c.title}
+                                </span>
+                              )}
+                            </div>
+                            <label className="sr-only" htmlFor={`status-${c.code}`}>
+                              {c.code} eligibility status
                             </label>
-                            <input
-                              id={`prio-${c.code}`}
-                              type="number"
-                              min={1}
-                              max={5}
-                              disabled={!draft.checked}
-                              value={draft.priority ?? ""}
-                              placeholder="—"
+                            <select
+                              id={`status-${c.code}`}
+                              value={draft.status}
                               onChange={(e) => {
-                                const raw = e.target.value.trim();
-                                const parsed =
-                                  raw === "" ? null : Number.parseInt(raw, 10);
+                                const status = e.target.value as FacultyCourseDraftState["status"];
                                 setAssignDrafts((prev) => ({
                                   ...prev,
                                   [c.code]: {
-                                    checked: prev[c.code]?.checked ?? true,
-                                    priority:
-                                      parsed !== null && Number.isFinite(parsed)
-                                        ? Math.min(5, Math.max(1, parsed))
-                                        : null,
+                                    ...draft,
+                                    ...prev[c.code],
+                                    status,
                                   },
                                 }));
                                 setAssignDirty(true);
                               }}
-                              className="font-mono-tabular h-[30px] w-[58px] rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-surface)] px-2 text-center text-[12px] text-[var(--ink-primary)] disabled:opacity-50"
-                            />
+                              className="h-[32px] rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-surface)] px-2 text-[12px] text-[var(--ink-primary)]"
+                              aria-label={`${c.code} eligibility status`}
+                            >
+                              <option value="default">Default</option>
+                              <option value="allowed">Allowed</option>
+                              <option value="blocked">Blocked</option>
+                            </select>
+                            <div className="flex items-center gap-2">
+                              <label
+                                htmlFor={`prio-${c.code}`}
+                                className="text-[11.5px] text-[var(--ink-muted)]"
+                              >
+                                Priority
+                              </label>
+                              <input
+                                id={`prio-${c.code}`}
+                                type="number"
+                                min={1}
+                                max={99}
+                                disabled={draft.status !== "allowed"}
+                                value={draft.priority ?? ""}
+                                placeholder="—"
+                                onChange={(e) => {
+                                  const raw = e.target.value.trim();
+                                  const parsed =
+                                    raw === "" ? null : Number.parseInt(raw, 10);
+                                  setAssignDrafts((prev) => ({
+                                    ...prev,
+                                    [c.code]: {
+                                      ...draft,
+                                      ...prev[c.code],
+                                      priority:
+                                        parsed !== null && Number.isFinite(parsed)
+                                          ? Math.min(99, Math.max(1, parsed))
+                                          : null,
+                                    },
+                                  }));
+                                  setAssignDirty(true);
+                                }}
+                                className="font-mono-tabular h-[30px] w-[58px] rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-surface)] px-2 text-center text-[12px] text-[var(--ink-primary)] disabled:opacity-50"
+                              />
+                            </div>
                           </div>
+                          {draft.status === "allowed" && (
+                            <details className="pl-1">
+                              <summary className="cursor-pointer text-[11.5px] text-[var(--ink-secondary)]">
+                                Section preferences and requirements
+                              </summary>
+                              <div className="mt-2 grid gap-2 sm:grid-cols-[180px_minmax(0,1fr)]">
+                                <label className="sr-only" htmlFor={`section-mode-${c.code}`}>
+                                  {c.code} section rule
+                                </label>
+                                <select
+                                  id={`section-mode-${c.code}`}
+                                  value={draft.sectionConstraintMode}
+                                  onChange={(e) => {
+                                    const mode = e.target.value as SectionConstraintMode;
+                                    setAssignDrafts((prev) => ({
+                                      ...prev,
+                                      [c.code]: {
+                                        ...draft,
+                                        ...prev[c.code],
+                                        sectionConstraintMode: mode,
+                                        preferredSections:
+                                          mode === "none"
+                                            ? []
+                                            : (prev[c.code]?.preferredSections ??
+                                              draft.preferredSections),
+                                      },
+                                    }));
+                                    setAssignDirty(true);
+                                  }}
+                                  className="h-[32px] rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-surface)] px-2 text-[11.5px] text-[var(--ink-primary)]"
+                                >
+                                  <option value="none">No section rule</option>
+                                  <option value="preferred">Prefer sections</option>
+                                  <option value="required">Must teach sections</option>
+                                </select>
+                                {draft.sectionConstraintMode === "none" ? (
+                                  <p className="self-center text-[11.5px] text-[var(--ink-muted)]">
+                                    No section constraint is applied.
+                                  </p>
+                                ) : sectionsQuery.isError ? (
+                                  <p className="self-center text-[11.5px] text-[var(--sem-conflict-ink)]">
+                                    Sections could not be loaded:{" "}
+                                    {sectionsQuery.error instanceof Error
+                                      ? sectionsQuery.error.message
+                                      : "refresh to try again"}
+                                  </p>
+                                ) : availableSections.length === 0 ? (
+                                  <p className="self-center text-[11.5px] text-[var(--ink-muted)]">
+                                    No active sections are available yet.
+                                  </p>
+                                ) : (
+                                  <div className="flex max-h-24 flex-wrap gap-x-3 gap-y-1 overflow-y-auto rounded-[5px] border border-[var(--border-subtle)] p-2">
+                                    {availableSections.map((section) => (
+                                      <label
+                                        key={section}
+                                        className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--ink-secondary)]"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={draft.preferredSections.includes(section)}
+                                          onChange={(e) => {
+                                            const selected = e.target.checked
+                                              ? [...new Set([...draft.preferredSections, section])]
+                                              : draft.preferredSections.filter(
+                                                  (value) => value !== section,
+                                                );
+                                            setAssignDrafts((prev) => ({
+                                              ...prev,
+                                              [c.code]: {
+                                                ...draft,
+                                                ...prev[c.code],
+                                                preferredSections: selected,
+                                              },
+                                            }));
+                                            setAssignDirty(true);
+                                          }}
+                                          className="accent-[var(--accent-brand)]"
+                                        />
+                                        <span className="font-mono-tabular">{section}</span>
+                                      </label>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </details>
+                          )}
                         </div>
                       );
                     })}
@@ -1035,6 +1224,81 @@ export function ManageCourseEligibilityPage() {
               />
             </div>
 
+            <div className="space-y-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-3">
+              <div>
+                <h3 className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                  Section assignment
+                </h3>
+                <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">
+                  Prefer selected sections when assigning a pending course, or
+                  require this faculty member for those sections.
+                </p>
+              </div>
+              <Controller
+                control={control}
+                name="section_constraint_mode"
+                render={({ field }) => (
+                  <select
+                    value={field.value}
+                    onChange={field.onChange}
+                    disabled={!isEligibleValue}
+                    aria-label="Section assignment rule"
+                    className="h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--ink-primary)] disabled:opacity-50"
+                  >
+                    <option value="none">No section rule</option>
+                    <option value="preferred">Prefer these sections</option>
+                    <option value="required">Must teach these sections</option>
+                  </select>
+                )}
+              />
+              {watch("section_constraint_mode") !== "none" && (
+                sectionsQuery.isError ? (
+                  <p className="text-[12px] text-[var(--sem-conflict-ink)]">
+                    Active sections could not be loaded:{" "}
+                    {sectionsQuery.error instanceof Error
+                      ? sectionsQuery.error.message
+                      : "refresh to try again"}
+                  </p>
+                ) : availableSections.length === 0 ? (
+                  <p className="text-[12px] text-[var(--ink-muted)]">
+                    No active sections are available yet.
+                  </p>
+                ) : (
+                  <Controller
+                    control={control}
+                    name="preferred_sections"
+                    render={({ field }) => (
+                      <div className="flex max-h-36 flex-wrap gap-x-4 gap-y-2 overflow-y-auto rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+                        {availableSections.map((section) => (
+                          <label
+                            key={section}
+                            className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-secondary)]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={field.value.includes(section)}
+                              disabled={!isEligibleValue}
+                              onChange={(event) => {
+                                field.onChange(
+                                  event.target.checked
+                                    ? [...new Set([...field.value, section])]
+                                    : field.value.filter(
+                                        (value) => value !== section,
+                                      ),
+                                );
+                              }}
+                              className="accent-[var(--accent-brand)]"
+                            />
+                            <span className="font-mono-tabular">{section}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  />
+                )
+              )}
+            </div>
+
             <div>
               <label
                 htmlFor="elig-priority"
@@ -1048,8 +1312,9 @@ export function ManageCourseEligibilityPage() {
                 inputMode="numeric"
                 placeholder="Blank or 1, 2, 3..."
                 aria-invalid={Boolean(errors.priority)}
+                disabled={!isEligibleValue}
                 {...register("priority")}
-                className="font-mono-tabular h-[40px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
+                className="font-mono-tabular h-[40px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none disabled:opacity-50"
               />
               {errors.priority && (
                 <p className="mt-1 text-[12px] text-[var(--sem-conflict-ink)]">
@@ -1058,10 +1323,11 @@ export function ManageCourseEligibilityPage() {
               )}
             </div>
 
-            <StagedFeatureNotice
-              title="Assignment Rules"
-              description="Each faculty acronym and course code pair remains unique across the eligibility matrix."
-            />
+            <p className="rounded-[var(--r-control)] bg-[var(--bg-canvas)] px-3 py-2 text-[11.5px] text-[var(--ink-secondary)]">
+              “Default” means no faculty-course rule. Delete this row to restore
+              the default state. An Allowed list enables teacher selection for
+              pending course assignments.
+            </p>
 
             {selectedRecord && (
               <div className="border-t border-[var(--border-subtle)] pt-3">
