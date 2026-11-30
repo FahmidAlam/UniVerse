@@ -56,8 +56,16 @@ _CLOCK_RE = re.compile(
 )
 _MERIDIEM_END_RE = re.compile(r"(a\.?m\.?|p\.?m\.?)\s*$", re.IGNORECASE)
 _BARE_CLOCK_RE = re.compile(r"^\s*\d{1,2}(?::\d{1,2})?\s*$")
-_COURSE_CODE_EXACT_RE = re.compile(r"^[A-Z]{2,5}[- ]?\d{3,4}[A-Z]?$")
-_COURSE_CODE_SEARCH_RE = re.compile(r"[A-Z]{2,5}[- ]?\d{3,4}[A-Z]?")
+_COURSE_CODE_EXACT_RE = re.compile(
+    r"^[A-Z]{2,5}(?:\s*-\s*|\s*)\d{3,4}[A-Z]?$"
+)
+_COURSE_CODE_SEARCH_RE = re.compile(
+    r"[A-Z]{2,5}(?:\s*-\s*|\s*)\d{3,4}[A-Z]?"
+)
+_COURSE_CODE_PREFIX_RE = re.compile(
+    r"^\s*([A-Z]{2,5}\s*-\s*\d{3,4}[A-Z]?)\s+(.+)$",
+    re.IGNORECASE,
+)
 _BATCH_LABEL_RE = re.compile(r"\bbatch\s*[:#-]?\s*(\d+)\b", re.IGNORECASE)
 _SECTION_LABEL_RE = re.compile(r"\b(?:section|sec)\s*[:#-]?\s*([A-Z0-9+]+)\b", re.IGNORECASE)
 _ROOM_ALIAS_FOOTER_RE = re.compile(r"room\s*alias(?:es)?\s*[:\-]\s*(.+)", re.IGNORECASE)
@@ -195,6 +203,7 @@ class _RawRoutineCell:
     semester: int | None = None
     period: int | None = None
     explicit_service: bool | None = None
+    source_row: int | None = None
 
 
 def _local_name(tag: str) -> str:
@@ -331,19 +340,24 @@ def _cell_text(cell: ET.Element, shared_strings: list[str]) -> str:
 def _read_grid(xml_bytes: bytes, shared_strings: list[str]) -> dict[int, dict[str, str]]:
     root = ET.fromstring(xml_bytes)
     grid: dict[int, dict[str, str]] = {}
-    for elem in root.iter():
-        if _local_name(elem.tag) != "c":
+    for row_el in root.iter():
+        if _local_name(row_el.tag) != "row":
             continue
-        ref = _attr(elem, "r")
-        if not ref:
+        if _attr(row_el, "hidden") in {"1", "true", "True"}:
             continue
-        row = _row_of(ref)
-        if row is None:
-            continue
-        text = _cell_text(elem, shared_strings).strip()
-        if not text:
-            continue
-        grid.setdefault(row, {})[_col_of(ref)] = text
+        for cell in row_el:
+            if _local_name(cell.tag) != "c":
+                continue
+            ref = _attr(cell, "r")
+            if not ref:
+                continue
+            row = _row_of(ref)
+            if row is None:
+                continue
+            text = _cell_text(cell, shared_strings).strip()
+            if not text:
+                continue
+            grid.setdefault(row, {})[_col_of(ref)] = text
     return grid
 
 
@@ -512,7 +526,14 @@ def _is_cohort_header(batch: str, section: str) -> bool:
 def _normalize_course_code(value: str) -> str:
     text = _clean_text(value).upper()
     m = _COURSE_CODE_SEARCH_RE.search(text)
-    return m.group(0).replace(" ", "-") if m else text
+    if not m:
+        return text
+    code = re.sub(r"\s*-\s*", "-", m.group(0))
+    return re.sub(
+        r"^([A-Z]{2,5})\s+(\d{3,4}[A-Z]?)$",
+        r"\1-\2",
+        code,
+    )
 
 
 def _split_teacher_tokens(raw_token: str) -> tuple[str, tuple[str, ...]]:
@@ -531,14 +552,21 @@ def _split_teacher_tokens(raw_token: str) -> tuple[str, tuple[str, ...]]:
 
 
 def _parse_session_text(text: str) -> _ParsedCell | None:
-    parts = [p for p in text.strip().split() if p]
+    normalized_text = text.strip()
+    course_prefix = _COURSE_CODE_PREFIX_RE.match(normalized_text)
+    if course_prefix:
+        code = _normalize_course_code(course_prefix.group(1))
+        parts = [code, *course_prefix.group(2).split()]
+        rest_idx = 1
+    else:
+        parts = [p for p in normalized_text.split() if p]
+        code = parts[0].strip().upper() if parts else ""
+        rest_idx = 1
     if len(parts) < 3:
         return None
 
-    code = parts[0].strip().upper()
-    rest_idx = 1
     # Support spaced course code like "CSE 1101 EBH RAB-302"
-    if (
+    if not course_prefix and (
         len(parts) >= 4
         and re.match(r"^[A-Z]{2,5}-?$", parts[0].upper())
         and re.match(r"^\d{3,4}[A-Z]?$", parts[1].upper())
@@ -554,7 +582,7 @@ def _parse_session_text(text: str) -> _ParsedCell | None:
     if not room:
         return None
     return _ParsedCell(
-        subject_code=code.replace(" ", "-"),
+        subject_code=_normalize_course_code(code),
         teacher_code=teacher_code,
         teachers=teachers,
         room=room,
@@ -964,6 +992,7 @@ def _parse_day_sheet(
                         teachers=parsed.teachers,
                         room=parsed.room,
                         period=slot.idx,
+                        source_row=row_no,
                     )
                 )
     return rows, detected_periods, detected_break, _semester_label_from_day_sheet(grid)
@@ -1066,6 +1095,7 @@ def _parse_tabular_row(
         room=room,
         semester=semester,
         explicit_service=explicit_service,
+        source_row=row_no,
     )
 
 
@@ -1380,6 +1410,7 @@ def _validate_rows(
                                 "room": row.get("room") or "Unknown",
                                 "start_time": row.get("time_start"),
                                 "end_time": row.get("time_end"),
+                                "excel_row": row.get("source_row"),
                             }
 
                         resource_parts = resource_key.split("|")
@@ -1400,6 +1431,8 @@ def _validate_rows(
                                 "entity_name": entity_name,
                                 "start_time": clock_from_minutes(overlap_start),
                                 "end_time": clock_from_minutes(overlap_end),
+                                "first_excel_row": row_i.get("source_row"),
+                                "second_excel_row": row_j.get("source_row"),
                                 "first_row": row_labels(row_i),
                                 "second_row": row_labels(row_j),
                             }
@@ -1646,6 +1679,7 @@ def parse_rendered_workbook(
             "room": raw.room,
             "batch": raw.batch,
             "section": raw.section,
+            "source_row": raw.source_row,
             "semester": semester,
             "is_active": True,
             "is_service": is_service,

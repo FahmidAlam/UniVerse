@@ -402,6 +402,49 @@ def test_spaced_hyphen_course_code_in_schedule_cell_is_parsed():
     assert not any("could not be read" in warning for warning in result["warnings"])
 
 
+def test_course_codes_with_whitespace_before_hyphen_are_normalized():
+    wb_bytes = _day_sheet_workbook(
+        {
+            "Sunday": (
+                {"D": "09:00-10:00AM", "E": "10:00-11:00AM"},
+                {
+                    "D": "CSE -4116 AAF ACL-2",
+                    "E": "CSE -4116 NJN NL",
+                },
+            )
+        }
+    )
+
+    result = parse_rendered.parse_rendered_workbook(wb_bytes)
+
+    assert len(result["rows"]) == 2
+    assert [row["subject_code"] for row in result["rows"]] == [
+        "CSE-4116",
+        "CSE-4116",
+    ]
+    assert [row["teacher_code"] for row in result["rows"]] == ["AAF", "NJN"]
+    assert [row["room"] for row in result["rows"]] == ["ACL-2", "NL"]
+    assert not any("could not be read" in warning for warning in result["warnings"])
+
+
+def test_hidden_day_sheet_rows_are_ignored_and_visible_row_is_reported():
+    rows_xml = (
+        f'<row r="1">{_text("A1", "Class Routine, Fall-2026")}</row>'
+        f'<row r="5">{_text("B5", "Batch")}{_text("C5", "Section")}'
+        f'{_text("D5", "09:00-10:00AM")}</row>'
+        f'<row r="70" hidden="1">{_text("B70", "Retake")}'
+        f'{_text("C70", "DLD")}{_text("D70", "CSE-2221 AMO RKB-403")}</row>'
+        f'<row r="73">{_text("B73", "Retake")}'
+        f'{_text("C73", "DLD")}{_text("D73", "CSE-2221 AMO RKB-403")}</row>'
+    )
+    result = parse_rendered.parse_rendered_workbook(_workbook("Sunday", rows_xml))
+
+    parsed_rows = result["rows"] + result["service_rows"]
+    assert len(parsed_rows) == 1
+    assert parsed_rows[0]["source_row"] == 73
+    assert result["validation"]["ok"] is True
+
+
 @pytest.mark.parametrize(
     ("wb_bytes", "exp_start", "exp_end"),
     [
@@ -564,6 +607,10 @@ def test_dynamic_four_before_break_schedule_metadata_footer_and_clash_details():
         assert detail["first_row"]["section"] == "66-A"
         assert detail["first_row"]["teacher"]
         assert detail["first_row"]["room"]
+        assert isinstance(detail["first_excel_row"], int)
+        assert isinstance(detail["second_excel_row"], int)
+        assert detail["first_row"]["excel_row"] == detail["first_excel_row"]
+        assert detail["second_row"]["excel_row"] == detail["second_excel_row"]
 
 
 def test_noon_crossing_range_keeps_morning_start_and_distinct_pm_periods():
