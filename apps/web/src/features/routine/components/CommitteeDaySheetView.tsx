@@ -306,7 +306,7 @@ export function CommitteeDaySheetView({
                         }
                         aria-label={`Midday Break${breakLabel ? ` ${breakLabel}` : ""}`}
                         title={`Midday Break${breakLabel ? ` (${breakLabel})` : ""}`}
-                        className="committee-break-col w-[52px] min-w-[52px] border-x border-[var(--border-strong)] bg-[var(--bg-canvas)] px-1 py-2 text-center font-mono-tabular text-[10px] font-semibold tracking-[0.14em] text-[var(--ink-muted)]"
+                        className="committee-break-col w-[52px] min-w-[52px] border-x border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-2 text-center font-mono-tabular text-[10px] font-semibold tracking-[0.14em] text-[var(--ink-muted)]"
                       >
                         <div>BREAK</div>
                         {breakLabel && (
@@ -406,7 +406,7 @@ export function CommitteeDaySheetView({
                                 key="break-vertical-cell"
                                 rowSpan={visibleCohorts.length}
                                 data-testid="committee-break-column"
-                                className="border-x border-[var(--border-strong)] bg-[var(--bg-canvas)] text-center align-middle"
+                                className="border-x border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center align-middle"
                               >
                                 <div
                                   className="mx-auto select-none font-mono-tabular text-[11px] font-semibold tracking-[0.38em] text-[var(--ink-muted)]"
