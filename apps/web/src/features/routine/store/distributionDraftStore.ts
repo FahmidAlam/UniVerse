@@ -127,6 +127,7 @@ export function mapPublishedRoutinesToDistribution(
       id: `imported-${idx}-${g.batch}-${g.section}-${g.courseCode}`,
       batch: g.batch,
       section: g.section,
+      isService: g.isService,
       courseCode: g.courseCode,
       courseTitle: g.courseTitle,
       credit,

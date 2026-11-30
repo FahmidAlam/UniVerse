@@ -1,4 +1,5 @@
 import { ClockTime } from "@/core/utils/clockTime";
+import { normalizeCourseCode } from "@/core/utils/courseCode";
 import { resolveBreakColumnLayout } from "@/core/utils/breakPolicy";
 import {
   fetchSectionPolicies,
@@ -109,11 +110,11 @@ export function assembleEngineConfigFromRecords({
   const mergedPhysicsCodes = Array.from(
     new Set([
       ...(policySnapshot?.physics_lab_course_codes ?? []).map((c) =>
-        c.trim().toUpperCase(),
+        normalizeCourseCode(c),
       ),
       ...catalogCourses
         .filter((c) => c.is_active && c.is_physics_lab)
-        .map((c) => c.code.trim().toUpperCase()),
+        .map((c) => normalizeCourseCode(c.code)),
     ].filter(Boolean)),
   ).sort();
 
@@ -152,7 +153,7 @@ export function assembleEngineConfigFromRecords({
     })),
     eligibility: eligibility.map((e) => ({
       acronym: e.acronym,
-      course_code: e.course_code,
+      course_code: normalizeCourseCode(e.course_code),
       eligible: e.is_eligible,
       priority: e.priority,
       preferred_sections: [...(e.preferred_sections ?? [])],
@@ -194,7 +195,7 @@ export function assembleEngineConfigFromRecords({
           courses: catalogCourses
             .filter((c) => c.is_active)
             .map((c) => ({
-              code: c.code,
+              code: normalizeCourseCode(c.code),
               title: c.title,
               dept_code: c.dept_code,
               credit: c.credit,

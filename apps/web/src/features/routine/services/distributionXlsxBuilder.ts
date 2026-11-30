@@ -4,6 +4,7 @@ export interface CourseDistributionOfferingRow {
   id: string;
   batch: string;
   section: string;
+  isService?: boolean;
   courseCode: string;
   courseTitle: string;
   credit: number | null;

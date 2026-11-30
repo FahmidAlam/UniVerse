@@ -1,4 +1,5 @@
 import type { CatalogCourseRecord } from "@/features/admin/services/coursesService";
+import { normalizeCourseCode } from "@/core/utils/courseCode";
 import type { CourseDistributionOfferingRow } from "@/features/routine/services/distributionXlsxBuilder";
 import {
   findCourseDistributionHeaderRow,
@@ -20,6 +21,7 @@ export interface ScannedWorkbookCourse {
   credit: number | null;
   conductingDept: string | null;
   sectionCount: number;
+  serviceOfferingCount: number;
 }
 
 export interface ClassifiedWorkbookCourse extends ScannedWorkbookCourse {
@@ -51,6 +53,11 @@ export interface CourseRoomPoolSummary {
 
 const LAB_TITLE_RE =
   /\b(lab|laboratory|sessional|practical|workshop|drawing|cad|simulation)\b/i;
+const PROJECT_TITLE_RE = /\b(project|thesis|internship|capstone)\b/i;
+const SERVICE_SECTION_RE = /^(GED|WD|WE)/i;
+const NON_SERVICE_BATCHES = new Set(["retake", "improvement", "retake/improvement"]);
+const UNSCHEDULED_REFERENCE_BATCH_RE =
+  /^(?:retake|improvement|m\.?\s*sc|msc)\b/i;
 
 const ROOM_POOL_TAG_RE =
   /\[pool:(theory|cse_lab|ecl_lab|physics_lab)\]/i;
@@ -114,6 +121,9 @@ function inferIsLabDynamic(
   if (hasLabKeyword) {
     return { isLab: true, reason: "Lab keyword in title" };
   }
+  if (PROJECT_TITLE_RE.test(title || "")) {
+    return { isLab: false, reason: "Project/thesis course" };
+  }
   const ld = lastDigitOfCode(code);
   const isEven = ld !== null && ld % 2 === 0;
   if (isEven && (credit === null || credit <= 2.0)) {
@@ -124,6 +134,25 @@ function inferIsLabDynamic(
     return { isLab: false, reason: `${credit} cr theory` };
   }
   return { isLab: false, reason: "Odd digit theory" };
+}
+
+function inferServiceOffering(batch: string, section: string): boolean {
+  const cleanBatch = batch.trim();
+  const batchKey = cleanBatch.toLowerCase();
+  return (
+    (!/^\d+$/.test(cleanBatch) &&
+      !NON_SERVICE_BATCHES.has(batchKey) &&
+      !(section.trim() === "" && UNSCHEDULED_REFERENCE_BATCH_RE.test(cleanBatch))) ||
+    SERVICE_SECTION_RE.test(section.trim())
+  );
+}
+
+function parseExplicitService(value: string | undefined): boolean | null {
+  if (!value?.trim()) return null;
+  const normalized = value.trim().toLowerCase();
+  if (["true", "yes", "1"].includes(normalized)) return true;
+  if (["false", "no", "0"].includes(normalized)) return false;
+  return null;
 }
 
 function routeLabPool(
@@ -158,16 +187,16 @@ export function classifyScannedCourses(
   const catalogByCode = new Map<string, CatalogCourseRecord>();
   for (const c of catalogCourses) {
     if (!c.is_active) continue;
-    const key = c.code.trim().toUpperCase();
+    const key = normalizeCourseCode(c.code);
     if (key) catalogByCode.set(key, c);
   }
 
   const physicsSet = new Set(
-    physicsLabCourseCodes.map((c) => c.trim().toUpperCase()).filter(Boolean),
+    physicsLabCourseCodes.map(normalizeCourseCode).filter(Boolean),
   );
 
-  return scanned.map((course) => {
-    const code = course.code.trim().toUpperCase();
+  return scanned.filter((course) => course.sectionCount > 0).map((course) => {
+    const code = normalizeCourseCode(course.code);
     const cat = catalogByCode.get(code) ?? null;
     const effectiveCredit = course.credit ?? cat?.credit ?? null;
     const effectiveDept = course.conductingDept ?? cat?.dept_code ?? null;
@@ -218,9 +247,12 @@ export function classifyScannedCourses(
     const ld = lastDigitOfCode(code);
     const isEvenThreePlus =
       ld !== null && ld % 2 === 0 && effectiveCredit !== null && effectiveCredit >= 3.0;
+    const isProjectCourse = PROJECT_TITLE_RE.test(course.title);
 
     let reviewReason: string | null = null;
-    if (isGed && roomPool !== "theory") {
+    if (isProjectCourse) {
+      reviewReason = "Project/thesis course — confirm room pool";
+    } else if (isGed && roomPool !== "theory") {
       reviewReason = "GED course classified as lab";
     } else if (isEvenThreePlus && roomPool === "theory") {
       reviewReason = "Even-digit 3+ cr classified as theory";
@@ -283,6 +315,7 @@ function aggregateCourses(
     credit: number | null;
     conductingDept: string | null;
     cohortKey: string;
+    isService: boolean;
   }>,
 ): ScannedWorkbookCourse[] {
   const byCode = new Map<
@@ -293,11 +326,12 @@ function aggregateCourses(
       credit: number | null;
       deptCounts: Map<string, number>;
       cohorts: Set<string>;
+      serviceCohorts: Set<string>;
     }
   >();
 
   for (const item of items) {
-    const code = item.code.trim().toUpperCase();
+    const code = normalizeCourseCode(item.code);
     if (!code) continue;
     let entry = byCode.get(code);
     if (!entry) {
@@ -307,6 +341,7 @@ function aggregateCourses(
         credit: item.credit,
         deptCounts: new Map(),
         cohorts: new Set(),
+        serviceCohorts: new Set(),
       };
       byCode.set(code, entry);
     } else {
@@ -321,7 +356,8 @@ function aggregateCourses(
     if (cleanDept) {
       entry.deptCounts.set(cleanDept, (entry.deptCounts.get(cleanDept) ?? 0) + 1);
     }
-    entry.cohorts.add(item.cohortKey);
+    if (item.isService) entry.serviceCohorts.add(item.cohortKey);
+    else entry.cohorts.add(item.cohortKey);
   }
 
   const out: ScannedWorkbookCourse[] = [];
@@ -340,6 +376,7 @@ function aggregateCourses(
       credit: entry.credit,
       conductingDept: bestDept,
       sectionCount: entry.cohorts.size,
+      serviceOfferingCount: entry.serviceCohorts.size,
     });
   }
 
@@ -352,16 +389,23 @@ export function scanCoursesFromDistributionRows(
   return aggregateCourses(
     rows
       .filter((r) => Boolean(r.courseCode?.trim()) && Boolean(r.batch?.trim()))
-      .map((r, idx) => ({
-        code: r.courseCode,
-        title: r.courseTitle || r.courseCode,
-        credit:
-          typeof r.credit === "number" && Number.isFinite(r.credit)
-            ? r.credit
-            : null,
-        conductingDept: r.conductingDept ?? null,
-        cohortKey: `${r.batch.trim()}-${(r.section ?? "").trim() || idx}`,
-      })),
+      .flatMap((r) => {
+        const batch = r.batch.trim();
+        const section = (r.section ?? "").trim();
+        const isService = Boolean(r.isService) || inferServiceOffering(batch, section);
+        if (!section && !isService) return [];
+        return [{
+          code: r.courseCode,
+          title: r.courseTitle || r.courseCode,
+          credit:
+            typeof r.credit === "number" && Number.isFinite(r.credit)
+              ? r.credit
+              : null,
+          conductingDept: r.conductingDept ?? null,
+          cohortKey: `${batch}-${section}`,
+          isService,
+        }];
+      }),
   );
 }
 
@@ -385,6 +429,7 @@ export async function scanCoursesFromXlsxBytes(
     let titleCol = 3;
     let creditCol = 4;
     let deptCol = 6;
+    let serviceCol: number | null = null;
 
     if (headerRow) {
       for (const [colIdx, label] of headerRow.entries()) {
@@ -395,6 +440,7 @@ export async function scanCoursesFromXlsxBytes(
         else if (lower.startsWith("course title")) titleCol = colIdx;
         else if (lower.startsWith("credit")) creditCol = colIdx;
         else if (lower.startsWith("conducting")) deptCol = colIdx;
+        else if (lower.includes("service")) serviceCol = colIdx;
       }
     }
 
@@ -404,6 +450,7 @@ export async function scanCoursesFromXlsxBytes(
       credit: number | null;
       conductingDept: string | null;
       cohortKey: string;
+      isService: boolean;
     }> = [];
 
     for (const [rowNum, cells] of rowMap.entries()) {
@@ -412,6 +459,12 @@ export async function scanCoursesFromXlsxBytes(
       const batch = cells.get(batchCol)?.trim() ?? "";
       if (!code || !batch) continue;
       const section = cells.get(sectionCol)?.trim() ?? "";
+      const explicitService = parseExplicitService(
+        serviceCol === null ? undefined : cells.get(serviceCol),
+      );
+      const isService =
+        explicitService ?? inferServiceOffering(batch, section);
+      if (!section && !isService) continue;
       const title = cells.get(titleCol)?.trim() || code;
       const rawCredit = cells.get(creditCol)?.trim() ?? "";
       const parsedCredit = rawCredit ? Number.parseFloat(rawCredit) : Number.NaN;
@@ -424,6 +477,7 @@ export async function scanCoursesFromXlsxBytes(
         credit,
         conductingDept,
         cohortKey: `${batch}-${section}`,
+        isService,
       });
     }
 

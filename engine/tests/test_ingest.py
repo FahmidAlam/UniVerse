@@ -140,12 +140,59 @@ def test_blank_spacer_rows_are_not_reported_as_exclusions():
     assert ds["excluded"] == []
 
 
+def test_course_codes_normalize_hidden_rows_skip_and_blank_sections_are_excluded():
+    import io
+    import openpyxl
+
+    rows = [
+        make_row(code="CSE- 3111", classes=14),
+        make_row(section="B", code="CSE- 3112", classes=14),
+        make_row(section="C", code="CSE 515", classes=14),
+        make_row(code="CSE-3111", classes=14),
+        make_row(section="", code="CSE-9999", classes=14),
+        make_row(batch="M.Sc-6+7", section="", code="PHY-2171", classes=14),
+        make_row(batch="Retake-DLD", section="", code="CSE-1271", classes=14),
+        make_row(section="B", code="CSE-3112", classes=14),
+    ]
+    wb = openpyxl.load_workbook(io.BytesIO(build_workbook(rows)), data_only=True)
+    ws = wb["Course Distribution"]
+    ws.row_dimensions[9].hidden = True
+    ws.row_dimensions[13].height = 0
+
+    ds = ingest.ingest_workbook(wb, weeks_in_term=14)
+    assert {o["code"] for o in ds["offerings"]} == {
+        "CSE-3111",
+        "CSE-3112",
+        "CSE-515",
+    }
+    assert len(ds["offerings"]) == 3
+    assert offering(ds, "66-A", "CSE-3111")["classes_total"] == 14
+    assert ds["meta"]["rows"] == 3
+    assert {
+        (item["code"], item["reason"])
+        for item in ds["excluded"]
+    } == {
+        ("CSE-9999", ingest.EXCLUDE_NO_SECTION),
+        ("PHY-2171", ingest.EXCLUDE_NO_SECTION),
+        ("CSE-1271", ingest.EXCLUDE_NO_SECTION),
+    }
+
+
 # ── classification ───────────────────────────────────────────────────────
 
 def test_even_final_digit_marks_a_lab():
     ds = norm([make_row(code="CSE-1101", credit=3), make_row(code="CSE-1102", credit=1.5)])
     assert offering(ds, "66-A", "CSE-1101")["is_lab"] is False
     assert offering(ds, "66-A", "CSE-1102")["is_lab"] is True
+
+
+def test_project_titles_do_not_use_the_even_digit_lab_fallback():
+    ds = norm([
+        make_row(code="CSE-2202", title="Project I", credit=2.0),
+        make_row(code="CSE-2204", title="Capstone Lab", credit=2.0),
+    ])
+    assert offering(ds, "66-A", "CSE-2202")["is_lab"] is False
+    assert offering(ds, "66-A", "CSE-2204")["is_lab"] is True
 
 
 def test_service_offerings_are_flagged_and_excluded_from_cohorts():

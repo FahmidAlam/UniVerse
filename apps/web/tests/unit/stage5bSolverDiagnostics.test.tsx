@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDefaultSettings } from "@/features/admin/services/settingsService";
@@ -19,10 +20,50 @@ import type {
   SolverOutcomeStatus,
 } from "@/features/routine/types";
 
+const { upsertEligibilityRecordMock, toastSuccessMock } = vi.hoisted(() => ({
+  upsertEligibilityRecordMock: vi.fn(),
+  toastSuccessMock: vi.fn(),
+}));
+
+vi.mock("@/features/admin/services/eligibilityService", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/features/admin/services/eligibilityService")
+  >("@/features/admin/services/eligibilityService");
+  return {
+    ...actual,
+    upsertEligibilityRecord: upsertEligibilityRecordMock,
+  };
+});
+
+vi.mock("@/features/auth/AuthProvider", () => ({
+  useAuth: () => ({ isDevPreview: true }),
+}));
+
+vi.mock("sonner", () => ({
+  toast: {
+    success: toastSuccessMock,
+    error: vi.fn(),
+  },
+}));
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.clearAllMocks();
 });
+
+function renderDiagnostics(diagnostics: SolverOutcomeDiagnostics) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <SolverDiagnosticsPanel diagnostics={diagnostics} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
 
 describe("Stage 5B buildEngineConfig Gate C policy assembly", () => {
   it("merges authoritative Gate C policy_snapshot, section overrides, and physics lab codes", () => {
@@ -67,7 +108,7 @@ describe("Stage 5B buildEngineConfig Gate C policy assembly", () => {
         {
           id: "elig-1",
           acronym: "TFA",
-          course_code: "PHY-1102",
+          course_code: "PHY -1102",
           is_eligible: true,
           priority: 1,
           created_at: "2026-11-26T00:00:00Z",
@@ -77,7 +118,7 @@ describe("Stage 5B buildEngineConfig Gate C policy assembly", () => {
       catalogCourses: [
         {
           id: "course-1",
-          code: "PHY-1102",
+          code: "PHY 1102",
           title: "Physics Lab",
           department_id: null,
           dept_code: "PHY",
@@ -187,6 +228,8 @@ describe("Stage 5B buildEngineConfig Gate C policy assembly", () => {
       },
     ]);
     expect(snapshot.physics_lab_course_codes).toEqual(["PHY-1102", "PHY-1202"]);
+    expect(assembled.config.eligibility[0]?.course_code).toBe("PHY-1102");
+    expect(assembled.config.courses?.[0]?.code).toBe("PHY-1102");
     expect(assembled.baselineCounts.activeRooms).toBe(1);
     expect(assembled.baselineCounts.activeFaculty).toBe(1);
     expect(assembled.baselineCounts.eligibility).toBe(1);
@@ -356,11 +399,7 @@ describe("Stage 5B SolverDiagnosticsPanel D6 outcomes & deep-links", () => {
       proven_infeasible: outcome === "INFEASIBLE",
       conflicts: [],
     };
-    render(
-      <MemoryRouter>
-        <SolverDiagnosticsPanel diagnostics={diagnostics} />
-      </MemoryRouter>,
-    );
+    renderDiagnostics(diagnostics);
     expect(screen.getByTestId("solver-diagnostics-panel")).toBeTruthy();
     expect(screen.getByTestId(`solver-outcome-banner-${outcome}`)).toBeTruthy();
   });
@@ -454,11 +493,7 @@ describe("Stage 5B SolverDiagnosticsPanel D6 outcomes & deep-links", () => {
       },
     };
 
-    render(
-      <MemoryRouter>
-        <SolverDiagnosticsPanel diagnostics={diagnostics} />
-      </MemoryRouter>,
-    );
+    renderDiagnostics(diagnostics);
 
     expect(screen.getByTestId("solver-conflict-ledger")).toBeTruthy();
     expect(screen.getByTestId("soft-optimization-scorecard")).toBeTruthy();
@@ -473,5 +508,158 @@ describe("Stage 5B SolverDiagnosticsPanel D6 outcomes & deep-links", () => {
     expect(hrefs).toContain("/admin/timetable/batches");
     expect(hrefs).toContain("/admin/timetable/settings");
     expect(hrefs).toContain("/admin/scheduling");
+  });
+
+  it("groups course eligibility sections and links to the prefiltered eligibility page", () => {
+    const sections = ["69-D", "69-E", "69-F", "69-G", "69-H", "69-J"];
+    const diagnostics: SolverOutcomeDiagnostics = {
+      outcome: "INPUT_ERROR",
+      raw_status: "INPUT_ERROR",
+      proven_infeasible: false,
+      conflicts: sections.map((section) => ({
+        rule: "COURSE_ELIGIBILITY",
+        severity: "blocker",
+        code: "course_teacher_assignment_blocked",
+        entity_type: "faculty",
+        entity_id: "ZAA",
+        message: "Teacher ZAA is not on the Allowed list for CSE-1151.",
+        conflict_kind: "not_in_allowlist",
+        teacher: "ZAA",
+        course_code: "CSE-1151",
+        section,
+        proven: true,
+      })),
+    };
+
+    renderDiagnostics(diagnostics);
+
+    expect(
+      screen.getAllByTestId("conflict-item-COURSE_ELIGIBILITY"),
+    ).toHaveLength(1);
+    expect(screen.getByText("6 sections: 69-D, 69-E, 69-F, 69-G, 69-H, 69-J")).toBeTruthy();
+    expect(screen.queryByText("Fix in Faculty")).toBeNull();
+    expect(
+      screen.getByRole("link", { name: /Open Eligibility/ }).getAttribute("href"),
+    ).toBe(
+      "/admin/timetable/course-eligibility?faculty=ZAA&course=CSE-1151",
+    );
+    expect(
+      screen.getByRole("button", { name: "Allow ZAA for CSE-1151" }),
+    ).toBeTruthy();
+  });
+
+  it("saves an inline allow rule, keeps the ledger open, and marks the group resolved", async () => {
+    upsertEligibilityRecordMock.mockResolvedValue({});
+    const diagnostics: SolverOutcomeDiagnostics = {
+      outcome: "INPUT_ERROR",
+      raw_status: "INPUT_ERROR",
+      conflicts: [
+        {
+          rule: "COURSE_ELIGIBILITY",
+          severity: "blocker",
+          code: "course_teacher_assignment_blocked",
+          entity_type: "faculty",
+          entity_id: "ZAA",
+          message: "Teacher ZAA is not on the Allowed list for CSE-1151.",
+          conflict_kind: "not_in_allowlist",
+          teacher: "ZAA",
+          course_code: "CSE-1151",
+          section: "69-D",
+          proven: true,
+        },
+      ],
+    };
+    renderDiagnostics(diagnostics);
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow ZAA for CSE-1151" }));
+
+    await waitFor(() => {
+      expect(upsertEligibilityRecordMock).toHaveBeenCalledWith(
+        {
+          acronym: "ZAA",
+          course_code: "CSE-1151",
+          is_eligible: true,
+          priority: null,
+          preferred_sections: [],
+          section_constraint_mode: "none",
+        },
+        true,
+      );
+    });
+    expect(await screen.findByText("Resolved")).toBeTruthy();
+    expect(screen.getByTestId("solver-conflict-ledger")).toBeTruthy();
+  });
+
+  it("confirms and saves all distinct allowlist pairs in one action", async () => {
+    upsertEligibilityRecordMock.mockResolvedValue({});
+    const diagnostics: SolverOutcomeDiagnostics = {
+      outcome: "INPUT_ERROR",
+      raw_status: "INPUT_ERROR",
+      conflicts: [
+        ["ZAA", "CSE-1151", "69-D"],
+        ["ZAA", "CSE-1151", "69-E"],
+        ["FBM", "CSE-1151", "69-D"],
+      ].map(([teacher, course_code, section]) => ({
+        rule: "COURSE_ELIGIBILITY",
+        severity: "blocker",
+        code: "course_teacher_assignment_blocked",
+        entity_type: "faculty",
+        entity_id: teacher!,
+        message: `${teacher} is not on the Allowed list for ${course_code}.`,
+        conflict_kind: "not_in_allowlist",
+        teacher: teacher!,
+        course_code: course_code!,
+        section: section!,
+        proven: true,
+      })),
+    };
+    renderDiagnostics(diagnostics);
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow All Flagged (2)" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Allow All Flagged" }),
+    );
+
+    await waitFor(() => {
+      expect(upsertEligibilityRecordMock).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "All eligibility conflicts resolved — click Run CP-SAT Solver to continue.",
+      );
+    });
+    expect(screen.getAllByText("Resolved")).toHaveLength(2);
+  });
+
+  it("offers a differentiated unblock action for explicitly blocked pairs", () => {
+    const diagnostics: SolverOutcomeDiagnostics = {
+      outcome: "INPUT_ERROR",
+      raw_status: "INPUT_ERROR",
+      conflicts: [
+        {
+          rule: "COURSE_ELIGIBILITY",
+          severity: "blocker",
+          code: "course_teacher_assignment_blocked",
+          entity_type: "faculty",
+          entity_id: "ZAA",
+          message: "Teacher ZAA is blocked from teaching CSE-1151.",
+          conflict_kind: "blocked",
+          teacher: "ZAA",
+          course_code: "CSE-1151",
+          section: "69-D",
+          proven: true,
+        },
+      ],
+    };
+    renderDiagnostics(diagnostics);
+
+    expect(
+      screen.getByRole("button", { name: "Unblock & Allow" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: /Open Eligibility/ }).getAttribute("href"),
+    ).toBe(
+      "/admin/timetable/course-eligibility?faculty=ZAA&course=CSE-1151",
+    );
   });
 });

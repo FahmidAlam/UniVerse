@@ -1,13 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "@/components/ui/CommandPalette";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { AcademicTimetableMatrix } from "@/features/routine/components/AcademicTimetableMatrix";
 import { CommitteeDaySheetView } from "@/features/routine/components/CommitteeDaySheetView";
+import { UploadRoutineTab } from "@/features/routine/components/UploadRoutineTab";
 import type { PeriodDefinition } from "@/features/admin/services/settingsService";
 import type { RoutineRow } from "@/features/routine/types";
+import * as timetableEngineService from "@/features/routine/services/timetableEngineService";
 import { useRoutineOperationsStore } from "@/features/routine/store/routineOperationsStore";
 
 vi.mock("@/features/auth/AuthProvider", () => ({
@@ -90,6 +92,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   useRoutineOperationsStore.getState().clearWorkbook();
 });
 
@@ -158,5 +161,128 @@ describe("rendered routine dynamic periods", () => {
     expect(paletteText).toContain("Batches & Sections");
     expect(paletteText).toContain("Workbench");
     expect(paletteText).not.toMatch(/\b(?:STAGED|GATED)\b/);
+  });
+
+  it("shows non-clash blocking counters and their workbook row details", async () => {
+    vi.spyOn(
+      timetableEngineService,
+      "buildDevPreviewParsedWorkbook",
+    ).mockResolvedValue({
+      rows: [
+        {
+          ...rows[0]!,
+          id: "upload-blocked-slot",
+          day: "Friday",
+          subject_code: "CSE-1101",
+          teacher_code: "AAA",
+          teachers: ["AAA"],
+          room: "ROOM-1",
+          batch: "66",
+          section: "A",
+          time_start: "11:50:00",
+          time_end: "12:50:00",
+        },
+      ],
+      service_rows: [],
+      warnings: [],
+      stats: {
+        meetings: 1,
+        service_meetings: 0,
+        total_meetings: 1,
+        cohorts: 1,
+        teachers: 1,
+        days: 1,
+        sheets_parsed: 1,
+      },
+      validation: {
+        ok: false,
+        teacher_clashes: 0,
+        cohort_clashes: 0,
+        room_clashes: 0,
+        blocked_period_violations: 1,
+        invalid_time_slots: 1,
+        details: {
+          blocked_period_violations: [
+            {
+              day: "Friday",
+              time_start: "13:10:00",
+              time_end: "14:10:00",
+              subject_code: "CSE-1101",
+              batch: "66",
+              section: "A",
+              teacher: "AAA",
+              room: "ROOM-1",
+              source_row: 12,
+              reason: "Friday Jummah / blocked time window",
+            },
+          ],
+          invalid_time_slots: [
+            {
+              day: "Friday",
+              time_start: "not-a-time",
+              time_end: "14:10:00",
+              subject_code: "CSE-1201",
+              batch: "66",
+              section: "B",
+              teacher: "BBB",
+              room: "ROOM-2",
+              source_row: 13,
+              reason: "Invalid, reversed, or out-of-range time slot.",
+            },
+          ],
+        },
+      },
+      detected_format: "UniVerse day sheets",
+      sheet_names: ["Friday"],
+      detected_periods: [],
+      detected_break: null,
+      detected_semester: "Fall-2026",
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <MemoryRouter>
+            <UploadRoutineTab />
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    const input = screen.getByTestId(
+      "upload-routine-file-input",
+    ) as HTMLInputElement;
+    const file = new File(["routine"], "Friday_Routine.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.click(screen.getByTestId("parse-workbook-btn"));
+
+    await screen.findByTestId("upload-validation-blocker");
+    expect(screen.getByTestId("upload-publish-btn").hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(
+      screen.getByTestId(
+        "upload-blocking-counter-blocked_period_violations",
+      ).textContent,
+    ).toContain("Blocked Period Violations: 1");
+    expect(
+      screen.getByTestId("upload-blocking-counter-invalid_time_slots").textContent,
+    ).toContain("Invalid Time Slots: 1");
+
+    fireEvent.click(screen.getByTestId("upload-validation-details-toggle"));
+    expect(
+      screen.getByTestId(
+        "upload-validation-row-blocked_period_violations-0-0",
+      ).textContent,
+    ).toContain("Excel row 12");
+    expect(
+      screen.getByTestId("upload-validation-row-invalid_time_slots-0-0")
+        .textContent,
+    ).toContain("CSE-1201");
   });
 });

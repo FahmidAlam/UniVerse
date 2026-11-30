@@ -16,6 +16,7 @@ from typing import Any
 from ortools.sat.python import cp_model
 
 import domain
+from ingest import normalize_course_code
 from room_policy import (
     classify_lab_kind,
     is_cse_course,
@@ -185,6 +186,7 @@ def make_conflict(
     proven: bool,
     severity: str = "blocker",
     suggested_route: str | None = None,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "rule": rule,
@@ -195,6 +197,7 @@ def make_conflict(
         "message": message,
         "suggested_route": suggested_route or ROUTE_BY_ENTITY.get(entity_type, "/admin/scheduling"),
         "proven": bool(proven),
+        **(context or {}),
     }
 
 
@@ -202,13 +205,16 @@ def effective_physics_codes(cfg: dict[str, Any]) -> set[str]:
     codes: set[str] = set()
     policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
     if policy is not None:
-        codes.update(str(c).strip().upper() for c in policy.physics_lab_course_codes if str(c).strip())
+        codes.update(normalize_course_code(c) for c in policy.physics_lab_course_codes if normalize_course_code(c))
     for c_code in cfg.get("physics_lab_course_codes") or ():
-        if str(c_code).strip():
-            codes.add(str(c_code).strip().upper())
+        normalized = normalize_course_code(c_code)
+        if normalized:
+            codes.add(normalized)
     for c_code, c_meta in (cfg.get("courses_catalog") or {}).items():
         if isinstance(c_meta, dict) and c_meta.get("is_physics_lab"):
-            codes.add(str(c_code).strip().upper())
+            normalized = normalize_course_code(c_code)
+            if normalized:
+                codes.add(normalized)
     return codes
 
 
@@ -302,8 +308,16 @@ def offering_room_pool(
 
 def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     """Enrich offerings with Gate C catalogs and R12/R13 session counts without mutating source bytes."""
-    courses_catalog: dict[str, dict[str, Any]] = cfg.get("courses_catalog") or {}
-    course_room_overrides: dict[str, str] = cfg.get("course_room_overrides") or {}
+    courses_catalog = {
+        normalize_course_code(code): metadata
+        for code, metadata in (cfg.get("courses_catalog") or {}).items()
+        if normalize_course_code(code)
+    }
+    course_room_overrides = {
+        normalize_course_code(code): value
+        for code, value in (cfg.get("course_room_overrides") or {}).items()
+        if normalize_course_code(code)
+    }
     sections_catalog: dict[tuple[str, str], dict[str, Any]] = cfg.get("sections_catalog") or {}
     policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
     physics_codes = effective_physics_codes(cfg)
@@ -315,7 +329,8 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
 
     changed = False
     for o in offerings:
-        code = str(o.get("code") or "").strip().upper()
+        code = normalize_course_code(o.get("code"))
+        o["code"] = code
         cat = courses_catalog.get(code)
         explicit_pool = parse_room_pool_override(course_room_overrides.get(code))
         if explicit_pool is None and cat:
@@ -528,8 +543,6 @@ def check_presolve_inputs(
     offerings = dataset.get("offerings") or []
     physics_codes = effective_physics_codes(cfg)
     eligibility = cfg.get("eligibility") or {}
-    eligible_by_teacher = eligibility.get("eligible") or {}
-    eligibility_declared = eligibility.get("declared") or set()
     allowed_by_course = eligibility.get("allowed_by_course") or {}
     blocked_by_course = eligibility.get("blocked_by_course") or {}
     section_rules = eligibility.get("section_rules") or {}
@@ -552,7 +565,20 @@ def check_presolve_inputs(
             ):
                 assigned_teachers[clean_t] = max(1, int(o.get("required_sessions") or 1))
 
-    def eligibility_conflict(code: str, cohort: str, teacher: str, reason: str) -> None:
+    def eligibility_conflict(
+        code: str,
+        cohort: str,
+        teacher: str,
+        reason: str,
+        conflict_kind: str | None = None,
+    ) -> None:
+        context: dict[str, Any] = {
+            "teacher": teacher,
+            "course_code": code,
+            "section": cohort,
+        }
+        if conflict_kind:
+            context["conflict_kind"] = conflict_kind
         conflicts.append(
             make_conflict(
                 rule="COURSE_ELIGIBILITY",
@@ -561,7 +587,8 @@ def check_presolve_inputs(
                 entity_id=teacher,
                 message=reason,
                 proven=True,
-                suggested_route="/admin/timetable/eligibility",
+                suggested_route="/admin/timetable/course-eligibility",
+                context=context,
             )
         )
 
@@ -586,24 +613,16 @@ def check_presolve_inputs(
                     teacher,
                     f"Teacher {teacher} is blocked from teaching {code} "
                     f"(assigned to section {cohort}).",
-                )
-            elif teacher in eligibility_declared and code not in eligible_by_teacher.get(
-                teacher, set()
-            ):
-                eligibility_conflict(
-                    code,
-                    cohort,
-                    teacher,
-                    f"Teacher {teacher} is not Allowed to teach {code} "
-                    f"(assigned to section {cohort}).",
+                    conflict_kind="blocked",
                 )
             elif allowed and teacher not in allowed:
                 eligibility_conflict(
                     code,
                     cohort,
                     teacher,
-                    f"Only allowed faculty may teach {code}; teacher {teacher} "
-                    f"is assigned to section {cohort} but is not on its Allowed list.",
+                    f"Teacher {teacher} is not on the Allowed list for {code} "
+                    f"(assigned to section {cohort}).",
+                    conflict_kind="not_in_allowlist",
                 )
 
         required_teachers = {
@@ -645,6 +664,7 @@ def check_presolve_inputs(
                 required_teacher,
                 f"Teacher {required_teacher} is blocked from {code} and "
                 f"cannot be required for section {cohort}.",
+                conflict_kind="blocked",
             )
         elif required_teacher not in allowed:
             eligibility_conflict(
@@ -653,6 +673,7 @@ def check_presolve_inputs(
                 required_teacher,
                 f"Teacher {required_teacher} must teach {code} in required "
                 f"section {cohort}, but is not marked Allowed for this course.",
+                conflict_kind="not_in_allowlist",
             )
         elif required_teacher not in teacher_profiles:
             eligibility_conflict(

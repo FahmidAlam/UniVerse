@@ -259,6 +259,15 @@ def test_reversed_clocks_and_pending_marker_parity():
     assert rev["rows"][0]["time_start"] == "11:10:00"
     assert rev["rows"][0]["time_end"] == "00:15:00"
     assert rev["validation"]["invalid_time_slots"] == 1
+    invalid_detail = rev["validation"]["details"]["invalid_time_slots"][0]
+    assert invalid_detail["day"] == "Sunday"
+    assert invalid_detail["subject_code"] == "CSE-1101"
+    assert invalid_detail["batch"] == "66"
+    assert invalid_detail["section"] == "66-B+C"
+    assert invalid_detail["teacher"] == "SYN"
+    assert invalid_detail["room"] == "ROOM-1"
+    assert invalid_detail["source_row"] == 3
+    assert invalid_detail["reason"]
     assert rev["validation"]["ok"] is False
 
     pending = parse_rendered.parse_rendered_workbook(_day("09:00-10:00AM", teacher="FACULTY-PENDING"))
@@ -302,6 +311,12 @@ def test_room_aliases_footer_unavailable_rooms_and_cycle_guard():
     )
     assert unavail["validation"]["unavailable_room_assignments"] == 1
     assert unavail["validation"]["ok"] is False
+    unavailable_detail = unavail["validation"]["details"][
+        "unavailable_room_assignments"
+    ][0]
+    assert unavailable_detail["subject_code"] == "CSE-1101"
+    assert unavailable_detail["source_row"] == 2
+    assert unavailable_detail["reason"]
 
     # TBA rooms never collide with each other
     tba_wb = _pair("A", "B", first_room="TBA", second_room="TBA", second_teacher="OTHER")
@@ -383,6 +398,102 @@ def test_friday_omitted_p4_keeps_global_period_indices_and_detects_real_p4():
     )
     assert p4_result["rows"][0]["period"] == 4
     assert p4_result["validation"]["blocked_period_violations"] == 1
+
+
+def test_friday_four_periods_before_break_uses_sheet_clocks_for_jummah_validation():
+    headers = {
+        "D": "08:50-09:50",
+        "E": "09:50-10:50",
+        "F": "10:50-11:50",
+        "G": "11:50-12:50",
+        "H": "12:50-14:10",
+        "I": "14:10-15:10",
+        "J": "15:10-16:10",
+        "K": "19:00-20:20",
+    }
+    workbook = _day_sheet_workbook(
+        {
+            "Friday": (
+                headers,
+                {
+                    "G": "CSE-1101 AAA ROOM-1",
+                    "H": "BREAK",
+                    "I": "CSE-1201 BBB ROOM-2",
+                    "J": "CSE-1301 CCC ROOM-3",
+                    "K": "CSE-1401 DDD ROOM-4",
+                },
+            )
+        }
+    )
+    config = {
+        "friday_no_p4": True,
+        "periods": [
+            {
+                "idx": index,
+                "col": col,
+                "start": "08:00",
+                "end": "09:00",
+            }
+            for index, col in enumerate(("D", "E", "F", "G", "I", "J", "K"), start=1)
+        ],
+    }
+
+    result = parse_rendered.parse_rendered_workbook(workbook, config=config)
+
+    friday_rows = [row for row in result["rows"] if row["day"] == "Friday"]
+    assert [(row["period"], row["time_start"], row["time_end"]) for row in friday_rows] == [
+        (4, "11:50:00", "12:50:00"),
+        (5, "14:10:00", "15:10:00"),
+        (6, "15:10:00", "16:10:00"),
+        (7, "19:00:00", "20:20:00"),
+    ]
+    assert result["detected_break"] == {
+        "after_period_index": 4,
+        "label": "12:50–14:10",
+        "col_letter": "H",
+    }
+    assert result["validation"]["blocked_period_violations"] == 0
+    assert result["validation"]["invalid_time_slots"] == 0
+    assert result["validation"]["ok"] is True
+
+
+def test_friday_class_overlapping_jummah_window_has_structured_blocking_detail():
+    headers = {
+        "D": "08:50-09:50",
+        "E": "09:50-10:50",
+        "F": "10:50-11:50",
+        "G": "12:50-13:10",
+        "H": "13:10-14:10",
+    }
+    workbook = _day_sheet_workbook(
+        {
+            "Friday": (
+                headers,
+                {
+                    "G": "BREAK",
+                    "H": "CSE-1101 AAA ROOM-1",
+                },
+            )
+        }
+    )
+
+    result = parse_rendered.parse_rendered_workbook(
+        workbook, config={"friday_no_p4": True}
+    )
+
+    assert result["validation"]["blocked_period_violations"] == 1
+    assert result["validation"]["ok"] is False
+    detail = result["validation"]["details"]["blocked_period_violations"][0]
+    assert detail["day"] == "Friday"
+    assert detail["time_start"] == "13:10:00"
+    assert detail["time_end"] == "14:10:00"
+    assert detail["subject_code"] == "CSE-1101"
+    assert detail["batch"] == "66"
+    assert detail["section"] == "66-A"
+    assert detail["teacher"] == "AAA"
+    assert detail["room"] == "ROOM-1"
+    assert detail["source_row"] == 6
+    assert detail["reason"]
 
 
 def test_spaced_hyphen_course_code_in_schedule_cell_is_parsed():
@@ -603,6 +714,17 @@ def test_dynamic_four_before_break_schedule_metadata_footer_and_clash_details():
         assert detail["day"] == "Sunday"
         assert detail["start_time"] == "08:30:00"
         assert detail["end_time"] == "09:30:00"
+        assert detail["reason"]
+        for row_key in ("first_row", "second_row"):
+            row_detail = detail[row_key]
+            assert row_detail["day"] == "Sunday"
+            assert row_detail["subject_code"]
+            assert row_detail["batch"]
+            assert row_detail["section"]
+            assert row_detail["teacher"]
+            assert row_detail["room"]
+            assert row_detail["source_row"] is not None
+            assert row_detail["reason"]
         assert detail["first_row"]["course"]
         assert detail["first_row"]["section"] == "66-A"
         assert detail["first_row"]["teacher"]

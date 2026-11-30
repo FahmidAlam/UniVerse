@@ -282,6 +282,14 @@ export function GenerateRoutineTab({
     () => summarizeCourseRoomPools(classifiedCourses),
     [classifiedCourses],
   );
+  const serviceOnlyOfferingCount = useMemo(
+    () =>
+      scannedWorkbookCourses.reduce(
+        (total, course) => total + course.serviceOfferingCount,
+        0,
+      ),
+    [scannedWorkbookCourses],
+  );
 
   const facultyDiff = useMemo(
     () =>
@@ -1397,7 +1405,7 @@ export function GenerateRoutineTab({
       />
 
       {/* Course Room-Pool Preflight Strip */}
-      {courseRoomPoolSummary.total > 0 && (
+      {(courseRoomPoolSummary.total > 0 || serviceOnlyOfferingCount > 0) && (
         <MagicCard
           intensity="subtle"
           className="observatory-sheen rounded-[var(--r-card)] border border-[var(--border-default)] bg-[var(--bg-surface)]"
@@ -1453,8 +1461,18 @@ export function GenerateRoutineTab({
                     data-testid="borderline-courses-pill"
                     className="ml-0.5 text-[11px]"
                   >
-                    {courseRoomPoolSummary.needsReviewCount} GED/borderline course
-                    {courseRoomPoolSummary.needsReviewCount === 1 ? "" : "s"} — Review
+                    {courseRoomPoolSummary.needsReviewCount} course
+                    {courseRoomPoolSummary.needsReviewCount === 1 ? "" : "s"} need review
+                  </Badge>
+                )}
+                {serviceOnlyOfferingCount > 0 && (
+                  <Badge
+                    tone="neutral"
+                    data-testid="service-only-offerings-pill"
+                    className="ml-0.5 text-[11px]"
+                  >
+                    {serviceOnlyOfferingCount} service-only offering
+                    {serviceOnlyOfferingCount === 1 ? "" : "s"} excluded
                   </Badge>
                 )}
               </div>
@@ -1471,7 +1489,7 @@ export function GenerateRoutineTab({
             </div>
 
             {/* 6px Proportional Multi-Segment Composition Bar */}
-            <div
+            {courseRoomPoolSummary.total > 0 && <div
               aria-hidden="true"
               data-testid="course-pool-composition-bar"
               className="flex h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
@@ -1508,7 +1526,7 @@ export function GenerateRoutineTab({
                   className="h-full bg-[var(--ink-muted)] transition-all"
                 />
               )}
-            </div>
+            </div>}
           </section>
         </MagicCard>
       )}

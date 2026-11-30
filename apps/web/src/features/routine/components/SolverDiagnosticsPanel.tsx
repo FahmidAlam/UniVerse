@@ -9,9 +9,15 @@ import {
   SlidersHorizontal,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { upsertEligibilityRecord } from "@/features/admin/services/eligibilityService";
+import { useAuth } from "@/features/auth/AuthProvider";
 import type {
   ResolvedFacultyOffDay,
   SolverConflictItem,
@@ -25,6 +31,7 @@ const ROUTE_CTA_LABELS: Record<string, string> = {
   "/admin/timetable/rooms": "Fix in Rooms",
   "/admin/timetable/batches": "Fix in Batches",
   "/admin/timetable/courses": "Fix in Courses",
+  "/admin/timetable/course-eligibility": "Open Eligibility",
   "/admin/scheduling": "Open Policy Studio",
   "/admin/timetable/settings": "Fix in Settings",
 };
@@ -33,6 +40,16 @@ function resolveConflictRoute(conflict: SolverConflictItem): {
   to: string;
   label: string;
 } {
+  if (conflict.rule === "COURSE_ELIGIBILITY") {
+    const search = new URLSearchParams();
+    if (conflict.teacher) search.set("faculty", conflict.teacher);
+    if (conflict.course_code) search.set("course", conflict.course_code);
+    const query = search.toString();
+    return {
+      to: `/admin/timetable/course-eligibility${query ? `?${query}` : ""}`,
+      label: "Open Eligibility",
+    };
+  }
   if (conflict.suggested_route && ROUTE_CTA_LABELS[conflict.suggested_route]) {
     return {
       to: conflict.suggested_route,
@@ -53,6 +70,52 @@ function resolveConflictRoute(conflict: SolverConflictItem): {
     default:
       return { to: "/admin/scheduling", label: "Open Policy Studio" };
   }
+}
+
+interface ConflictGroup {
+  key: string;
+  conflict: SolverConflictItem;
+  sections: string[];
+}
+
+function groupConflicts(conflicts: readonly SolverConflictItem[]): ConflictGroup[] {
+  const grouped = new Map<string, ConflictGroup>();
+  conflicts.forEach((conflict, index) => {
+    if (
+      conflict.rule !== "COURSE_ELIGIBILITY" ||
+      !conflict.teacher ||
+      !conflict.course_code
+    ) {
+      grouped.set(`item-${index}`, {
+        key: `item-${index}`,
+        conflict,
+        sections: [],
+      });
+      return;
+    }
+
+    const key = JSON.stringify([
+      conflict.teacher.toUpperCase(),
+      conflict.course_code.toUpperCase(),
+      conflict.conflict_kind ?? "",
+    ]);
+    const existing = grouped.get(key);
+    if (existing) {
+      if (conflict.section && !existing.sections.includes(conflict.section)) {
+        existing.sections.push(conflict.section);
+      }
+    } else {
+      grouped.set(key, {
+        key,
+        conflict,
+        sections: conflict.section ? [conflict.section] : [],
+      });
+    }
+  });
+  return Array.from(grouped.values()).map((group) => ({
+    ...group,
+    sections: group.sections.sort((a, b) => a.localeCompare(b)),
+  }));
 }
 
 interface OutcomeBannerMeta {
@@ -143,9 +206,22 @@ export function SolverDiagnosticsPanel({
   diagnostics: SolverOutcomeDiagnostics;
   className?: string;
 }) {
+  const { isDevPreview } = useAuth();
+  const queryClient = useQueryClient();
   const meta = getOutcomeMeta(diagnostics.outcome, diagnostics);
   const StatusIcon = meta.Icon;
   const conflicts = diagnostics.conflicts ?? [];
+  const conflictGroups = useMemo(() => groupConflicts(conflicts), [conflicts]);
+  const notAllowlistedGroups = conflictGroups.filter(
+    ({ conflict }) =>
+      conflict.rule === "COURSE_ELIGIBILITY" &&
+      conflict.conflict_kind === "not_in_allowlist" &&
+      Boolean(conflict.teacher && conflict.course_code),
+  );
+  const [resolvedEligibilityKeys, setResolvedEligibilityKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [allowAllDialogOpen, setAllowAllDialogOpen] = useState(false);
   const soft = diagnostics.soft_metrics ?? null;
   const resolvedOffDays: ResolvedFacultyOffDay[] =
     diagnostics.resolved_faculty_off_days ??
@@ -160,6 +236,107 @@ export function SolverDiagnosticsPanel({
   const showSoftScorecard =
     soft !== null &&
     (diagnostics.outcome === "OPTIMAL" || diagnostics.outcome === "FEASIBLE");
+
+  const invalidateEligibilityBaseline = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: ["admin-timetable-eligibility"],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      }),
+    ]);
+  };
+
+  const eligibilityFixMutation = useMutation({
+    mutationFn: async (group: ConflictGroup) => {
+      const { conflict } = group;
+      if (!conflict.teacher || !conflict.course_code) {
+        throw new Error("This eligibility conflict is missing its teacher or course.");
+      }
+      await upsertEligibilityRecord(
+        {
+          acronym: conflict.teacher,
+          course_code: conflict.course_code,
+          is_eligible: true,
+          priority: null,
+          preferred_sections: [],
+          section_constraint_mode: "none",
+        },
+        isDevPreview,
+      );
+    },
+    onSuccess: async (_saved, group) => {
+      setResolvedEligibilityKeys((previous) =>
+        new Set(previous).add(group.key),
+      );
+      await invalidateEligibilityBaseline();
+      toast.success(
+        `Allowed ${group.conflict.teacher} for ${group.conflict.course_code}.`,
+      );
+    },
+    onError: (error) => {
+      toast.error(
+        error instanceof Error ? error.message : "Could not update eligibility.",
+      );
+    },
+  });
+
+  const allowAllMutation = useMutation({
+    mutationFn: async (groups: readonly ConflictGroup[]) => {
+      const results = await Promise.all(
+        groups.map(async (group) => {
+          const { teacher, course_code: courseCode } = group.conflict;
+          if (!teacher || !courseCode) {
+            return { key: group.key, error: "Missing teacher or course." };
+          }
+          try {
+            await upsertEligibilityRecord(
+              {
+                acronym: teacher,
+                course_code: courseCode,
+                is_eligible: true,
+                priority: null,
+                preferred_sections: [],
+                section_constraint_mode: "none",
+              },
+              isDevPreview,
+            );
+            return { key: group.key, error: null };
+          } catch (error) {
+            return {
+              key: group.key,
+              error:
+                error instanceof Error ? error.message : "Eligibility save failed.",
+            };
+          }
+        }),
+      );
+      return results;
+    },
+    onSuccess: async (results) => {
+      const succeeded = results.filter((result) => result.error === null);
+      const failed = results.filter((result) => result.error !== null);
+      setResolvedEligibilityKeys((previous) => {
+        const next = new Set(previous);
+        succeeded.forEach((result) => next.add(result.key));
+        return next;
+      });
+      if (succeeded.length > 0) await invalidateEligibilityBaseline();
+      setAllowAllDialogOpen(false);
+      if (failed.length > 0) {
+        toast.error(
+          `${failed.length} eligibility rule(s) could not be saved: ${failed
+            .map((result) => result.error)
+            .join(" ")}`,
+        );
+      } else {
+        toast.success(
+          "All eligibility conflicts resolved — click Run CP-SAT Solver to continue.",
+        );
+      }
+    },
+  });
 
   return (
     <div
@@ -218,7 +395,7 @@ export function SolverDiagnosticsPanel({
       </div>
 
       {/* Actionable D6 Conflict Ledger */}
-      {conflicts.length > 0 && (
+      {conflictGroups.length > 0 && (
         <div
           data-testid="solver-conflict-ledger"
           className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
@@ -228,17 +405,37 @@ export function SolverDiagnosticsPanel({
               Actionable Policy &amp; Conflict Ledger
             </span>
             <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
-              {conflicts.length} item(s)
+              {conflictGroups.length} item(s)
             </span>
+            {notAllowlistedGroups.length > 1 && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={allowAllMutation.isPending || eligibilityFixMutation.isPending}
+                onClick={() => setAllowAllDialogOpen(true)}
+              >
+                Allow All Flagged ({notAllowlistedGroups.length})
+              </Button>
+            )}
           </div>
 
           <ul className="divide-y divide-[var(--border-subtle)]">
-            {conflicts.map((conflict, idx) => {
+            {conflictGroups.map((group) => {
+              const { conflict } = group;
               const route = resolveConflictRoute(conflict);
               const isBlocker = conflict.severity === "blocker";
+              const isEligibility =
+                conflict.rule === "COURSE_ELIGIBILITY" &&
+                Boolean(conflict.teacher && conflict.course_code);
+              const isResolved = resolvedEligibilityKeys.has(group.key);
+              const canInlineFix =
+                isEligibility &&
+                (conflict.conflict_kind === "not_in_allowlist" ||
+                  conflict.conflict_kind === "blocked");
               return (
                 <li
-                  key={`${conflict.rule}-${conflict.code}-${conflict.entity_id}-${idx}`}
+                  key={group.key}
                   data-testid={`conflict-item-${conflict.rule}`}
                   className="flex flex-wrap items-start justify-between gap-3 px-3.5 py-3 text-[12.5px]"
                 >
@@ -250,6 +447,12 @@ export function SolverDiagnosticsPanel({
                       <Badge tone="neutral" mono>
                         {conflict.proven ? "Proven Conflict" : "Diagnostic Hint"}
                       </Badge>
+                      {isResolved && (
+                        <Badge tone="lab" className="inline-flex items-center gap-1">
+                          <CheckCircle size={12} aria-hidden="true" />
+                          Resolved
+                        </Badge>
+                      )}
                       {conflict.entity_id && (
                         <span className="font-mono-tabular text-[12px] font-semibold text-[var(--ink-primary)]">
                           {conflict.entity_id}
@@ -259,21 +462,58 @@ export function SolverDiagnosticsPanel({
                     <p className="leading-[1.45] text-[var(--ink-secondary)]">
                       {conflict.message}
                     </p>
+                    {group.sections.length > 0 && (
+                      <p
+                        data-testid={`conflict-sections-${conflict.teacher}-${conflict.course_code}`}
+                        className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]"
+                      >
+                        {group.sections.length} section
+                        {group.sections.length === 1 ? "" : "s"}:{" "}
+                        {group.sections.join(", ")}
+                      </p>
+                    )}
                   </div>
 
-                  <Link
-                    to={route.to}
-                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:bg-[var(--surface-hover)]"
-                  >
-                    <span>{route.label}</span>
-                    <ArrowRight size={13} aria-hidden="true" />
-                  </Link>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {canInlineFix && !isResolved && (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        disabled={
+                          eligibilityFixMutation.isPending ||
+                          allowAllMutation.isPending
+                        }
+                        onClick={() => eligibilityFixMutation.mutate(group)}
+                      >
+                        {conflict.conflict_kind === "blocked"
+                          ? "Unblock & Allow"
+                          : `Allow ${conflict.teacher} for ${conflict.course_code}`}
+                      </Button>
+                    )}
+                    <Link
+                      to={route.to}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] no-underline hover:bg-[var(--surface-hover)]"
+                    >
+                      <span>{route.label}</span>
+                      <ArrowRight size={13} aria-hidden="true" />
+                    </Link>
+                  </div>
                 </li>
               );
             })}
           </ul>
         </div>
       )}
+      <ConfirmDialog
+        open={allowAllDialogOpen}
+        onOpenChange={setAllowAllDialogOpen}
+        title={`Allow ${notAllowlistedGroups.length} flagged teacher-course pairs?`}
+        description="This saves an Allowed eligibility rule for each flagged teacher and course. Your uploaded workbook remains loaded; run the solver again after the saves complete."
+        confirmLabel="Allow All Flagged"
+        isPending={allowAllMutation.isPending}
+        onConfirm={() => allowAllMutation.mutate(notAllowlistedGroups)}
+      />
 
       {/* Soft Optimization Scorecard (Strictly separated from hard compliance) */}
       {showSoftScorecard && soft && (

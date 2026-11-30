@@ -1,5 +1,6 @@
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
+import { normalizeCourseCode } from "@/core/utils/courseCode";
 
 export type SectionConstraintMode = "none" | "preferred" | "required";
 
@@ -96,6 +97,7 @@ function normalizeEligibilityRecord(
 ): CourseEligibilityRecord {
   return {
     ...(row as unknown as CourseEligibilityRecord),
+    course_code: normalizeCourseCode(row.course_code),
     preferred_sections: Array.isArray(row.preferred_sections)
       ? normalizePreferredSections(
           row.preferred_sections.filter(
@@ -134,10 +136,6 @@ function legacyEligibilityPayload(payload: EligibilityWritePayload) {
     is_eligible: payload.is_eligible,
     priority: payload.priority,
   };
-}
-
-function normalizeCourseCode(raw: string): string {
-  return raw.trim().toUpperCase().replace(/\s*-\s*/g, "-");
 }
 
 function isSuggestedCourseCode(code: string): boolean {

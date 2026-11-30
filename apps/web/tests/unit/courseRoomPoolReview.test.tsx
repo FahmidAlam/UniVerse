@@ -141,6 +141,93 @@ describe("Course Room-Pool Preflight Scanner & Review Modal", () => {
     expect(summary.needsReviewCount).toBe(5);
   });
 
+  it("normalizes course codes, excludes blank-section references, and separates service rows", () => {
+    const scanned = scanCoursesFromDistributionRows([
+      makeOfferingRow({
+        id: "spaced-4116-a",
+        courseCode: "CSE -4116",
+        section: "A",
+        courseTitle: "Algorithms",
+      }),
+      makeOfferingRow({
+        id: "spaced-4116-b",
+        courseCode: "CSE- 4116",
+        section: "B",
+        courseTitle: "Algorithms",
+      }),
+      makeOfferingRow({
+        id: "space-code-project",
+        courseCode: "CSE 515",
+        section: "C",
+        courseTitle: "Project I",
+        credit: 2,
+      }),
+      makeOfferingRow({
+        id: "blank-reference",
+        courseCode: "MAT-2151/MAT-2251",
+        section: "",
+      }),
+      makeOfferingRow({
+        id: "service-only",
+        batch: "Architecture",
+        section: "",
+        courseCode: "GED-1122",
+      }),
+      makeOfferingRow({
+        id: "msc-header",
+        batch: "M.Sc-6+7",
+        section: "",
+        courseCode: "PHY-2171",
+      }),
+      makeOfferingRow({
+        id: "retake-header",
+        batch: "Retake-DLD",
+        section: "",
+        courseCode: "CSE-1271",
+      }),
+    ]);
+
+    expect(scanned.map((course) => course.code)).toEqual([
+      "CSE-4116",
+      "CSE-515",
+      "GED-1122",
+    ]);
+    expect(scanned.find((course) => course.code === "CSE-4116")?.sectionCount).toBe(2);
+    expect(scanned.find((course) => course.code === "GED-1122")).toMatchObject({
+      sectionCount: 0,
+      serviceOfferingCount: 1,
+    });
+
+    const classified = classifyScannedCourses(scanned, [
+      {
+        id: "catalog-4116",
+        code: "CSE-4116",
+        title: "Algorithms",
+        department_id: null,
+        dept_code: "CSE",
+        credit: 3,
+        class_type: "theory",
+        is_service: false,
+        is_physics_lab: false,
+        default_weekly_sessions: null,
+        is_active: true,
+        notes: null,
+        created_at: "2026-11-20T00:00:00Z",
+        updated_at: "2026-11-20T00:00:00Z",
+      },
+    ]);
+    expect(classified.map((course) => course.code)).toEqual([
+      "CSE-4116",
+      "CSE-515",
+    ]);
+    expect(classified[0]?.catalogRecord?.id).toBe("catalog-4116");
+    expect(classified[1]).toMatchObject({
+      roomPool: "theory",
+      needsReview: true,
+      reviewReason: "Project/thesis course — confirm room pool",
+    });
+  });
+
   it("filters borderline courses, applies inline override, and saves to catalog_courses", async () => {
     const scanned = scanCoursesFromDistributionRows(FALL_2026_GED_ROWS);
     const classified = classifyScannedCourses(scanned, []);
