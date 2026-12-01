@@ -58,10 +58,22 @@ function resolvePeriodIdx(
   );
   if (exact) return exact.idx;
 
-  if (typeof row.period === "number" && Number.isFinite(row.period)) {
+  if (
+    typeof row.period === "number" &&
+    Number.isFinite(row.period) &&
+    periods.some((period) => period.idx === row.period)
+  ) {
     return row.period;
   }
-  return null;
+
+  const startMin = ClockTime.toMinutes(row.time_start);
+  if (startMin === null) return null;
+  const containing = periods.find((period) => {
+    const ps = ClockTime.toMinutes(period.start);
+    const pe = ClockTime.toMinutes(period.end);
+    return ps !== null && pe !== null && startMin >= ps && startMin < pe;
+  });
+  return containing?.idx ?? null;
 }
 
 function isLabCourse(row: RoutineRow): boolean {
@@ -92,6 +104,7 @@ export function CommitteeDaySheetView({
   activeDay,
   onSelectDay,
   blockedPeriods,
+  fridayJummahPeriod,
   onInspectSlot,
   onQuickAdd,
   canEdit,
@@ -106,6 +119,7 @@ export function CommitteeDaySheetView({
   activeDay: string;
   onSelectDay: (day: string) => void;
   blockedPeriods: Record<string, number[]>;
+  fridayJummahPeriod?: number | null;
   onInspectSlot: (row: RoutineRow) => void;
   onQuickAdd: (prefill: Partial<RoutineRow>) => void;
   canEdit: boolean;
@@ -398,7 +412,13 @@ export function CommitteeDaySheetView({
                         const cellRows =
                           daySlotLookup.get(`${cohort.key}::${period.idx}`) ??
                           [];
-                        const isBlocked = dayBlockedSet.has(period.idx);
+                        const isJummahSlot =
+                          activeDay === "Friday" &&
+                          fridayJummahPeriod !== null &&
+                          fridayJummahPeriod !== undefined &&
+                          period.idx === fridayJummahPeriod;
+                        const isBlocked =
+                          dayBlockedSet.has(period.idx) || isJummahSlot;
                         return (
                           <Fragment key={period.idx}>
                             {idx === breakColumnIndex && rowIdx === 0 && (
@@ -422,37 +442,10 @@ export function CommitteeDaySheetView({
                             <td
                               className={cn(
                                 "border-l border-[var(--border-subtle)] p-1 align-top",
-                                isBlocked && "hatch-blocked",
+                                isBlocked && cellRows.length === 0 && "hatch-blocked",
                               )}
                             >
-                              {isBlocked && cellRows.length === 0 ? (
-                                <div className="px-1.5 py-2 text-center font-mono-tabular text-[10px] font-semibold tracking-[0.06em] uppercase">
-                                  Jummah
-                                </div>
-                              ) : cellRows.length === 0 ? (
-                                canEdit ? (
-                                  <button
-                                    type="button"
-                                    aria-label={`Add slot for ${cohort.batch}-${cohort.section} P${period.idx}`}
-                                    onClick={() =>
-                                      onQuickAdd({
-                                        day: activeDay,
-                                        time_start: period.start,
-                                        time_end: period.end,
-                                        batch: cohort.batch,
-                                        section: cohort.section,
-                                        semester: cohort.semester,
-                                        is_service: cohort.isService,
-                                      })
-                                    }
-                                    className="print:hidden h-[38px] w-full rounded-[4px] border border-transparent text-[11px] text-transparent transition-colors hover:border-dashed hover:border-[var(--border-control)] hover:text-[var(--ink-muted)]"
-                                  >
-                                    +
-                                  </button>
-                                ) : (
-                                  <div className="h-[38px]" />
-                                )
-                              ) : (
+                              {cellRows.length > 0 ? (
                                 <div className="space-y-1">
                                   {cellRows.map((slot) => (
                                     <button
@@ -474,6 +467,31 @@ export function CommitteeDaySheetView({
                                     </button>
                                   ))}
                                 </div>
+                              ) : isBlocked ? (
+                                <div className="px-1.5 py-2 text-center font-mono-tabular text-[10px] font-semibold tracking-[0.06em] uppercase">
+                                  {isJummahSlot ? "Jummah" : "Blocked"}
+                                </div>
+                              ) : canEdit ? (
+                                <button
+                                  type="button"
+                                  aria-label={`Add slot for ${cohort.batch}-${cohort.section} P${period.idx}`}
+                                  onClick={() =>
+                                    onQuickAdd({
+                                      day: activeDay,
+                                      time_start: period.start,
+                                      time_end: period.end,
+                                      batch: cohort.batch,
+                                      section: cohort.section,
+                                      semester: cohort.semester,
+                                      is_service: cohort.isService,
+                                    })
+                                  }
+                                  className="print:hidden h-[38px] w-full rounded-[4px] border border-transparent text-[11px] text-transparent transition-colors hover:border-dashed hover:border-[var(--border-control)] hover:text-[var(--ink-muted)]"
+                                >
+                                  +
+                                </button>
+                              ) : (
+                                <div className="h-[38px]" />
                               )}
                             </td>
                           </Fragment>

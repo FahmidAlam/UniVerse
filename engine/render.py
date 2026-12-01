@@ -112,6 +112,20 @@ GRID_COLS = [2, 3] + SESSION_COLS
 _THIN = Side(style="thin", color="FF000000")
 _THICK = Side(style="thick", color="FF000000")
 
+_FONT_FAMILY = "Calibri"
+_BANNER_FONT = Font(name=_FONT_FAMILY, size=12, bold=True, color="FF000000")
+_HEADER_FONT = Font(name=_FONT_FAMILY, size=11, bold=True, color="FF000000")
+_BODY_FONT = Font(name=_FONT_FAMILY, size=10, bold=False, color="FF000000")
+_COHORT_FONT = Font(name=_FONT_FAMILY, size=10, bold=False, color="FF000000")
+_SUMMARY_TITLE_FONT = Font(name=_FONT_FAMILY, size=13, bold=True, color="FF000000")
+_SUMMARY_HEADER_FONT = Font(name=_FONT_FAMILY, size=11, bold=True, color="FF000000")
+_SUMMARY_BODY_FONT = Font(name=_FONT_FAMILY, size=10, bold=False, color="FF000000")
+_SUMMARY_WARN_FONT = Font(name=_FONT_FAMILY, size=10, bold=True, color="FF991B1B")
+_CENTER = Alignment(horizontal="center", vertical="center", wrap_text=False)
+_HEADER_ALIGN = Alignment(horizontal="center", vertical="center", wrap_text=True)
+_LEFT_INDENT = Alignment(horizontal="left", vertical="center", indent=1)
+_BLANK_FILL = PatternFill(fill_type=None)
+
 
 def _break_column(config: dict) -> int:
     settings = config.get("settings") if isinstance(config.get("settings"), dict) else {}
@@ -231,6 +245,7 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
         raise ValueError('Period column overlaps Batch/Section or the template break column')
     grid_cols = sorted((set(GRID_COLS) | set(pcol.values())) - {break_col})
     teaching_cols = sorted(set(pcol.values()))
+    max_grid_col = max(grid_cols + [break_col, 11])
     # A later term may add a period beyond the original D:K grid. Clear every
     # configured column as well, otherwise the copied template can add classes
     # that were never scheduled by the solver.
@@ -272,9 +287,18 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
                 f"Move the furniture down in the template, or reduce the "
                 f"number of sections.")
 
-        _clear_break_merges(ws, config, last_data)
-        _write_day_banner(ws, resolved_semester)
-        _write_period_headers(ws, day, config)
+        _clear_break_merges(
+            ws, config, max(last_data, DATA_LAST_ROW), max_grid_col=max_grid_col
+        )
+        _write_day_banner(ws, resolved_semester, max_col=max_grid_col)
+        _write_period_headers(
+            ws,
+            day,
+            config,
+            grid_cols=grid_cols,
+            session_cols=teaching_cols,
+            max_grid_col=max_grid_col,
+        )
         _normalize_live_formatting(ws, last_data, grid_cols=grid_cols)
 
         for rr in range(DATA_FIRST_ROW, last_data + 1):
@@ -317,21 +341,22 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
         if last_data >= DATA_FIRST_ROW:
             _rebuild_break_column(ws, day, last_data, last_data, config)
 
+        _apply_day_column_widths(ws, teaching_cols=teaching_cols, break_col=break_col)
         _clear_below_routine(ws, last_data)
 
         # Place TBA explanatory legend below routine on the first day sheet (Sunday)
         if day == first_day and has_tba and last_data >= DATA_FIRST_ROW:
-            from openpyxl.styles import Alignment, Font
             legend_row = last_data + 2
             ws.row_dimensions[legend_row].hidden = False
             ws.row_dimensions[legend_row].height = 20
             cell = ws.cell(row=legend_row, column=2,
                            value="TBA = To Be Announced (Faculty not yet assigned).")
-            cell.font = Font(name="Times New Roman", size=11, bold=True, color="FF000000")
+            cell.font = Font(name=_FONT_FAMILY, size=10, bold=True, color="FF000000")
             cell.alignment = Alignment(vertical="center", horizontal="left")
 
     _rebuild_student_day_off_sheet(wb, cohorts, rows, config, resolved_semester)
     _rebuild_teacher_day_off_sheet(wb, rows, config, resolved_semester)
+    _restyle_room_acronym_sheet(wb)
     _strip_legacy_scaffolding(wb)
     if source_contract is not None:
         source_hash = source_contract['source_sha256']
@@ -349,46 +374,42 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
 def _normalize_live_formatting(
     ws, data_last: int, grid_cols: list[int] | None = None
 ) -> None:
-    """Force every cell of the live cohort block back to plain black-on-white.
+    """Force every cell of the live cohort block to clean uniform sans-serif styling.
 
-    Nothing in this engine has ever set a font or a fill — the renderer writes
-    `cell.value` and nothing else. The red classes in the generated routine
-    came entirely from the template: 27 cells inside the cohort grid carry an
-    explicit red font (Sunday H45/F48/F58, Thursday F48/F49/F53/F59, ...) and
-    three carry a green or yellow fill, all of them leftover hand annotation
-    from the Summer-2025 workbook this template was cloned from. Whatever class
-    the solver happened to place at those coordinates inherited the colour and
-    appeared to mean something. It never did.
-
-    Clearing `.value` does not clear formatting, so the colour has to be reset
-    explicitly. Only anomalies are touched: a font keeps its name, size and
-    weight and only loses a non-black colour, and a fill is reset only when it
-    is neither white nor empty.
+    Template sheets carry leftover giant 60pt BREAK fonts in Column G, explicit
+    red hand-annotation fonts, and Calibri/Times New Roman mixes. Explicitly
+    resetting font, alignment, fill, and row height across every active grid
+    column prevents any template bleed when `break_col` moves dynamically.
     """
     from copy import copy
 
     from openpyxl.cell.cell import MergedCell
-    from openpyxl.styles import Font, PatternFill
 
-    white = PatternFill(fill_type="solid", start_color="FFFFFFFF",
-                        end_color="FFFFFFFF")
     for rr in range(DATA_FIRST_ROW, data_last + 1):
+        ws.row_dimensions[rr].height = 18.5
         for cc in grid_cols or GRID_COLS:
             cell = ws.cell(row=rr, column=cc)
             if isinstance(cell, MergedCell):
                 continue
-            f = cell.font
-            rgb = f.color.rgb if (f.color and f.color.type == "rgb") else None
-            if isinstance(rgb, str) and rgb.upper() not in ("FF000000", "00000000"):
-                nf = copy(f)
-                nf.color = Font(color="FF000000").color
-                cell.font = nf
-            fill = cell.fill
-            frgb = (fill.fgColor.rgb
-                    if (fill.patternType == "solid" and fill.fgColor
-                        and fill.fgColor.type == "rgb") else None)
-            if isinstance(frgb, str) and frgb.upper() not in ("FFFFFFFF", "00000000"):
-                cell.fill = copy(white)
+            cell.font = copy(_COHORT_FONT if cc in (2, 3) else _BODY_FONT)
+            cell.alignment = copy(_CENTER)
+            cell.fill = copy(_BLANK_FILL)
+
+
+def _apply_day_column_widths(
+    ws,
+    *,
+    teaching_cols: list[int],
+    break_col: int,
+) -> None:
+    """Keep Batch/Section, active teaching period columns, and Break cleanly sized."""
+    ws.column_dimensions["B"].width = 9.5
+    ws.column_dimensions["C"].width = 12.0
+    for col in teaching_cols:
+        col_letter = openpyxl.utils.get_column_letter(col)
+        ws.column_dimensions[col_letter].width = 29.0
+    break_letter = openpyxl.utils.get_column_letter(break_col)
+    ws.column_dimensions[break_letter].width = 16.0
 
 
 def _cohort_capacity(ws) -> int:
@@ -566,166 +587,174 @@ def _set_header_value(ws, row: int, col: int, text: str | None) -> None:
     cell.value = text
 
 
-def _write_period_headers(ws, day: str, config: dict) -> None:
-    """Rewrite row 2's configured period labels and computed break.
+def _write_period_headers(
+    ws,
+    day: str,
+    config: dict,
+    *,
+    grid_cols: list[int] | None = None,
+    session_cols: list[int] | None = None,
+    max_grid_col: int = 11,
+) -> None:
+    """Rewrite row 2's configured period labels and computed break with crisp uniform styling.
 
-    Clear excluded/blocked labels so copied seasonal headers cannot survive.
-    Batch/Section headers are left as-is.
-
-    Which periods are in-person and which are blocked on a given day come from
-    the normalized config, so the header matches whatever the solver was
-    actually allowed to use. `friday_no_p4` is honoured only as a fallback for
-    callers that pass a raw, un-normalized config.
+    Every active in-person teaching period column always renders its bold,
+    centered clock header on every day (including Friday, where a Jummah-blocked
+    slot displays its clock header cleanly with empty data cells below).
     """
+    from copy import copy
+    from openpyxl.cell.cell import MergedCell
+
     excluded = config.get("excluded_periods")
     if excluded is None:
         excluded = {7}
-    blocked = config.get("blocked_periods")
-    if blocked is None:
-        blocked = {"Friday": {4}} if config.get("friday_no_p4", True) else {}
-    day_blocked = set(blocked.get(day, ()))
     break_col = _break_column(config)
-    for col in {BREAK_COL, break_col} | {
-            openpyxl.utils.column_index_from_string(p['col']) for p in config['periods']}:
+    in_person = sorted(
+        (p for p in config["periods"] if int(p["idx"]) not in excluded),
+        key=lambda p: int(p["idx"]),
+    )
+
+    cols_to_clear = {BREAK_COL, break_col} | {
+        openpyxl.utils.column_index_from_string(p["col"]) for p in config["periods"]
+    }
+    for col in cols_to_clear:
         _set_header_value(ws, HEADER_ROW, col, None)
 
-    in_person = sorted((p for p in config["periods"]
-                        if int(p["idx"]) not in excluded),
-                       key=lambda p: int(p["idx"]))
-    day_periods = [p for p in in_person if int(p["idx"]) not in day_blocked]
-    for p in day_periods:
+    _set_header_value(ws, HEADER_ROW, 2, "Batch")
+    _set_header_value(ws, HEADER_ROW, 3, "Section")
+
+    for p in in_person:
         col = openpyxl.utils.column_index_from_string(p["col"])
         _set_header_value(ws, HEADER_ROW, col, _period_label(p["start"], p["end"]))
 
     before_break = [
-        p for p in day_periods
+        p for p in in_person
         if openpyxl.utils.column_index_from_string(p["col"]) < break_col
     ]
     after_break = [
-        p for p in day_periods
+        p for p in in_person
         if openpyxl.utils.column_index_from_string(p["col"]) > break_col
     ]
     if before_break and after_break:
         a = before_break[-1]
         b = after_break[0]
         if a["end"] != b["start"]:
-            _set_header_value(ws, HEADER_ROW, break_col,
-                              _period_label(a["end"], b["start"]))
+            _set_header_value(
+                ws, HEADER_ROW, break_col, _period_label(a["end"], b["start"])
+            )
         else:
             _set_header_value(ws, HEADER_ROW, break_col, "Break")
     else:
         _set_header_value(ws, HEADER_ROW, break_col, "Break")
 
+    columns = grid_cols or GRID_COLS
+    sessions = session_cols or SESSION_COLS
+    ws.row_dimensions[HEADER_ROW].height = 22.0
+    ws.row_dimensions[HEADER_ROW].hidden = False
+    for col in range(2, max_grid_col + 1):
+        cell = ws.cell(row=HEADER_ROW, column=col)
+        if isinstance(cell, MergedCell):
+            continue
+        cell.font = copy(_HEADER_FONT)
+        cell.alignment = copy(_HEADER_ALIGN)
+        cell.fill = copy(_BLANK_FILL)
+        if col == break_col:
+            left, right = _THIN, _THIN
+        elif col in columns:
+            left, right = _vertical_sides(col, columns, sessions)
+        else:
+            left, right = _THIN, _THIN
+        cell.border = Border(left=left, right=right, top=_THICK, bottom=_THICK)
+
 
 def _break_span(day: str, config: dict) -> int:
-    """How many columns the BREAK block covers on this day.
-
-    The template ships Friday's break pre-merged across G:H because the
-    department historically did not teach Friday period 4, whose column is H.
-    The renderer used to hard-code that as `if day == "Friday"`. Once per-day
-    blocked periods became admin-editable, the two could disagree — and when
-    Friday P4 IS taught the renderer did not merely draw the wrong thing, it
-    aborted the whole job with `'MergedCell' object attribute 'value' is
-    read-only`, because it tried to write a class into a merged cell.
-
-    So the span is derived from the configuration instead: the column beside
-    the break is absorbed into it only when no period the solver may actually
-    use on this day occupies that column.
-    """
-    excluded = config.get("excluded_periods") or set()
-    blocked = config.get("blocked_periods") or {}
-    day_blocked = set(blocked.get(day, ()))
-    break_col = _break_column(config)
-    for pr in config.get("periods", []):
-        idx = int(pr["idx"])
-        if idx in excluded or idx in day_blocked:
-            continue
-        if openpyxl.utils.column_index_from_string(pr["col"]) == break_col + 1:
-            return 1
-    return 2
+    """Break column occupies a single dedicated column across every day sheet."""
+    return 1
 
 
-def _clear_break_merges(ws, config: dict, data_last: int) -> None:
-    """Drop every merge over the break columns, header row included.
+def _clear_break_merges(
+    ws,
+    config: dict,
+    data_last: int,
+    *,
+    max_grid_col: int = 12,
+) -> None:
+    """Drop every merge in the schedule grid (B..max_grid_col, header..data_last) before rendering.
 
-    Must run BEFORE any class or header is written: the template's Friday
-    sheet arrives with G2:H2 and a full-height G:H block already merged, and
-    writing into a merged cell raises.
+    Unmerging the full grid up front ensures no template `G:H` Friday merge or
+    Col `G` `BREAK` vertical merges ever survive when `break_col` moves dynamically.
     """
     break_col = _break_column(config)
+    right_bound = max(max_grid_col, break_col + 1, 12)
     for m in list(ws.merged_cells.ranges):
-        if (any(m.max_col >= col and m.min_col <= col + 1 for col in {BREAK_COL, break_col})
-                and m.min_row >= HEADER_ROW and m.min_row <= data_last):
+        if (
+            m.max_col >= 2
+            and m.min_col <= right_bound
+            and m.max_row >= HEADER_ROW
+            and m.min_row <= data_last
+        ):
             ws.unmerge_cells(str(m))
 
 
 def _rebuild_break_column(ws, day: str, last_data: int,
                           data_last: int = DATA_LAST_ROW,
                           config: dict | None = None) -> None:
-    """Re-merge the vertical BREAK block to span only the used data rows
-    (3..last_data), so its letters always fit the visible table no matter the
-    cohort count. The template ships the column merged for the full capacity;
-    this shrinks it to the live size. Style is copied from the template's
-    existing break cell.
-
-    Width comes from `_break_span`, i.e. from the configured periods, not from
-    the day's name.
-    """
+    """Render the vertical BREAK column cleanly in the active `break_col`."""
     from copy import copy
 
     from openpyxl.cell.cell import MergedCell
-    span = _break_span(day, config or {})
     break_col = _break_column(config or {})
-    end_col = break_col + span - 1
 
-    src = ws.cell(DATA_FIRST_ROW, break_col)
-    font, align, fill, border = (copy(src.font), copy(src.alignment),
-                                 copy(src.fill), copy(src.border))
     for m in list(ws.merged_cells.ranges):
-        if (m.max_col >= break_col and m.min_col <= end_col
+        if (m.max_col >= break_col and m.min_col <= break_col
                 and DATA_FIRST_ROW <= m.min_row <= data_last):
             ws.unmerge_cells(str(m))
     for r in range(DATA_FIRST_ROW, data_last + 1):
-        for c in range(break_col, end_col + 1):
-            cell = ws.cell(r, c)
-            if not isinstance(cell, MergedCell):
-                cell.value = None
+        cell = ws.cell(r, break_col)
+        if not isinstance(cell, MergedCell):
+            cell.value = None
 
-    def _style(cell, text, top=None, bottom=None):
-        """Style one BREAK block.
-
-        Borders are set explicitly rather than copied wholesale from the
-        template's break cell. That cell is G3 — the top-left of the table —
-        so it carries a THICK TOP, and copying it onto every letter block
-        stamped a heavy line at the start of each block (rows 14, 25, 36 and
-        47 on a 55-cohort routine), cutting across the middle of batches 65,
-        62 and 60. The break column is one continuous column visually: only
-        its outer edges are heavy, and the letter boundaries inside it draw
-        nothing at all.
-        """
-        cell.font, cell.alignment = copy(font), copy(align)
-        cell.fill = copy(fill)
-        cell.border = Border(left=border.left, right=border.right,
-                             top=top, bottom=bottom)
-        cell.value = text
-
-    if span > 1:
-        # Wide enough to spell the word out horizontally on one row.
-        ws.merge_cells(start_row=DATA_FIRST_ROW, start_column=break_col,
-                       end_row=last_data, end_column=end_col)
-        _style(ws.cell(DATA_FIRST_ROW, break_col), "BREAK",
-               top=_THICK, bottom=_THICK)
-        return
     letters = "BREAK"
     size = max(1, (last_data - DATA_FIRST_ROW + 1) // len(letters))
     start = DATA_FIRST_ROW
     for i, ch in enumerate(letters):
         end = last_data if i == len(letters) - 1 else min(last_data, start + size - 1)
-        ws.merge_cells(start_row=start, start_column=break_col,
-                       end_row=end, end_column=break_col)
-        _style(ws.cell(start, break_col), ch,
-               top=_THICK if start == DATA_FIRST_ROW else None,
-               bottom=_THICK if end == last_data else None)
+        if end > start:
+            ws.merge_cells(
+                start_row=start,
+                start_column=break_col,
+                end_row=end,
+                end_column=break_col,
+            )
+        band_len = end - start + 1
+        break_font = Font(
+            name=_FONT_FAMILY,
+            size=48 if band_len >= 4 else 24,
+            bold=True,
+            color="FF000000",
+        )
+        anchor = ws.cell(start, break_col)
+        anchor.value = ch
+        anchor.font = copy(break_font)
+        anchor.alignment = copy(_CENTER)
+        anchor.fill = copy(_BLANK_FILL)
+        anchor.border = Border(
+            left=_THIN,
+            right=_THIN,
+            top=_THICK if start == DATA_FIRST_ROW else None,
+            bottom=_THICK if end == last_data else None,
+        )
+        for r in range(start + 1, end + 1):
+            merged_cell = ws.cell(r, break_col)
+            merged_cell.font = copy(break_font)
+            merged_cell.alignment = copy(_CENTER)
+            merged_cell.fill = copy(_BLANK_FILL)
+            merged_cell.border = Border(
+                left=_THIN,
+                right=_THIN,
+                top=None,
+                bottom=_THICK if r == last_data else None,
+            )
         start = end + 1
         if start > last_data:
             break
@@ -817,39 +846,41 @@ def _apply_cohort_borders(ws, groups: list[dict], n_cohorts: int,
             cell.border = Border(left=left, right=right, top=top, bottom=bottom)
 
 
-def _write_day_banner(ws, semester_label: str) -> None:
-    """Write the uniform 3-line institutional banner at row 1 (A1:K1) on every day sheet."""
+def _write_day_banner(ws, semester_label: str, *, max_col: int = 11) -> None:
+    """Write the uniform 3-line institutional banner at row 1 (A1:max_col) on every day sheet."""
+    from copy import copy
     from openpyxl.cell.cell import MergedCell
 
+    end_col = max(11, max_col)
     for m in list(ws.merged_cells.ranges):
         if m.min_row <= 1 <= m.max_row:
             ws.unmerge_cells(str(m))
-    for col in range(1, 12):
+    for col in range(1, end_col + 1):
         cell = ws.cell(row=1, column=col)
         if not isinstance(cell, MergedCell):
             cell.value = None
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=11)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=end_col)
     banner = ws.cell(row=1, column=1)
     banner.value = (
         "Leading University\n"
         "Department of Computer Science & Engineering\n"
         f"Class Routine, {semester_label}"
     )
-    banner.font = Font(name="Times New Roman", size=12, bold=True, color="FF000000")
+    banner.font = copy(_BANNER_FONT)
     banner.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    banner.fill = copy(_BLANK_FILL)
     ws.row_dimensions[1].height = 60.75
     ws.row_dimensions[1].hidden = False
 
 
 def _clear_summary_sheet(ws, max_cols: int = 15) -> None:
     """Completely wipe template rows, merges, fills, borders, and tables on a summary sheet."""
+    from copy import copy
     from openpyxl.cell.cell import MergedCell
 
     for m in list(ws.merged_cells.ranges):
         ws.unmerge_cells(str(m))
-    blank_fill = PatternFill(fill_type=None)
     blank_border = Border()
-    black = Font(color="FF000000").color
     limit = ws.max_row or 1
     width = max(ws.max_column or max_cols, max_cols)
     for r in range(1, limit + 1):
@@ -861,14 +892,76 @@ def _clear_summary_sheet(ws, max_cols: int = 15) -> None:
             if cell.value is not None:
                 cell.value = None
             if cell.fill.patternType is not None:
-                cell.fill = blank_fill
+                cell.fill = copy(_BLANK_FILL)
             b = cell.border
             if any(s is not None and s.style for s in (b.left, b.right, b.top, b.bottom)):
                 cell.border = blank_border
-            f = cell.font
-            rgb = f.color.rgb if (f.color and f.color.type == "rgb") else None
-            if isinstance(rgb, str) and rgb.upper() not in ("FF000000", "00000000"):
-                cell.font = Font(name=f.name or "Times New Roman", size=f.size or 11, color=black)
+            cell.font = copy(_SUMMARY_BODY_FONT)
+
+
+def _autofit_summary_columns(
+    ws,
+    *,
+    header_row: int,
+    last_row: int,
+    min_col: int = 2,
+    max_col: int = 11,
+    min_widths: dict[int, float] | None = None,
+    padding: int = 6,
+) -> None:
+    """Size every summary column dynamically from its header + rendered values."""
+    mins = min_widths or {}
+    for col in range(min_col, max_col + 1):
+        max_len = 0
+        for row_no in range(header_row, last_row + 1):
+            val = ws.cell(row=row_no, column=col).value
+            if val is None:
+                continue
+            text_len = max((len(line) for line in str(val).splitlines()), default=0)
+            if text_len > max_len:
+                max_len = text_len
+        col_letter = openpyxl.utils.get_column_letter(col)
+        ws.column_dimensions[col_letter].width = max(
+            float(mins.get(col, 12)),
+            float(max_len + padding),
+        )
+
+
+def _restyle_room_acronym_sheet(wb) -> None:
+    """Normalize typography and column widths on 'Room Acronym' if present."""
+    from copy import copy
+    from openpyxl.cell.cell import MergedCell
+
+    sheet_name = "Room Acronym"
+    if sheet_name not in wb.sheetnames:
+        return
+    ws = wb[sheet_name]
+    max_row = ws.max_row or 1
+    max_col = min(ws.max_column or 6, 8)
+    for r in range(1, max_row + 1):
+        for c in range(1, max_col + 1):
+            cell = ws.cell(row=r, column=c)
+            if isinstance(cell, MergedCell) or cell.value is None:
+                continue
+            is_bold = bool(cell.font and cell.font.bold)
+            size = 11 if (r <= 3 or is_bold) else 10
+            cell.font = Font(
+                name=_FONT_FAMILY,
+                size=size,
+                bold=is_bold or r <= 3,
+                color="FF000000",
+            )
+            if cell.alignment is None or cell.alignment.vertical is None:
+                cell.alignment = copy(_LEFT_INDENT)
+    _autofit_summary_columns(
+        ws,
+        header_row=1,
+        last_row=max_row,
+        min_col=2,
+        max_col=max(4, max_col),
+        min_widths={2: 12, 3: 24, 4: 34},
+        padding=6,
+    )
 
 
 def _rebuild_student_day_off_sheet(
@@ -879,24 +972,27 @@ def _rebuild_student_day_off_sheet(
     semester_label: str,
 ) -> None:
     """Rebuild 'Student Day Off' dynamically from current run cohorts & solved rows."""
+    from copy import copy
+
     sheet_name = "Student Day Off"
     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.create_sheet(title=sheet_name)
     _clear_summary_sheet(ws)
 
     ws.merge_cells(start_row=2, start_column=2, end_row=2, end_column=11)
     title_cell = ws.cell(row=2, column=2, value=f"Student Class Days — {semester_label}")
-    title_cell.font = Font(name="Times New Roman", size=13, bold=True, color="FF000000")
-    title_cell.alignment = Alignment(horizontal="center", vertical="center")
+    title_cell.font = copy(_SUMMARY_TITLE_FONT)
+    title_cell.alignment = copy(_CENTER)
     ws.row_dimensions[2].height = 24
 
     headers = ["Batch", "Section", *DAYS, "Off Days"]
     header_fill = PatternFill(fill_type="solid", start_color="FFF1F5F9", end_color="FFF1F5F9")
+    ws.row_dimensions[4].height = 20
     for idx, text in enumerate(headers):
         col = 2 + idx
         c = ws.cell(row=4, column=col, value=text)
-        c.font = Font(name="Times New Roman", size=11, bold=True, color="FF000000")
-        c.alignment = Alignment(horizontal="center", vertical="center")
-        c.fill = header_fill
+        c.font = copy(_SUMMARY_HEADER_FONT)
+        c.alignment = copy(_CENTER)
+        c.fill = copy(header_fill)
         c.border = Border(left=_THIN, right=_THIN, top=_THICK, bottom=_THICK)
 
     days_by_cohort: dict[str, set[str]] = {}
@@ -912,25 +1008,24 @@ def _rebuild_student_day_off_sheet(
     else:
         min_off_days = 2
     warn_fill = PatternFill(fill_type="solid", start_color="FFFCE8E6", end_color="FFFCE8E6")
-    warn_font = Font(name="Times New Roman", size=11, bold=True, color="FF991B1B")
-    body_font = Font(name="Times New Roman", size=11, color="FF000000")
     groups = cohort_groups(cohorts)
     last_of_batch = {g["last"] for g in groups}
 
     for i, cohort in enumerate(cohorts):
         rr = 5 + i
+        ws.row_dimensions[rr].height = 18.5
         batch, _, section = cohort.partition("-")
         bottom = _THICK if (i == len(cohorts) - 1 or i in last_of_batch) else _THIN
         row_border = Border(left=_THIN, right=_THIN, top=_THIN, bottom=bottom)
 
         b_cell = ws.cell(row=rr, column=2, value=_batch_cell(batch))
-        b_cell.font = body_font
-        b_cell.alignment = Alignment(horizontal="center", vertical="center")
+        b_cell.font = copy(_SUMMARY_BODY_FONT)
+        b_cell.alignment = copy(_CENTER)
         b_cell.border = row_border
 
         s_cell = ws.cell(row=rr, column=3, value=section or None)
-        s_cell.font = body_font
-        s_cell.alignment = Alignment(horizontal="center", vertical="center")
+        s_cell.font = copy(_SUMMARY_BODY_FONT)
+        s_cell.alignment = copy(_CENTER)
         s_cell.border = row_border
 
         active_days = days_by_cohort.get(cohort, set())
@@ -940,19 +1035,30 @@ def _rebuild_student_day_off_sheet(
             if not has_class:
                 off_days.append(DAY_SHORT[day])
             d_cell = ws.cell(row=rr, column=4 + d_idx, value=has_class)
-            d_cell.font = body_font
-            d_cell.alignment = Alignment(horizontal="center", vertical="center")
+            d_cell.font = copy(_SUMMARY_BODY_FONT)
+            d_cell.alignment = copy(_CENTER)
             d_cell.border = row_border
 
         summary_text = f"{', '.join(off_days)} ({len(off_days)})" if off_days else "None (0)"
         o_cell = ws.cell(row=rr, column=11, value=summary_text)
-        o_cell.alignment = Alignment(horizontal="center", vertical="center")
+        o_cell.alignment = copy(_LEFT_INDENT)
         o_cell.border = row_border
         if len(off_days) < min_off_days:
-            o_cell.fill = warn_fill
-            o_cell.font = warn_font
+            o_cell.fill = copy(warn_fill)
+            o_cell.font = copy(_SUMMARY_WARN_FONT)
         else:
-            o_cell.font = body_font
+            o_cell.font = copy(_SUMMARY_BODY_FONT)
+
+    last_row = max(4, 4 + len(cohorts))
+    _autofit_summary_columns(
+        ws,
+        header_row=4,
+        last_row=last_row,
+        min_col=2,
+        max_col=11,
+        min_widths={2: 10, 3: 12, 11: 30},
+        padding=6,
+    )
 
     for r in range(5 + len(cohorts), (ws.max_row or 5) + 1):
         ws.row_dimensions[r].hidden = True
@@ -965,24 +1071,27 @@ def _rebuild_teacher_day_off_sheet(
     semester_label: str,
 ) -> None:
     """Rebuild 'Teacher Day Off' dynamically from current run teachers & solved rows."""
+    from copy import copy
+
     sheet_name = "Teacher Day Off"
     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.create_sheet(title=sheet_name)
     _clear_summary_sheet(ws)
 
     ws.merge_cells(start_row=2, start_column=2, end_row=2, end_column=11)
     title_cell = ws.cell(row=2, column=2, value=f"Teacher Off Days — {semester_label}")
-    title_cell.font = Font(name="Times New Roman", size=13, bold=True, color="FF000000")
-    title_cell.alignment = Alignment(horizontal="center", vertical="center")
+    title_cell.font = copy(_SUMMARY_TITLE_FONT)
+    title_cell.alignment = copy(_CENTER)
     ws.row_dimensions[2].height = 24
 
     headers = ["Teacher", *DAYS, "Off Days", "Off Day Names"]
     header_fill = PatternFill(fill_type="solid", start_color="FFF1F5F9", end_color="FFF1F5F9")
+    ws.row_dimensions[4].height = 20
     for idx, text in enumerate(headers):
         col = 2 + idx
         c = ws.cell(row=4, column=col, value=text)
-        c.font = Font(name="Times New Roman", size=11, bold=True, color="FF000000")
-        c.alignment = Alignment(horizontal="center", vertical="center")
-        c.fill = header_fill
+        c.font = copy(_SUMMARY_HEADER_FONT)
+        c.alignment = copy(_CENTER)
+        c.fill = copy(header_fill)
         c.border = Border(left=_THIN, right=_THIN, top=_THICK, bottom=_THICK)
 
     teaching_days: dict[str, set[str]] = {}
@@ -1031,16 +1140,16 @@ def _rebuild_teacher_day_off_sheet(
                 teaching_days.setdefault(code, set())
 
     teachers = sorted(teaching_days.keys())
-    body_font = Font(name="Times New Roman", size=11, color="FF000000")
 
     for i, teacher in enumerate(teachers):
         rr = 5 + i
+        ws.row_dimensions[rr].height = 18.5
         bottom = _THICK if i == len(teachers) - 1 else _THIN
         row_border = Border(left=_THIN, right=_THIN, top=_THIN, bottom=bottom)
 
         t_cell = ws.cell(row=rr, column=2, value=teacher)
-        t_cell.font = body_font
-        t_cell.alignment = Alignment(horizontal="center", vertical="center")
+        t_cell.font = copy(_SUMMARY_BODY_FONT)
+        t_cell.alignment = copy(_CENTER)
         t_cell.border = row_border
 
         active_days = teaching_days[teacher]
@@ -1050,19 +1159,30 @@ def _rebuild_teacher_day_off_sheet(
             if is_off:
                 off_days.append(DAY_SHORT[day])
             d_cell = ws.cell(row=rr, column=3 + d_idx, value=is_off)
-            d_cell.font = body_font
-            d_cell.alignment = Alignment(horizontal="center", vertical="center")
+            d_cell.font = copy(_SUMMARY_BODY_FONT)
+            d_cell.alignment = copy(_CENTER)
             d_cell.border = row_border
 
         cnt_cell = ws.cell(row=rr, column=10, value=len(off_days))
-        cnt_cell.font = body_font
-        cnt_cell.alignment = Alignment(horizontal="center", vertical="center")
+        cnt_cell.font = copy(_SUMMARY_BODY_FONT)
+        cnt_cell.alignment = copy(_CENTER)
         cnt_cell.border = row_border
 
         names_cell = ws.cell(row=rr, column=11, value=", ".join(off_days) if off_days else "None")
-        names_cell.font = body_font
-        names_cell.alignment = Alignment(horizontal="center", vertical="center")
+        names_cell.font = copy(_SUMMARY_BODY_FONT)
+        names_cell.alignment = copy(_LEFT_INDENT)
         names_cell.border = row_border
+
+    last_row = max(4, 4 + len(teachers))
+    _autofit_summary_columns(
+        ws,
+        header_row=4,
+        last_row=last_row,
+        min_col=2,
+        max_col=11,
+        min_widths={2: 12, 10: 12, 11: 36},
+        padding=6,
+    )
 
     for r in range(5 + len(teachers), (ws.max_row or 5) + 1):
         ws.row_dimensions[r].hidden = True

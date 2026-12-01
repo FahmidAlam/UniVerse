@@ -222,6 +222,9 @@ export function PolicyStudioStage({
       void queryClient.invalidateQueries({
         queryKey: ["scheduling-active-policy-snapshot"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
       toast.success(`Saved policy settings v${saved.version}`, {
         description: "Preflight validation should be re-run before generating schedules.",
       });

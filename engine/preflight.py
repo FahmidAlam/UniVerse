@@ -474,14 +474,14 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
                 ),
             ))
 
-    if not policy.friday_no_p4:
+    if policy.friday_jummah_period is None and not policy.friday_no_p4:
         record(_make_check(
             check_id="r15-friday-jummah",
             rule_id="R15",
             category="Friday Jummah Guard",
             status="warning",
-            title="Friday Period 4 Jummah Hard Block Disabled",
-            description="Committee baseline expects Friday Period 4 to remain blocked for Jummah prayer.",
+            title="Friday Jummah Hard Block Disabled",
+            description="Committee baseline expects the Friday Jummah prayer slot to remain blocked.",
         ))
 
     # ── CD1: Distribution rows / pending teachers / un-cached formulas ─────

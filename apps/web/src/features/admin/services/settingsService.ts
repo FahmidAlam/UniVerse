@@ -1,9 +1,14 @@
 import { ClockTime } from "@/core/utils/clockTime";
+import {
+  resolveBreakColumnLayout,
+  resolveMiddayBreak,
+} from "@/core/utils/breakPolicy";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 export const SETTINGS_SELECT_COLUMNS =
   "id, semester_label, working_days, periods, weeks_in_term, fixed_sessions_per_week, friday_no_p4, blocked_periods, online_periods, allow_online_periods, excluded_periods, semester_map, service_scope, weights";
+export const SETTINGS_EXTENDED_SELECT_COLUMNS = `${SETTINGS_SELECT_COLUMNS}, friday_jummah_period`;
 
 export const REGULAR_PERIOD_COLS = ["D", "E", "F", "H", "I", "J", "K"] as const;
 export const ONLINE_SLOT_IDX = 8;
@@ -54,6 +59,7 @@ export interface TimetableSettingsRecord {
   weeks_in_term: number;
   fixed_sessions_per_week: number | null;
   friday_no_p4: boolean;
+  friday_jummah_period?: number | null;
   blocked_periods: Record<string, number[]>;
   online_periods: number[];
   allow_online_periods: boolean;
@@ -105,6 +111,7 @@ export function getDefaultSettings(): TimetableSettingsRecord {
     weeks_in_term: 14,
     fixed_sessions_per_week: 2,
     friday_no_p4: true,
+    friday_jummah_period: 4,
     blocked_periods: { Friday: [4] },
     online_periods: [ONLINE_SLOT_IDX],
     allow_online_periods: false,
@@ -113,6 +120,63 @@ export function getDefaultSettings(): TimetableSettingsRecord {
     service_scope: "resource_only",
     weights: { ...WEIGHT_DEFAULTS },
   };
+}
+
+const JUMMAH_PRAYER_START_MIN = 12 * 60 + 55;
+const JUMMAH_PRAYER_END_MIN = 14 * 60 + 10;
+
+/**
+ * Recommends which regular on-campus period overlaps the Friday Jummah prayer
+ * window (12:55–14:10) most strongly, or `null` when the midday break covers it.
+ */
+export function suggestFridayJummahPeriod(
+  periods: readonly PeriodDefinition[],
+): number | null {
+  const regular = periods
+    .filter((p) => p.idx < ONLINE_SLOT_IDX)
+    .slice()
+    .sort((a, b) => a.idx - b.idx);
+
+  let bestIdx: number | null = null;
+  let bestOverlap = 0;
+
+  for (const period of regular) {
+    const startMin = ClockTime.toMinutes(period.start);
+    const endMin = ClockTime.toMinutes(period.end);
+    if (startMin === null || endMin === null || endMin <= startMin) continue;
+    const overlap =
+      Math.min(endMin, JUMMAH_PRAYER_END_MIN) -
+      Math.max(startMin, JUMMAH_PRAYER_START_MIN);
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap;
+      bestIdx = period.idx;
+    }
+  }
+
+  return bestOverlap > 0 ? bestIdx : null;
+}
+
+export function resolveEffectiveFridayJummahPeriod(
+  settings: Pick<
+    TimetableSettingsRecord,
+    "friday_no_p4" | "friday_jummah_period"
+  >,
+): number | null {
+  if (settings.friday_jummah_period !== undefined) {
+    if (settings.friday_jummah_period === null) return null;
+    if (
+      Number.isInteger(settings.friday_jummah_period) &&
+      settings.friday_jummah_period >= 1 &&
+      settings.friday_jummah_period <= 12
+    ) {
+      // Honor callers that explicitly flip legacy `friday_no_p4` to false without resetting `4`.
+      if (settings.friday_jummah_period === 4 && !settings.friday_no_p4) {
+        return null;
+      }
+      return settings.friday_jummah_period;
+    }
+  }
+  return settings.friday_no_p4 ? 4 : null;
 }
 
 /**
@@ -169,15 +233,33 @@ export function setRegularSlotCount(
     ? [...nextRegular, onlinePeriod]
     : nextRegular;
 
-  const validRegularIds = new Set(nextRegular.map((p) => p.idx));
-  const nextExcluded = settings.excluded_periods.filter(
-    (id) => validRegularIds.has(id) || id >= ONLINE_SLOT_IDX,
+  const validIds = new Set(nextPeriods.map((p) => p.idx));
+  const nextExcluded = settings.excluded_periods.filter((id) =>
+    validIds.has(id),
   );
+  const prunedBlocked: Record<string, number[]> = {};
+  for (const [day, list] of Object.entries(settings.blocked_periods)) {
+    const kept = list.filter((id) => validIds.has(id));
+    if (kept.length > 0) prunedBlocked[day] = kept;
+  }
+
+  let nextJummah = settings.friday_jummah_period;
+  let nextFridayNoP4 = settings.friday_no_p4;
+  let nextBlocked = prunedBlocked;
+  if (nextJummah !== undefined && nextJummah !== null && !validIds.has(nextJummah)) {
+    const suggested = suggestFridayJummahPeriod(nextPeriods);
+    nextBlocked = syncFridayJummahBlock(suggested, prunedBlocked, nextJummah);
+    nextJummah = suggested;
+    nextFridayNoP4 = suggested === 4;
+  }
 
   return {
     ...settings,
     periods: nextPeriods,
     excluded_periods: nextExcluded,
+    blocked_periods: nextBlocked,
+    friday_jummah_period: nextJummah,
+    friday_no_p4: nextFridayNoP4,
   };
 }
 
@@ -211,18 +293,32 @@ export function setOnlineSlotEnabled(
 }
 
 export function syncFridayJummahBlock(
-  fridayNoP4: boolean,
+  jummah: boolean | number | null,
   blocked: Record<string, number[]>,
+  previousJummah?: number | null,
 ): Record<string, number[]> {
   const next: Record<string, number[]> = {};
   for (const [day, list] of Object.entries(blocked)) {
     next[day] = Array.from(new Set(list)).sort((a, b) => a - b);
   }
   const fridaySet = new Set(next.Friday ?? []);
-  if (fridayNoP4) {
-    fridaySet.add(4);
+  if (typeof jummah === "boolean") {
+    if (jummah) {
+      fridaySet.add(4);
+    } else {
+      fridaySet.delete(4);
+    }
   } else {
-    fridaySet.delete(4);
+    if (previousJummah != null && previousJummah !== jummah) {
+      fridaySet.delete(previousJummah);
+    }
+    if (jummah !== 4 && previousJummah === undefined) {
+      // Clear stale default P4 when moving away from legacy P4 or disabling Jummah.
+      fridaySet.delete(4);
+    }
+    if (jummah !== null && Number.isInteger(jummah) && jummah >= 1 && jummah <= 12) {
+      fridaySet.add(jummah);
+    }
   }
   if (fridaySet.size > 0) {
     next.Friday = Array.from(fridaySet).sort((a, b) => a - b);
@@ -289,16 +385,59 @@ function normalizeFetchedSettings(
     if (!Array.isArray(list)) continue;
     const nums = list
       .map((v) => (typeof v === "number" ? v : Number(v)))
-      .filter((v) => Number.isInteger(v) && v >= 1 && v <= 10);
-    if (nums.length > 0) blockedPeriods[day] = Array.from(new Set(nums)).sort();
+      .filter((v) => Number.isInteger(v) && v >= 1 && v <= 12);
+    if (nums.length > 0) {
+      blockedPeriods[day] = Array.from(new Set(nums)).sort((a, b) => a - b);
+    }
   }
 
-  const fridayNoP4 =
-    typeof raw.friday_no_p4 === "boolean"
-      ? raw.friday_no_p4
-      : Boolean(blockedPeriods.Friday?.includes(4));
+  // Preserve decoupled online_periods idx=8 when allow_online_periods is false
+  const resolvedPeriods = periods.length > 0 ? periods : defaults.periods;
 
-  const syncedBlocked = syncFridayJummahBlock(fridayNoP4, blockedPeriods);
+  let fridayJummahPeriod: number | null;
+  let staleLegacyJummah: number | null | undefined;
+  if (Object.prototype.hasOwnProperty.call(raw, "friday_jummah_period")) {
+    const rawJummah = raw.friday_jummah_period;
+    const parsedJummah =
+      rawJummah === null || rawJummah === "" ? null : Number(rawJummah);
+    fridayJummahPeriod =
+      parsedJummah !== null &&
+      Number.isInteger(parsedJummah) &&
+      parsedJummah >= 1 &&
+      parsedJummah <= 12
+        ? parsedJummah
+        : null;
+    staleLegacyJummah = fridayJummahPeriod;
+  } else {
+    const legacyNoP4 =
+      typeof raw.friday_no_p4 === "boolean"
+        ? raw.friday_no_p4
+        : Boolean(blockedPeriods.Friday?.includes(4));
+    const suggested = suggestFridayJummahPeriod(resolvedPeriods);
+    const midday = resolveMiddayBreak(resolvedPeriods);
+    if (legacyNoP4) {
+      fridayJummahPeriod =
+        midday.afterPeriodIdx === 4 && suggested !== null ? suggested : 4;
+      staleLegacyJummah = fridayJummahPeriod !== 4 ? 4 : fridayJummahPeriod;
+    } else if (
+      suggested !== null &&
+      suggested !== 4 &&
+      Boolean(blockedPeriods.Friday?.includes(suggested))
+    ) {
+      fridayJummahPeriod = suggested;
+      staleLegacyJummah = fridayJummahPeriod;
+    } else {
+      fridayJummahPeriod = null;
+      staleLegacyJummah = null;
+    }
+  }
+
+  const fridayNoP4 = fridayJummahPeriod === 4;
+  const syncedBlocked = syncFridayJummahBlock(
+    fridayJummahPeriod,
+    blockedPeriods,
+    staleLegacyJummah,
+  );
 
   const allowOnline = Boolean(raw.allow_online_periods);
   const rawOnline = Array.isArray(raw.online_periods)
@@ -307,8 +446,6 @@ function normalizeFetchedSettings(
         .filter((n) => Number.isInteger(n) && n >= 1 && n <= 10)
     : defaults.online_periods;
 
-  // Preserve decoupled online_periods idx=8 when allow_online_periods is false
-  const resolvedPeriods = periods.length > 0 ? periods : defaults.periods;
   const normalizedOnline =
     allowOnline && rawOnline.length > 0 ? rawOnline : [ONLINE_SLOT_IDX];
 
@@ -358,6 +495,7 @@ function normalizeFetchedSettings(
           ? raw.fixed_sessions_per_week
           : 2,
     friday_no_p4: fridayNoP4,
+    friday_jummah_period: fridayJummahPeriod,
     blocked_periods: syncedBlocked,
     online_periods: normalizedOnline,
     allow_online_periods: allowOnline,
@@ -377,8 +515,19 @@ export function ensureSolverSafePeriods(
   periods: readonly PeriodDefinition[],
 ): PeriodDefinition[] {
   const usedIdx = new Set<number>();
-  const usedCols = new Set<string>(["G"]);
-  const fallbackRegularCols = [...REGULAR_PERIOD_COLS, "M", "N", "O"];
+  const fallbackRegularCols = [
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "M",
+    "N",
+    "O",
+  ];
 
   const repaired = ClockTime.repairSequence(
     periods.map((p) => ({
@@ -388,23 +537,10 @@ export function ensureSolverSafePeriods(
     })),
   );
 
-  return repaired.map((p, i) => {
+  const uniqueNormalized = repaired.map((p, i) => {
     let idx = Number.isInteger(p.idx) && p.idx > 0 ? p.idx : i + 1;
     while (usedIdx.has(idx)) idx += 1;
     usedIdx.add(idx);
-
-    let col = (p.col ?? "").trim().toUpperCase();
-    if (!/^[A-Z]+$/.test(col) || col === "A" || col === "B" || col === "C" || usedCols.has(col)) {
-      if (idx >= ONLINE_SLOT_IDX && !usedCols.has(ONLINE_SLOT_COL)) {
-        col = ONLINE_SLOT_COL;
-      } else {
-        col =
-          fallbackRegularCols.find((c) => !usedCols.has(c)) ??
-          `P${idx}`;
-      }
-    }
-    usedCols.add(col);
-
     const start = ClockTime.toHm(p.start);
     const end = ClockTime.toHm(p.end);
     return {
@@ -412,8 +548,32 @@ export function ensureSolverSafePeriods(
       start,
       end,
       label: `${start}-${end}`,
-      col,
+      col: (p.col ?? "").trim().toUpperCase(),
     };
+  });
+
+  const breakLayout = resolveBreakColumnLayout(uniqueNormalized);
+  const usedCols = new Set<string>(
+    breakLayout.breakCol ? [breakLayout.breakCol] : [],
+  );
+
+  return breakLayout.periods.map((p) => {
+    let col = (p.col ?? "").trim().toUpperCase();
+    if (
+      !/^[A-Z]+$/.test(col) ||
+      col === "A" ||
+      col === "B" ||
+      col === "C" ||
+      usedCols.has(col)
+    ) {
+      if (p.idx >= ONLINE_SLOT_IDX && !usedCols.has(ONLINE_SLOT_COL)) {
+        col = ONLINE_SLOT_COL;
+      } else {
+        col = fallbackRegularCols.find((c) => !usedCols.has(c)) ?? `P${p.idx}`;
+      }
+    }
+    usedCols.add(col);
+    return { ...p, col };
   });
 }
 
@@ -445,6 +605,12 @@ export function toSettingsUpsertPayload(
     );
   }
 
+  const effectiveJummah = resolveEffectiveFridayJummahPeriod(settings);
+  const syncedBlocked = syncFridayJummahBlock(
+    effectiveJummah,
+    settings.blocked_periods,
+  );
+
   return {
     id: 1,
     semester_label: settings.semester_label?.trim()
@@ -454,11 +620,9 @@ export function toSettingsUpsertPayload(
     periods: normalizedPeriods,
     weeks_in_term: settings.weeks_in_term,
     fixed_sessions_per_week: fixed,
-    friday_no_p4: Boolean(settings.friday_no_p4),
-    blocked_periods: syncFridayJummahBlock(
-      settings.friday_no_p4,
-      settings.blocked_periods,
-    ),
+    friday_no_p4: effectiveJummah === 4,
+    friday_jummah_period: effectiveJummah,
+    blocked_periods: syncedBlocked,
     online_periods: settings.allow_online_periods
       ? settings.online_periods.length > 0
         ? settings.online_periods
@@ -472,6 +636,19 @@ export function toSettingsUpsertPayload(
   };
 }
 
+export function isMissingJummahColumnError(err: {
+  code?: string | null;
+  message?: string | null;
+} | null | undefined): boolean {
+  if (!err) return false;
+  const code = (err.code ?? "").toUpperCase();
+  const msg = (err.message ?? "").toLowerCase();
+  return (
+    (code === "42703" || code === "PGRST204" || msg.includes("column")) &&
+    msg.includes("friday_jummah_period")
+  );
+}
+
 let devPreviewSettingsStore: TimetableSettingsRecord = getDefaultSettings();
 
 export async function fetchTimetableSettings(
@@ -481,18 +658,34 @@ export async function fetchTimetableSettings(
     return structuredClone(devPreviewSettingsStore);
   }
 
-  const { data, error } = await supabase
+  const extended = await supabase
+    .from("timetable_settings")
+    .select(SETTINGS_EXTENDED_SELECT_COLUMNS)
+    .eq("id", 1)
+    .maybeSingle();
+
+  if (!extended.error) {
+    return normalizeFetchedSettings(
+      (extended.data as Record<string, unknown> | null) ?? null,
+    );
+  }
+
+  if (!isMissingJummahColumnError(extended.error)) {
+    throw new Error(extended.error.message);
+  }
+
+  const fallback = await supabase
     .from("timetable_settings")
     .select(SETTINGS_SELECT_COLUMNS)
     .eq("id", 1)
     .maybeSingle();
 
-  if (error) {
-    throw new Error(error.message);
+  if (fallback.error) {
+    throw new Error(fallback.error.message);
   }
 
   return normalizeFetchedSettings(
-    (data as Record<string, unknown> | null) ?? null,
+    (fallback.data as Record<string, unknown> | null) ?? null,
   );
 }
 
@@ -507,15 +700,32 @@ export async function saveTimetableSettings(
     return structuredClone(devPreviewSettingsStore);
   }
 
-  const { data, error } = await supabase
+  const extended = await supabase
     .from("timetable_settings")
     .upsert(payload, { onConflict: "id" })
+    .select(SETTINGS_EXTENDED_SELECT_COLUMNS)
+    .single();
+
+  if (!extended.error) {
+    return normalizeFetchedSettings(extended.data as Record<string, unknown>);
+  }
+
+  if (!isMissingJummahColumnError(extended.error)) {
+    throw new Error(extended.error.message);
+  }
+
+  const legacyPayload = { ...payload };
+  delete legacyPayload.friday_jummah_period;
+
+  const fallback = await supabase
+    .from("timetable_settings")
+    .upsert(legacyPayload, { onConflict: "id" })
     .select(SETTINGS_SELECT_COLUMNS)
     .single();
 
-  if (error) {
-    throw new Error(error.message);
+  if (fallback.error) {
+    throw new Error(fallback.error.message);
   }
 
-  return normalizeFetchedSettings(data as Record<string, unknown>);
+  return normalizeFetchedSettings(fallback.data as Record<string, unknown>);
 }

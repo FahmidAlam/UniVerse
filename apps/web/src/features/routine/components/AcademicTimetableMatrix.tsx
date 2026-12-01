@@ -54,6 +54,9 @@ import {
   getDefaultSettings,
   ONLINE_SLOT_IDX,
   partitionPeriods,
+  resolveEffectiveFridayJummahPeriod,
+  suggestFridayJummahPeriod,
+  syncFridayJummahBlock,
   type PeriodDefinition,
 } from "@/features/admin/services/settingsService";
 import { useAuth } from "@/features/auth/AuthProvider";
@@ -205,6 +208,7 @@ export interface AcademicTimetableMatrixProps {
   overridePeriods?: readonly PeriodDefinition[];
   overrideBreakAfterPeriod?: number;
   overrideBreakLabel?: string;
+  overrideFridayJummahPeriod?: number | null;
   semesterLabel?: string;
   /** Whether `routines.teacher_codes text[]` storage is live (Stage 5C Gate D). */
   coTeacherStorageLive?: boolean;
@@ -225,6 +229,7 @@ export function AcademicTimetableMatrix({
   overridePeriods,
   overrideBreakAfterPeriod,
   overrideBreakLabel,
+  overrideFridayJummahPeriod,
   semesterLabel,
   coTeacherStorageLive,
 }: AcademicTimetableMatrixProps = {}) {
@@ -281,7 +286,7 @@ export function AcademicTimetableMatrix({
     searchParams.get("entity") ??
     searchParams.get("teacher") ??
     searchParams.get("room") ??
-    (urlBatch && urlSection ? `${urlBatch}-${urlSection}` : null);
+    (urlBatch && urlSection ? `${urlBatch}|${urlSection}` : null);
   const urlDay = searchParams.get("day");
   const urlSearch = searchParams.get("search");
   const urlFrom = searchParams.get("from");
@@ -594,6 +599,44 @@ export function AcademicTimetableMatrix({
       ? `${middayBreak.start}–${middayBreak.end}`
       : "");
 
+  const resolvedFridayJummahPeriod = useMemo<number | null>(() => {
+    if (overrideFridayJummahPeriod !== undefined) {
+      return overrideFridayJummahPeriod;
+    }
+    if (isOverrideMode) {
+      return suggestFridayJummahPeriod(configuredPeriods);
+    }
+    const configured = settings
+      ? resolveEffectiveFridayJummahPeriod(settings)
+      : 4;
+    if (configured === null) return null;
+    const configuredSlot = configuredPeriods.find((p) => p.idx === configured);
+    const suggested = suggestFridayJummahPeriod(configuredPeriods);
+    if (
+      configuredSlot &&
+      (ClockTime.toMinutes(configuredSlot.end) ?? 0) <= 12 * 60 + 55 &&
+      suggested !== null &&
+      suggested !== configured &&
+      settings?.friday_jummah_period == null
+    ) {
+      return suggested;
+    }
+    return configured;
+  }, [configuredPeriods, isOverrideMode, overrideFridayJummahPeriod, settings]);
+
+  const effectiveBlockedPeriods = useMemo<Record<string, number[]>>(() => {
+    if (isOverrideMode) {
+      return resolvedFridayJummahPeriod !== null
+        ? { Friday: [resolvedFridayJummahPeriod] }
+        : {};
+    }
+    return syncFridayJummahBlock(
+      resolvedFridayJummahPeriod,
+      settings?.blocked_periods ?? {},
+      settings ? resolveEffectiveFridayJummahPeriod(settings) : null,
+    );
+  }, [isOverrideMode, resolvedFridayJummahPeriod, settings]);
+
   const visibleDays = useMemo(() => {
     const baseDays =
       settings?.working_days && settings.working_days.length > 0
@@ -757,11 +800,14 @@ export function AcademicTimetableMatrix({
   });
 
   const isCellBlocked = (day: string, periodIdx: number) => {
-    if (!settings) return false;
-    if (day === "Friday" && periodIdx === 4 && settings.friday_no_p4) {
+    if (
+      day === "Friday" &&
+      resolvedFridayJummahPeriod !== null &&
+      periodIdx === resolvedFridayJummahPeriod
+    ) {
       return true;
     }
-    return Boolean(settings.blocked_periods[day]?.includes(periodIdx));
+    return Boolean(effectiveBlockedPeriods[day]?.includes(periodIdx));
   };
 
   const openQuickAdd = (
@@ -928,8 +974,8 @@ export function AcademicTimetableMatrix({
         {configuredPeriods.map((period) => {
           const isFridayJummah =
             entry.day === "Friday" &&
-            period.idx === 4 &&
-            Boolean(settings?.friday_no_p4);
+            resolvedFridayJummahPeriod !== null &&
+            period.idx === resolvedFridayJummahPeriod;
           const isBlocked = isCellBlocked(entry.day, period.idx);
           const cellKey = `${entry.day}|${entry.groupKey}|${period.idx}`;
           const slots = cellLookup.get(cellKey) ?? [];
@@ -948,22 +994,26 @@ export function AcademicTimetableMatrix({
                 "min-w-[126px] border-l border-[var(--border-subtle)] p-1.5",
                 hasBreakBefore &&
                   "border-l-[3px] border-l-[var(--border-strong)]",
-                isFridayJummah && "slot-conflict",
+                isFridayJummah && slots.length === 0 && "slot-conflict",
               )}
             >
-              {isFridayJummah ? (
+              {slots.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  {slots.map((s, slotIdx) =>
+                    renderSlotButton(
+                      s,
+                      slots.length > 1 || isFridayJummah,
+                      slotIdx,
+                    ),
+                  )}
+                </div>
+              ) : isFridayJummah ? (
                 <div
-                  aria-label="Friday Period 4 Jummah Break — locked"
+                  aria-label={`Friday Period ${period.idx} Jummah Break — locked`}
                   className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-[5px] px-2 py-1.5 text-[11px] font-semibold text-[var(--sem-conflict-ink)]"
                 >
                   <Lock size={13} aria-hidden="true" />
                   <span>Jummah Break</span>
-                </div>
-              ) : slots.length > 0 ? (
-                <div className="flex flex-col gap-1">
-                  {slots.map((s, slotIdx) =>
-                    renderSlotButton(s, slots.length > 1, slotIdx),
-                  )}
                 </div>
               ) : isBlocked ? (
                 <div className="flex min-h-[48px] items-center justify-center rounded-[4px] border border-dashed border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)]/45 px-2 text-[10.5px] font-medium text-[var(--sem-conflict-ink)]">
@@ -1533,7 +1583,8 @@ export function AcademicTimetableMatrix({
                 effectiveDayFilter === "ALL" ? "Sunday" : effectiveDayFilter
               }
               onSelectDay={(day) => setSelectedDay(day)}
-              blockedPeriods={settings?.blocked_periods ?? {}}
+              blockedPeriods={effectiveBlockedPeriods}
+              fridayJummahPeriod={resolvedFridayJummahPeriod}
               onInspectSlot={(row) => setInspector({ kind: "view", row })}
               onQuickAdd={(prefill) =>
                 setInspector({ kind: "quick-add", prefill })
@@ -1554,6 +1605,7 @@ export function AcademicTimetableMatrix({
               >
                 <table
                   aria-label="2D Academic Timetable Matrix"
+                  data-jummah-period={resolvedFridayJummahPeriod ?? "none"}
                   className="w-full border-collapse text-left"
                 >
                   <thead className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">

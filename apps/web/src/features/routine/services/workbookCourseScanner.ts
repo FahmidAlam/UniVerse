@@ -409,6 +409,71 @@ export function scanCoursesFromDistributionRows(
   );
 }
 
+export function scanCoursesFromRowMap(
+  rowMap: Map<number, Map<number, string>>,
+): ScannedWorkbookCourse[] {
+  const headerRowNum = findCourseDistributionHeaderRow(rowMap);
+  const headerRow = rowMap.get(headerRowNum);
+  let batchCol = 0;
+  let sectionCol = 1;
+  let codeCol = 2;
+  let titleCol = 3;
+  let creditCol = 4;
+  let deptCol = 6;
+  let serviceCol: number | null = null;
+
+  if (headerRow) {
+    for (const [colIdx, label] of headerRow.entries()) {
+      const lower = label.toLowerCase();
+      if (lower.startsWith("batch")) batchCol = colIdx;
+      else if (lower.startsWith("section")) sectionCol = colIdx;
+      else if (lower.startsWith("course code")) codeCol = colIdx;
+      else if (lower.startsWith("course title")) titleCol = colIdx;
+      else if (lower.startsWith("credit")) creditCol = colIdx;
+      else if (lower.startsWith("conducting")) deptCol = colIdx;
+      else if (lower.includes("service")) serviceCol = colIdx;
+    }
+  }
+
+  const items: Array<{
+    code: string;
+    title: string;
+    credit: number | null;
+    conductingDept: string | null;
+    cohortKey: string;
+    isService: boolean;
+  }> = [];
+
+  for (const [rowNum, cells] of rowMap.entries()) {
+    if (rowNum <= headerRowNum) continue;
+    const code = cells.get(codeCol)?.trim() ?? "";
+    const batch = cells.get(batchCol)?.trim() ?? "";
+    if (!code || !batch) continue;
+    const section = cells.get(sectionCol)?.trim() ?? "";
+    const explicitService = parseExplicitService(
+      serviceCol === null ? undefined : cells.get(serviceCol),
+    );
+    const isService = explicitService ?? inferServiceOffering(batch, section);
+    if (!section && !isService) continue;
+    const title = cells.get(titleCol)?.trim() || code;
+    const rawCredit = cells.get(creditCol)?.trim() ?? "";
+    const parsedCredit = rawCredit ? Number.parseFloat(rawCredit) : Number.NaN;
+    const credit = Number.isFinite(parsedCredit) ? parsedCredit : null;
+    const conductingDept = cells.get(deptCol)?.trim() || null;
+
+    items.push({
+      code,
+      title,
+      credit,
+      conductingDept,
+      cohortKey: `${batch}-${section}`,
+      isService,
+    });
+  }
+
+  return aggregateCourses(items);
+}
+
 /**
  * Scan unique courses from an uploaded Course Distribution `.xlsx` file.
  * Fails gracefully (returns `[]`) on malformed/unsupported files so it can
@@ -420,68 +485,7 @@ export async function scanCoursesFromXlsxBytes(
   try {
     const rowMap = await parseCourseDistributionXlsxRows(bytes);
     if (!rowMap) return [];
-
-    const headerRowNum = findCourseDistributionHeaderRow(rowMap);
-    const headerRow = rowMap.get(headerRowNum);
-    let batchCol = 0;
-    let sectionCol = 1;
-    let codeCol = 2;
-    let titleCol = 3;
-    let creditCol = 4;
-    let deptCol = 6;
-    let serviceCol: number | null = null;
-
-    if (headerRow) {
-      for (const [colIdx, label] of headerRow.entries()) {
-        const lower = label.toLowerCase();
-        if (lower.startsWith("batch")) batchCol = colIdx;
-        else if (lower.startsWith("section")) sectionCol = colIdx;
-        else if (lower.startsWith("course code")) codeCol = colIdx;
-        else if (lower.startsWith("course title")) titleCol = colIdx;
-        else if (lower.startsWith("credit")) creditCol = colIdx;
-        else if (lower.startsWith("conducting")) deptCol = colIdx;
-        else if (lower.includes("service")) serviceCol = colIdx;
-      }
-    }
-
-    const items: Array<{
-      code: string;
-      title: string;
-      credit: number | null;
-      conductingDept: string | null;
-      cohortKey: string;
-      isService: boolean;
-    }> = [];
-
-    for (const [rowNum, cells] of rowMap.entries()) {
-      if (rowNum <= headerRowNum) continue;
-      const code = cells.get(codeCol)?.trim() ?? "";
-      const batch = cells.get(batchCol)?.trim() ?? "";
-      if (!code || !batch) continue;
-      const section = cells.get(sectionCol)?.trim() ?? "";
-      const explicitService = parseExplicitService(
-        serviceCol === null ? undefined : cells.get(serviceCol),
-      );
-      const isService =
-        explicitService ?? inferServiceOffering(batch, section);
-      if (!section && !isService) continue;
-      const title = cells.get(titleCol)?.trim() || code;
-      const rawCredit = cells.get(creditCol)?.trim() ?? "";
-      const parsedCredit = rawCredit ? Number.parseFloat(rawCredit) : Number.NaN;
-      const credit = Number.isFinite(parsedCredit) ? parsedCredit : null;
-      const conductingDept = cells.get(deptCol)?.trim() || null;
-
-      items.push({
-        code,
-        title,
-        credit,
-        conductingDept,
-        cohortKey: `${batch}-${section}`,
-        isService,
-      });
-    }
-
-    return aggregateCourses(items);
+    return scanCoursesFromRowMap(rowMap);
   } catch {
     return [];
   }

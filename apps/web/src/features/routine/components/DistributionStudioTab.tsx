@@ -43,6 +43,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/DropdownMenu";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
+import { normalizeCourseCode } from "@/core/utils/courseCode";
+import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
+import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import {
   fetchFaculty,
   type TimetableFacultyRecord,
@@ -54,11 +57,11 @@ import {
   computeDistributionSessions,
   isLabCourseCode,
   parseDistributionPaste,
-  splitTeacherTokens,
   type CourseDistributionOfferingRow,
 } from "@/features/routine/services/distributionXlsxBuilder";
 import { fetchRoutines } from "@/features/routine/services/routineService";
 import { triggerBrowserDownload } from "@/features/routine/services/timetableEngineService";
+import { normalizeTeacherAcronyms } from "@/features/routine/services/workbookFacultyScanner";
 import {
   mapPublishedRoutinesToDistribution,
   useDistributionDraftStore,
@@ -133,20 +136,32 @@ export function DistributionStudioTab({
   });
 
   const facultyQuery = useQuery({
-    queryKey: ["timetable-faculty", isDevPreview],
+    queryKey: ["admin-timetable-faculty", isDevPreview],
     queryFn: () => fetchFaculty(isDevPreview),
     staleTime: 60_000,
   });
 
   const settingsQuery = useQuery({
-    queryKey: ["timetable-settings", isDevPreview],
+    queryKey: ["admin-timetable-settings", isDevPreview],
     queryFn: () => fetchTimetableSettings(isDevPreview),
     staleTime: 60_000,
   });
 
   const activeRoutinesQuery = useQuery({
-    queryKey: ["routines", "active", isDevPreview],
+    queryKey: ["admin-routines", isDevPreview],
     queryFn: () => fetchRoutines(isDevPreview),
+    staleTime: 60_000,
+  });
+
+  const catalogCoursesQuery = useQuery({
+    queryKey: ["admin-catalog-courses", isDevPreview],
+    queryFn: () => fetchCatalogCourses(isDevPreview),
+    staleTime: 60_000,
+  });
+
+  const sectionPoliciesQuery = useQuery({
+    queryKey: ["admin-section-policies", isDevPreview],
+    queryFn: () => fetchSectionPolicies(isDevPreview),
     staleTime: 60_000,
   });
 
@@ -175,12 +190,38 @@ export function DistributionStudioTab({
       }));
   }, [facultyQuery.data]);
 
+  const inactiveCourseCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of catalogCoursesQuery.data?.courses ?? []) {
+      if (c.is_active === false) {
+        const clean = normalizeCourseCode(c.code);
+        if (clean) set.add(clean);
+      }
+    }
+    return set;
+  }, [catalogCoursesQuery.data?.courses]);
+
+  const inactiveSectionKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of sectionPoliciesQuery.data?.sections ?? []) {
+      if (s.is_active === false) {
+        const batchKey = s.batch.trim().toUpperCase();
+        const secKey = s.section.trim().replace(/\s*\+\s*/g, "+").toUpperCase();
+        if (batchKey && secKey) set.add(`${batchKey}-${secKey}`);
+      }
+    }
+    return set;
+  }, [sectionPoliciesQuery.data?.sections]);
+
   const rowDiagnostics = useMemo(() => {
     const map = new Map<
       string,
       {
         tokens: string[];
         unknownTokens: string[];
+        inactiveTokens: string[];
+        inactiveCourse: boolean;
+        inactiveSection: boolean;
         isTba: boolean;
         isJoint: boolean;
         isCoTaught: boolean;
@@ -190,10 +231,15 @@ export function DistributionStudioTab({
       }
     >();
     for (const r of rows) {
-      const tokens = splitTeacherTokens(r.teacher);
+      const tokens = normalizeTeacherAcronyms(r.teacher);
       const unknownTokens = hasFacultyDirectory
         ? tokens.filter((t) => !facultyByAcronym.has(t.toUpperCase()))
         : [];
+      const inactiveTokens = hasFacultyDirectory
+        ? tokens.filter((t) => facultyByAcronym.get(t.toUpperCase())?.is_active === false)
+        : [];
+      const normalizedCode = normalizeCourseCode(r.courseCode);
+      const sectionKey = `${r.batch.trim().toUpperCase()}-${r.section.trim().replace(/\s*\+\s*/g, "+").toUpperCase()}`;
       const isLab = isLabCourseCode(r.courseCode, r.courseTitle);
       const derived = computeDistributionSessions(
         r.credit,
@@ -203,6 +249,9 @@ export function DistributionStudioTab({
       map.set(r.id, {
         tokens,
         unknownTokens,
+        inactiveTokens,
+        inactiveCourse: Boolean(normalizedCode && inactiveCourseCodes.has(normalizedCode)),
+        inactiveSection: Boolean(r.batch.trim() && r.section.trim() && inactiveSectionKeys.has(sectionKey)),
         isTba: tokens.length === 0,
         isJoint: r.section.includes("+"),
         isCoTaught: tokens.length > 1,
@@ -212,7 +261,14 @@ export function DistributionStudioTab({
       });
     }
     return map;
-  }, [rows, hasFacultyDirectory, facultyByAcronym, effectiveWeeks]);
+  }, [
+    rows,
+    hasFacultyDirectory,
+    facultyByAcronym,
+    effectiveWeeks,
+    inactiveCourseCodes,
+    inactiveSectionKeys,
+  ]);
 
   const filterCounts = useMemo(() => {
     let unknownFaculty = 0;
@@ -223,7 +279,7 @@ export function DistributionStudioTab({
     for (const r of rows) {
       const d = rowDiagnostics.get(r.id);
       if (!d) continue;
-      if (d.unknownTokens.length > 0) unknownFaculty++;
+      if (d.unknownTokens.length > 0 || d.inactiveTokens.length > 0) unknownFaculty++;
       if (d.isTba) tba++;
       if (d.isJoint) joint++;
       if (d.isCoTaught) coTaught++;
@@ -259,7 +315,11 @@ export function DistributionStudioTab({
     return rows.filter((r) => {
       if (batchFilter !== "all" && r.batch.trim() !== batchFilter) return false;
       const diag = rowDiagnostics.get(r.id);
-      if (filter === "unknown-faculty" && (!diag || diag.unknownTokens.length === 0))
+      if (
+        filter === "unknown-faculty" &&
+        (!diag ||
+          (diag.unknownTokens.length === 0 && diag.inactiveTokens.length === 0))
+      )
         return false;
       if (filter === "tba" && !diag?.isTba) return false;
       if (filter === "joint" && !diag?.isJoint) return false;
@@ -398,37 +458,63 @@ export function DistributionStudioTab({
       {
         accessorKey: "section",
         header: "B · Sec",
-        cell: ({ row }) => (
-          <input
-            type="text"
-            aria-label="Section"
-            value={row.original.section}
-            onChange={(e) =>
-              updateRow(row.original.id, { section: e.target.value })
-            }
-            onClick={(e) => e.stopPropagation()}
-            placeholder="A / F+G"
-            className="w-[64px] rounded border border-transparent bg-transparent px-1.5 py-1 font-mono-tabular text-[12.5px] text-[var(--ink-primary)] hover:border-[var(--border-subtle)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-elevated)] focus:outline-none"
-          />
-        ),
+        cell: ({ row }) => {
+          const diag = rowDiagnostics.get(row.original.id);
+          return (
+            <input
+              type="text"
+              aria-label="Section"
+              title={
+                diag?.inactiveSection
+                  ? "This batch-section policy is currently marked inactive in Staged Batches."
+                  : undefined
+              }
+              value={row.original.section}
+              onChange={(e) =>
+                updateRow(row.original.id, { section: e.target.value })
+              }
+              onClick={(e) => e.stopPropagation()}
+              placeholder="A / F+G"
+              className={cn(
+                "w-[64px] rounded border bg-transparent px-1.5 py-1 font-mono-tabular text-[12.5px] hover:border-[var(--border-subtle)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-elevated)] focus:outline-none",
+                diag?.inactiveSection
+                  ? "border-[var(--sem-conflict-border)] text-[var(--sem-conflict-ink)]"
+                  : "border-transparent text-[var(--ink-primary)]",
+              )}
+            />
+          );
+        },
       },
       {
         accessorKey: "courseCode",
         header: "C · Code",
-        cell: ({ row }) => (
-          <input
-            type="text"
-            aria-label="Course Code"
-            value={row.original.courseCode}
-            onChange={(e) =>
-              updateRow(row.original.id, {
-                courseCode: e.target.value.toUpperCase(),
-              })
-            }
-            onClick={(e) => e.stopPropagation()}
-            className="w-[96px] rounded border border-transparent bg-transparent px-1.5 py-1 font-mono-tabular text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--border-subtle)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-elevated)] focus:outline-none"
-          />
-        ),
+        cell: ({ row }) => {
+          const diag = rowDiagnostics.get(row.original.id);
+          return (
+            <input
+              type="text"
+              aria-label="Course Code"
+              title={
+                diag?.inactiveCourse
+                  ? "This course is currently marked inactive in Staged Courses."
+                  : undefined
+              }
+              value={row.original.courseCode}
+              onChange={(e) =>
+                updateRow(row.original.id, {
+                  courseCode: e.target.value.toUpperCase(),
+                })
+              }
+              onClick={(e) => e.stopPropagation()}
+              className={cn(
+                "w-[96px] rounded border bg-transparent px-1.5 py-1 font-mono-tabular text-[12.5px] font-medium hover:border-[var(--border-subtle)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-elevated)] focus:outline-none",
+                diag?.inactiveCourse
+                  ? "border-[var(--sem-conflict-border)] text-[var(--sem-conflict-ink)]"
+                  : "border-transparent text-[var(--ink-primary)]",
+              )}
+            />
+          );
+        },
       },
       {
         accessorKey: "courseTitle",
@@ -529,6 +615,14 @@ export function DistributionStudioTab({
         cell: ({ row }) => {
           const diag = rowDiagnostics.get(row.original.id);
           const hasUnknown = (diag?.unknownTokens.length ?? 0) > 0;
+          const hasInactive = (diag?.inactiveTokens.length ?? 0) > 0;
+          const hasIssue = hasUnknown || hasInactive;
+          const issueTooltip = [
+            hasUnknown ? `Unknown acronym: ${diag!.unknownTokens.join(", ")}` : "",
+            hasInactive ? `Inactive faculty: ${diag!.inactiveTokens.join(", ")}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
           return (
             <div
               className="flex items-center gap-1"
@@ -546,16 +640,16 @@ export function DistributionStudioTab({
                 }
                 className={cn(
                   "w-[86px] rounded border bg-transparent px-1.5 py-1 font-mono-tabular text-[12.5px] font-medium focus:bg-[var(--bg-elevated)] focus:outline-none",
-                  hasUnknown
+                  hasIssue
                     ? "border-[var(--sem-conflict-bar)] text-[var(--sem-conflict-ink)]"
                     : diag?.isTba
                       ? "border-[var(--sem-joint-border)] text-[var(--sem-joint-ink)]"
                       : "border-transparent text-[var(--ink-primary)] hover:border-[var(--border-subtle)] focus:border-[var(--accent-brand)]",
                 )}
               />
-              {hasUnknown && (
+              {hasIssue && (
                 <span
-                  title={`Unknown acronym: ${diag!.unknownTokens.join(", ")}`}
+                  title={issueTooltip}
                   className="text-[var(--sem-conflict-bar)]"
                 >
                   <WarningCircle size={14} aria-hidden="true" />
@@ -1118,6 +1212,16 @@ export function DistributionStudioTab({
                     </div>
                   )}
 
+                  {diag && diag.inactiveTokens.length > 0 && (
+                    <div className="rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-2.5 py-2 text-[12px] text-[var(--sem-conflict-ink)]">
+                      Inactive faculty acronym(s):{" "}
+                      <strong className="font-mono-tabular">
+                        {diag.inactiveTokens.join(", ")}
+                      </strong>{" "}
+                      marked inactive in <code>timetable_faculty</code>.
+                    </div>
+                  )}
+
                   {facultyOptions.length > 0 && (
                     <div className="space-y-1">
                       <label className="text-[12px] font-medium text-[var(--ink-secondary)]">
@@ -1125,7 +1229,7 @@ export function DistributionStudioTab({
                       </label>
                       <CommandCombobox
                         value={
-                          splitTeacherTokens(inspectedRow.teacher)[0] ?? ""
+                          normalizeTeacherAcronyms(inspectedRow.teacher)[0] ?? ""
                         }
                         onChange={(acronym) =>
                           updateRow(inspectedRow.id, { teacher: acronym })

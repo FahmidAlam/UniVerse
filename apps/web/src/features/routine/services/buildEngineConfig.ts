@@ -10,7 +10,6 @@ import {
   type CatalogCourseRecord,
 } from "@/features/admin/services/coursesService";
 import {
-  ELIGIBILITY_SELECT_COLUMNS,
   fetchEligibilityRecords,
   type CourseEligibilityRecord,
 } from "@/features/admin/services/eligibilityService";
@@ -27,7 +26,8 @@ import {
 import {
   ensureSolverSafePeriods,
   fetchTimetableSettings,
-  SETTINGS_SELECT_COLUMNS,
+  resolveEffectiveFridayJummahPeriod,
+  syncFridayJummahBlock,
   type TimetableSettingsRecord,
 } from "@/features/admin/services/settingsService";
 import {
@@ -81,6 +81,15 @@ export function assembleEngineConfigFromRecords({
 }): AssembledEngineConfig {
   const activeRooms = rooms.filter((r) => r.is_active);
   const activeFaculty = faculty.filter((f) => f.is_active);
+  const activeFacultyAcronyms = new Set(
+    activeFaculty.map((f) => f.acronym.trim().toUpperCase()).filter(Boolean),
+  );
+  const filteredEligibility =
+    faculty.length > 0
+      ? eligibility.filter((e) =>
+          activeFacultyAcronyms.has(e.acronym.trim().toUpperCase()),
+        )
+      : eligibility;
 
   const normalizedPeriods = ensureSolverSafePeriods(settings.periods).map(
     (p) => ({
@@ -118,9 +127,16 @@ export function assembleEngineConfigFromRecords({
     ].filter(Boolean)),
   ).sort();
 
+  const fridayJummahPeriod = resolveEffectiveFridayJummahPeriod(settings);
+  const syncedBlockedPeriods = syncFridayJummahBlock(
+    fridayJummahPeriod,
+    settings.blocked_periods,
+  );
+
   const config: EngineConfigPayload = {
     break_after_period: periodLayout.breakAfterPeriod,
     break_col: periodLayout.breakCol,
+    friday_jummah_period: fridayJummahPeriod,
     rooms: activeRooms.map((r) => ({
       name: r.name,
       is_lab: r.is_lab,
@@ -151,7 +167,7 @@ export function assembleEngineConfigFromRecords({
           }
         : {}),
     })),
-    eligibility: eligibility.map((e) => ({
+    eligibility: filteredEligibility.map((e) => ({
       acronym: e.acronym,
       course_code: normalizeCourseCode(e.course_code),
       eligible: e.is_eligible,
@@ -174,6 +190,8 @@ export function assembleEngineConfigFromRecords({
             allow_sessional_across_break:
               policySnapshot.allow_sessional_across_break,
             physics_lab_course_codes: mergedPhysicsCodes,
+            friday_jummah_period: fridayJummahPeriod,
+            friday_no_p4: fridayJummahPeriod === 4,
           },
         }
       : {}),
@@ -217,12 +235,13 @@ export function assembleEngineConfigFromRecords({
       settings.fixed_sessions_per_week > 0
         ? { fixed_sessions_per_week: settings.fixed_sessions_per_week }
         : {}),
-      blocked_periods: settings.blocked_periods,
+      blocked_periods: syncedBlockedPeriods,
       online_periods: [...settings.online_periods],
       allow_online_periods: settings.allow_online_periods,
       excluded_periods: [...settings.excluded_periods],
       semester_map: { ...settings.semester_map },
-      friday_no_p4: settings.friday_no_p4,
+      friday_no_p4: fridayJummahPeriod === 4,
+      friday_jummah_period: fridayJummahPeriod,
       service_scope: settings.service_scope,
       weights: { ...settings.weights },
     },
@@ -310,8 +329,8 @@ export async function fetchBaselineConfigAndBuild(
   const [
     rooms,
     faculty,
-    eligibilityResp,
-    settingsResp,
+    eligibilityRecords,
+    settingsExistsResp,
     settingsObj,
     facultyExt,
     roomsExt,
@@ -321,13 +340,10 @@ export async function fetchBaselineConfigAndBuild(
   ] = await Promise.all([
     fetchRooms(false),
     fetchFaculty(false),
-    supabase
-      .from("timetable_course_eligibility")
-      .select(ELIGIBILITY_SELECT_COLUMNS)
-      .order("acronym"),
+    fetchEligibilityRecords(false),
     supabase
       .from("timetable_settings")
-      .select(SETTINGS_SELECT_COLUMNS)
+      .select("id")
       .eq("id", 1)
       .maybeSingle(),
     fetchTimetableSettings(false),
@@ -338,21 +354,16 @@ export async function fetchBaselineConfigAndBuild(
     readActivePolicySnapshot({}).catch(() => null),
   ]);
 
-  if (eligibilityResp.error) {
-    throw new Error(
-      `timetable_course_eligibility: ${eligibilityResp.error.message}`,
-    );
-  }
-  if (settingsResp.error) {
-    throw new Error(`timetable_settings: ${settingsResp.error.message}`);
+  if (settingsExistsResp.error) {
+    throw new Error(`timetable_settings: ${settingsExistsResp.error.message}`);
   }
 
   return assembleEngineConfigFromRecords({
     rooms,
     faculty,
-    eligibility: (eligibilityResp.data ?? []) as CourseEligibilityRecord[],
+    eligibility: eligibilityRecords,
     settings: settingsObj,
-    hasSettings: settingsResp.data !== null,
+    hasSettings: settingsExistsResp.data !== null,
     includeGateCFields: facultyExt || roomsExt || Boolean(policySnap),
     policySnapshot: policySnap,
     sectionPolicies: sectionsRes.sections,

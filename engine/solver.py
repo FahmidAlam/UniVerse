@@ -182,25 +182,42 @@ def _normalize_config(cfg: dict) -> dict:
     if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
         raise ValueError('Configured clock periods overlap; use a non-overlapping grid')
 
-    # Per-day unavailable periods, e.g. {"Friday": [4]}. `friday_no_p4` is the
-    # legacy single-purpose flag; it is folded in so old configs keep working.
+    # Per-day unavailable periods, e.g. {"Friday": [4]}. `friday_jummah_period`
+    # supersedes `friday_no_p4` dynamically (e.g. P4 in Summer 75-min, P5 in Fall 60-min,
+    # or None when disabled); `friday_no_p4` remains supported as legacy fallback.
     blocked: dict[str, set[int]] = {}
     for day, plist in (settings.get("blocked_periods",
                                     cfg.get("blocked_periods")) or {}).items():
         blocked.setdefault(str(day), set()).update(_int_set(plist))
-    friday_no_p4 = bool(
-        settings.get(
-            "friday_no_p4",
-            cfg.get(
-                "friday_no_p4",
-                committee_policy.friday_no_p4 if committee_policy else True,
-            ),
+
+    has_explicit_jummah = "friday_jummah_period" in settings or "friday_jummah_period" in cfg
+    if has_explicit_jummah:
+        raw_jummah = (
+            settings["friday_jummah_period"]
+            if "friday_jummah_period" in settings
+            else cfg["friday_jummah_period"]
         )
-    )
-    if committee_policy is not None and committee_policy.friday_no_p4:
-        friday_no_p4 = True
-    if friday_no_p4:
-        blocked.setdefault("Friday", set()).add(4)
+        friday_jummah_period: int | None = int(raw_jummah) if raw_jummah is not None else None
+    elif committee_policy is not None and committee_policy.friday_jummah_period is not None:
+        friday_jummah_period = committee_policy.friday_jummah_period
+    else:
+        friday_no_p4 = bool(
+            settings.get(
+                "friday_no_p4",
+                cfg.get(
+                    "friday_no_p4",
+                    committee_policy.friday_no_p4 if committee_policy else True,
+                ),
+            )
+        )
+        if committee_policy is not None and committee_policy.friday_no_p4:
+            friday_no_p4 = True
+        friday_jummah_period = 4 if friday_no_p4 else None
+
+    if friday_jummah_period is not None:
+        if not 1 <= friday_jummah_period <= 12:
+            raise ValueError("friday_jummah_period must be between 1 and 12")
+        blocked.setdefault("Friday", set()).add(friday_jummah_period)
 
     aliases = cfg.get('room_aliases', settings.get('room_aliases')) or {}
     unavailable = {room_key(r, aliases) for r in
@@ -379,6 +396,8 @@ def _normalize_config(cfg: dict) -> dict:
         "allow_online_periods": allow_online,
         "excluded_periods": excluded,
         "blocked_periods": blocked,
+        "friday_jummah_period": friday_jummah_period,
+        "friday_no_p4": friday_jummah_period == 4,
         "weeks_in_term": weeks,
         "weights": weights,
         "lab_rooms": lab_rooms,

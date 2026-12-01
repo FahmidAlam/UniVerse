@@ -138,6 +138,10 @@ export function RoutineArchiveTab() {
       });
       void queryClient.invalidateQueries({ queryKey: ROUTINE_ARCHIVE_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-dynamic-courses"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
+      });
       toast.success(
         `Restored "${target.semesterLabel}" (${res.rowCount} active slots)`,
       );

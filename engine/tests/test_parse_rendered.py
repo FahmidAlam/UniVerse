@@ -900,3 +900,111 @@ def test_parse_endpoint_rate_limiter_returns_429_with_retry_after(monkeypatch: p
     assert r429.status_code == 429
     assert "retry-after" in {k.lower() for k in r429.headers.keys()}
     assert int(r429.headers["Retry-After"]) >= 1
+
+
+def test_stale_summer_p4_blocked_period_does_not_block_fall_4_before_break_and_validation_policy_modes():
+    fall_headers = {
+        "D": "08:50-09:50",
+        "E": "09:50-10:50",
+        "F": "10:50-11:50",
+        "G": "11:50-12:50",
+        "H": "12:50-1:10PM",
+        "I": "1:10-2:10PM",
+        "J": "2:10-3:10PM",
+    }
+    workbook = _day_sheet_workbook(
+        {
+            "Friday": (
+                fall_headers,
+                {
+                    "G": "CSE-1101 AAA RAB-301",  # Period 4 (11:50-12:50) -> valid morning slot!
+                    "H": "BREAK",
+                    "J": "CSE-1202 BBB RAB-302",  # Period 6 (14:10-15:10) -> lab in non-lab room
+                },
+            )
+        }
+    )
+    stale_summer_config = {
+        "friday_no_p4": True,
+        "blocked_periods": {"Friday": [4]},
+        "periods": [
+            {"idx": 1, "col": "D", "start": "08:50", "end": "10:05"},
+            {"idx": 2, "col": "E", "start": "10:05", "end": "11:20"},
+            {"idx": 3, "col": "F", "start": "11:20", "end": "12:35"},
+            {"idx": 4, "col": "H", "start": "13:10", "end": "14:25"},
+            {"idx": 5, "col": "I", "start": "14:25", "end": "15:40"},
+            {"idx": 6, "col": "J", "start": "15:40", "end": "16:55"},
+        ],
+        "teachers": [
+            {"acronym": "AAA", "off_days": ["Friday"]},
+            {"acronym": "BBB", "off_days": []},
+        ],
+        "rooms": [
+            {"name": "RAB-301", "is_lab": False},
+            {"name": "RAB-302", "is_lab": False},
+        ],
+        "eligibility": [
+            {"acronym": "BBB", "course_code": "CSE-1101", "eligible": True},
+        ],
+    }
+
+    # 1. Default auto mode: ignores stale Summer P4 block because clocks differ, detects Jummah on P5!
+    auto_res = parse_rendered.parse_rendered_workbook(
+        workbook,
+        config=stale_summer_config,
+    )
+    assert auto_res["validation"]["ok"] is True
+    assert auto_res["validation"]["blocked_period_violations"] == 0
+    assert auto_res["detected_jummah_period"] == 5
+    assert auto_res["validation"]["applied_policy"]["friday_jummah_mode"] == "auto"
+    assert auto_res["validation"]["applied_policy"]["check_settings_blocked_periods"] is False
+
+    # 2. Explicit P4 mode blocks Friday G (11:50-12:50)
+    p4_res = parse_rendered.parse_rendered_workbook(
+        workbook,
+        config=stale_summer_config,
+        validation_policy={"friday_jummah_mode": "p4"},
+    )
+    assert p4_res["validation"]["ok"] is False
+    assert p4_res["validation"]["blocked_period_violations"] == 1
+
+    # 3. Explicit P5 mode passes when P5 is empty
+    p5_res = parse_rendered.parse_rendered_workbook(
+        workbook,
+        config=stale_summer_config,
+        validation_policy={"friday_jummah_mode": "p5"},
+    )
+    assert p5_res["validation"]["ok"] is True
+    assert p5_res["validation"]["blocked_period_violations"] == 0
+
+    # 4. Off mode + optional off-day / lab / eligibility toggles
+    strict_res = parse_rendered.parse_rendered_workbook(
+        workbook,
+        config=stale_summer_config,
+        validation_policy={
+            "friday_jummah_mode": "off",
+            "check_teacher_off_days": True,
+            "check_room_and_lab_rules": True,
+            "check_course_eligibility": True,
+        },
+    )
+    assert strict_res["validation"]["blocked_period_violations"] == 0
+    assert strict_res["validation"]["dayoff_violations"] == 1
+    assert strict_res["validation"]["ineligible_assignments"] == 1
+    assert strict_res["validation"]["lab_room_violations"] == 1
+    assert strict_res["validation"]["ok"] is False
+
+    # 5. FastAPI endpoint forwards validation_policy form field
+    client = TestClient(main.app)
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    resp = client.post(
+        "/api/timetable/parse-rendered-workbook",
+        files={"file": ("fall.xlsx", workbook, mime)},
+        data={
+            "config": json.dumps(stale_summer_config),
+            "validation_policy": json.dumps({"friday_jummah_mode": "p5"}),
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["validation"]["ok"] is True
+    assert resp.json()["detected_jummah_period"] == 5

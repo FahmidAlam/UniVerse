@@ -260,6 +260,9 @@ export function ManageFacultyPage() {
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-faculty"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
       setSelectedId(saved.id);
       reset(toFormValues(saved));
       toast.success(`Saved faculty profile ${saved.acronym}`);
@@ -278,6 +281,9 @@ export function ManageFacultyPage() {
     onSuccess: (_, vars) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-faculty"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
       toast.success(
         `${vars.ids.length} faculty record${vars.ids.length > 1 ? "s" : ""} marked ${vars.isActive ? "active" : "inactive"}`,
       );
@@ -294,6 +300,9 @@ export function ManageFacultyPage() {
     onSuccess: (_, ids) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-faculty"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
       if (selectedId && ids.includes(selectedId)) {
         setSelectedId(null);
         reset(toFormValues(null));
@@ -322,7 +331,9 @@ export function ManageFacultyPage() {
   const filterCounts = useMemo(() => {
     const active = faculty.filter((f) => f.is_active).length;
     const inactive = faculty.filter((f) => !f.is_active).length;
-    const r7 = faculty.filter((f) => isR7OffDayOutsideBounds(f.off_days)).length;
+    const r7 = faculty.filter(
+      (f) => f.is_active && !evaluateR7FacultyPolicy(f).valid,
+    ).length;
     return {
       all: faculty.length,
       active,
@@ -336,7 +347,10 @@ export function ManageFacultyPage() {
     return faculty.filter((f) => {
       if (filter === "active" && !f.is_active) return false;
       if (filter === "inactive" && f.is_active) return false;
-      if (filter === "r7-advisory" && !isR7OffDayOutsideBounds(f.off_days)) {
+      if (
+        filter === "r7-advisory" &&
+        (!f.is_active || evaluateR7FacultyPolicy(f).valid)
+      ) {
         return false;
       }
       if (deptFilter !== "all") {

@@ -309,6 +309,7 @@ async def parse_rendered_workbook_endpoint(
     file: UploadFile = File(...),
     config: str | None = Form(None),
     subject_titles: str | None = Form(None),
+    validation_policy: str | None = Form(None),
     _caller: auth.VerifiedCaller | None = Depends(auth.require_admin_caller),
 ) -> dict:
     """Phase 3B strictly non-mutating rendered-workbook parser & validator."""
@@ -334,11 +335,21 @@ async def parse_rendered_workbook_endpoint(
         if not isinstance(titles_obj, dict):
             raise HTTPException(status_code=400, detail="subject_titles must be a JSON object.")
 
+    policy_obj = None
+    if validation_policy:
+        try:
+            policy_obj = json.loads(validation_policy)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="validation_policy is not valid JSON.")
+        if not isinstance(policy_obj, dict):
+            raise HTTPException(status_code=400, detail="validation_policy must be a JSON object.")
+
     try:
         return parse_rendered.parse_rendered_workbook(
             file_bytes,
             config=config_obj,
             subject_titles=titles_obj,
+            validation_policy=policy_obj,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

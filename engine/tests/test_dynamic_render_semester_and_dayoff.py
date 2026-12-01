@@ -239,3 +239,180 @@ def test_resolve_semester_label_auto_detect_and_fallback():
     assert render.resolve_semester_label("  fall 2028  ", distribution_workbook=buf.getvalue()) == "Fall-2028"
     assert render.resolve_semester_label(None, filename="Main_Distribution_Summer26.xlsx") == "Summer-2026"
     assert render.resolve_semester_label(None, distribution_workbook=None, filename="unknown.xlsx") == "Current Semester"
+
+
+def _assert_clean_rendered_workbook(
+    xlsx_bytes: bytes,
+    *,
+    break_col_letter: str,
+    expected_teaching_cols: tuple[str, ...],
+) -> None:
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+    break_col = openpyxl.utils.column_index_from_string(break_col_letter)
+    teaching_indices = [
+        openpyxl.utils.column_index_from_string(col) for col in expected_teaching_cols
+    ]
+
+    for day in DAYS:
+        ws = wb[day]
+        # Every active teaching period header must be non-empty, bold, centered (including Friday).
+        for col_idx in teaching_indices:
+            hdr = ws.cell(row=render.HEADER_ROW, column=col_idx)
+            assert hdr.value and str(hdr.value).strip(), f"{day} header col {col_idx} blank"
+            assert hdr.font.bold is True, f"{day} header col {col_idx} not bold"
+            assert hdr.font.name == render._FONT_FAMILY
+            assert hdr.alignment.horizontal == "center"
+
+        break_hdr = ws.cell(row=render.HEADER_ROW, column=break_col)
+        assert break_hdr.value and str(break_hdr.value).strip(), f"{day} break header blank"
+        assert break_hdr.font.bold is True
+        assert break_hdr.alignment.horizontal == "center"
+
+        # Find last populated cohort row
+        last_row = render.DATA_FIRST_ROW - 1
+        r = render.DATA_FIRST_ROW
+        while ws.cell(row=r, column=2).value is not None:
+            last_row = r
+            r += 1
+        assert last_row >= render.DATA_FIRST_ROW
+
+        # Zero giant-font bleed in ANY teaching column (especially Col G when break_col="H")
+        for rr in range(render.DATA_FIRST_ROW, last_row + 1):
+            for col_idx in teaching_indices:
+                cell = ws.cell(row=rr, column=col_idx)
+                assert cell.font.name == render._FONT_FAMILY, f"{day} R{rr}C{col_idx} font {cell.font.name}"
+                assert (cell.font.size or 0) <= 11, f"{day} R{rr}C{col_idx} giant font {cell.font.size}"
+                assert cell.alignment.horizontal == "center"
+
+        # Verify vertical B, R, E, A, K letters centered in large font with no stray inner horizontal borders
+        letters_seen = []
+        for rr in range(render.DATA_FIRST_ROW, last_row + 1):
+            cell = ws.cell(row=rr, column=break_col)
+            if cell.value is not None:
+                letters_seen.append(str(cell.value))
+                assert cell.font.name == render._FONT_FAMILY
+                assert (cell.font.size or 0) >= 24
+                assert cell.alignment.horizontal == "center"
+        assert "".join(letters_seen) == "BREAK", f"{day} break letters {letters_seen}"
+
+        for m in ws.merged_cells.ranges:
+            if m.min_col == break_col and m.max_col == break_col and m.min_row >= render.DATA_FIRST_ROW:
+                anchor_b = ws.cell(row=m.min_row, column=break_col).border
+                exp_top = "thick" if m.min_row == render.DATA_FIRST_ROW else None
+                exp_bottom = "thick" if m.max_row == last_row else None
+                assert (anchor_b.top.style if anchor_b.top else None) == exp_top, f"{day} {m} anchor top"
+                assert (anchor_b.bottom.style if anchor_b.bottom else None) == exp_bottom, f"{day} {m} anchor bottom"
+                for rr in range(m.min_row + 1, m.max_row + 1):
+                    b = ws.cell(row=rr, column=break_col).border
+                    assert b.top is None or b.top.style is None, f"{day} {m} stray top border row {rr}"
+                    if rr < last_row:
+                        assert b.bottom is None or b.bottom.style is None, f"{day} {m} stray bottom border row {rr}"
+
+    # Verify Teacher Day Off & Student Day Off columns fit text without overflow
+    for summary_name in ("Teacher Day Off", "Student Day Off"):
+        ws_sum = wb[summary_name]
+        last_r = 4
+        rr = 5
+        while ws_sum.cell(row=rr, column=2).value is not None:
+            last_r = rr
+            rr += 1
+        for col_idx in range(2, 12):
+            col_letter = openpyxl.utils.get_column_letter(col_idx)
+            max_len = 0
+            for r_idx in range(4, last_r + 1):
+                val = ws_sum.cell(row=r_idx, column=col_idx).value
+                if val is not None:
+                    max_len = max(max_len, len(str(val)))
+            col_width = ws_sum.column_dimensions[col_letter].width or 0
+            assert col_width >= max_len + 4, f"{summary_name} col {col_letter} width {col_width} < {max_len + 4}"
+
+    parsed = parse_rendered.parse_rendered_workbook(xlsx_bytes)
+    assert parsed["validation"]["teacher_clashes"] == 0
+    assert parsed["validation"]["cohort_clashes"] == 0
+    assert parsed["validation"]["room_clashes"] == 0
+    assert parsed["validation"]["blocked_period_violations"] == 0
+    assert not any("could not be read" in w for w in parsed["warnings"])
+
+
+def test_summer_3_before_break_and_fall_4_before_break_render_cleanly_without_bleed():
+    # Shape 1: Summer 75-min (3 before break, break_col="G", Friday Jummah = P4)
+    summer_periods = [
+        {"idx": 1, "label": "08:50-10:05", "start": "08:50", "end": "10:05", "col": "D"},
+        {"idx": 2, "label": "10:05-11:20", "start": "10:05", "end": "11:20", "col": "E"},
+        {"idx": 3, "label": "11:20-12:35", "start": "11:20", "end": "12:35", "col": "F"},
+        {"idx": 4, "label": "13:10-14:25", "start": "13:10", "end": "14:25", "col": "H"},
+        {"idx": 5, "label": "14:25-15:40", "start": "14:25", "end": "15:40", "col": "I"},
+        {"idx": 6, "label": "15:40-16:55", "start": "15:40", "end": "16:55", "col": "J"},
+    ]
+    summer_cfg = solver.load_config(
+        override=make_config(
+            teachers=["T1", "T2", "UNUSED_TEACHER"],
+            periods=summer_periods,
+            break_after_period=3,
+            break_col="G",
+            friday_jummah_period=4,
+        )
+    )
+    cohorts = ["70-A", "69-A", "68-A", "67-A", "66-A", "65-A"]
+    summer_rows = [
+        {
+            "day": "Sunday",
+            "batch": c.split("-")[0],
+            "section": "A",
+            "period": (i % 6) + 1,
+            "subject_code": "CSE-1101",
+            "teacher_code": f"T{i + 1}",
+            "room": f"R-{101 + i}",
+        }
+        for i, c in enumerate(cohorts)
+    ]
+    summer_bytes = render.render_bytes(
+        summer_rows, cohorts, summer_cfg, semester_label="Summer-2026"
+    )
+    _assert_clean_rendered_workbook(
+        summer_bytes,
+        break_col_letter="G",
+        expected_teaching_cols=("D", "E", "F", "H", "I", "J"),
+    )
+
+    # Shape 2: Fall 60-min (4 before break, break_col="H", Friday Jummah = P5)
+    fall_periods = [
+        {"idx": 1, "label": "08:50-09:50", "start": "08:50", "end": "09:50", "col": "D"},
+        {"idx": 2, "label": "09:50-10:50", "start": "09:50", "end": "10:50", "col": "E"},
+        {"idx": 3, "label": "10:50-11:50", "start": "10:50", "end": "11:50", "col": "F"},
+        {"idx": 4, "label": "11:50-12:50", "start": "11:50", "end": "12:50", "col": "G"},
+        {"idx": 5, "label": "13:10-14:10", "start": "13:10", "end": "14:10", "col": "I"},
+        {"idx": 6, "label": "14:10-15:10", "start": "14:10", "end": "15:10", "col": "J"},
+        {"idx": 7, "label": "15:10-16:10", "start": "15:10", "end": "16:10", "col": "K"},
+    ]
+    fall_cfg = solver.load_config(
+        override=make_config(
+            teachers=["T1", "T2", "IDLE7"],
+            periods=fall_periods,
+            break_after_period=4,
+            break_col="H",
+            friday_jummah_period=5,
+            friday_no_p4=False,
+        )
+    )
+    assert fall_cfg["blocked_periods"]["Friday"] == {5}
+    fall_rows = [
+        {
+            "day": "Friday",
+            "batch": c.split("-")[0],
+            "section": "A",
+            "period": 4,
+            "subject_code": "CSE-1101",
+            "teacher_code": f"F{i + 1}",
+            "room": f"R-{201 + i}",
+        }
+        for i, c in enumerate(cohorts)
+    ]
+    fall_bytes = render.render_bytes(
+        fall_rows, cohorts, fall_cfg, semester_label="Fall-2026"
+    )
+    _assert_clean_rendered_workbook(
+        fall_bytes,
+        break_col_letter="H",
+        expected_teaching_cols=("D", "E", "F", "G", "I", "J"),
+    )

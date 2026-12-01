@@ -26,6 +26,7 @@ import type {
   SolverOutcomeDiagnostics,
   SolverOutcomeStatus,
   SolverSoftMetrics,
+  UploadValidationPolicy,
 } from "@/features/routine/types";
 import {
   isStaleRevisionError,
@@ -293,6 +294,7 @@ const ParsedRenderedWorkbookSchema = z.object({
     .nullable()
     .optional(),
   detected_semester: z.string().nullable().optional(),
+  detected_jummah_period: z.number().nullable().optional(),
 });
 
 function parseRetryAfterHeader(res: Response): number | undefined {
@@ -307,6 +309,7 @@ function parseRetryAfterHeader(res: Response): number | undefined {
  */
 export async function buildDevPreviewParsedWorkbook(
   label?: string,
+  validationPolicy?: Partial<UploadValidationPolicy>,
 ): Promise<ParsedRenderedWorkbookResponse> {
   const allRows = await fetchRoutines(true);
   const rows = allRows.filter((r) => !r.is_service);
@@ -344,6 +347,13 @@ export async function buildDevPreviewParsedWorkbook(
       unresolved_faculty_names: 0,
       unavailable_room_assignments: 0,
       blocked_period_violations: 0,
+      applied_policy: validationPolicy ?? {
+        friday_jummah_mode: "auto",
+        check_settings_blocked_periods: false,
+        check_teacher_off_days: false,
+        check_room_and_lab_rules: false,
+        check_course_eligibility: false,
+      },
       details: {},
     },
     detected_format: "UniVerse day sheets",
@@ -351,6 +361,7 @@ export async function buildDevPreviewParsedWorkbook(
     detected_periods: [],
     detected_break: null,
     detected_semester: null,
+    detected_jummah_period: null,
   };
 }
 
@@ -364,6 +375,7 @@ export async function parseRenderedWorkbook(
     filename?: string;
     config?: EngineConfigPayload | Record<string, unknown>;
     subjectTitles?: Record<string, string>;
+    validationPolicy?: Partial<UploadValidationPolicy>;
     signal?: AbortSignal;
   },
 ): Promise<ParsedRenderedWorkbookResponse> {
@@ -389,6 +401,9 @@ export async function parseRenderedWorkbook(
   }
   if (options?.subjectTitles && Object.keys(options.subjectTitles).length > 0) {
     form.append("subject_titles", JSON.stringify(options.subjectTitles));
+  }
+  if (options?.validationPolicy) {
+    form.append("validation_policy", JSON.stringify(options.validationPolicy));
   }
 
   const authHeaders = await getEngineAuthHeaders();
@@ -1048,7 +1063,13 @@ export async function runResilientJobPolling({
 }
 
 export function buildStorageWorkbookPath(semesterLabel: string | null): string {
-  const safe = (semesterLabel ?? "timetable").trim().replace(/\s+/g, "_") || "timetable";
+  const safe =
+    (semesterLabel ?? "timetable")
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]+/g, "_")
+      .replace(/\.{2,}/g, "_")
+      .replace(/_+/g, "_")
+      .replace(/^[_.-]+|[_.-]+$/g, "") || "timetable";
   return `CSE_Routine_${safe}_${Date.now()}.xlsx`;
 }
 

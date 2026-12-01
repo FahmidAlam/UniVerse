@@ -214,6 +214,12 @@ export function ManageBatchesPage() {
     },
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
+      });
       setSelectedId(saved.id);
       reset(toFormValues(saved));
       toast.success(`Saved Batch ${saved.batch}-${saved.section}`);
@@ -242,6 +248,12 @@ export function ManageBatchesPage() {
       ),
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
+      });
       if (selectedId === saved.id) {
         reset(toFormValues(saved));
       }
@@ -261,6 +273,12 @@ export function ManageBatchesPage() {
     },
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
+      });
       if (res.insertedCount === 0) {
         toast.info("All active routine sections are already configured", {
           description: `${res.skippedCount} existing section(s) preserved.`,
@@ -281,6 +299,12 @@ export function ManageBatchesPage() {
       bulkSetSectionPoliciesActive(ids, isActive, isDevPreview),
     onSuccess: (_, vars) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
+      });
       toast.success(
         `${vars.ids.length} section(s) marked ${vars.isActive ? "active" : "inactive"}`,
       );
@@ -291,6 +315,12 @@ export function ManageBatchesPage() {
     mutationFn: (ids: string[]) => deleteSectionPolicies(ids, isDevPreview),
     onSuccess: (_, ids) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
+      });
       if (selectedId && ids.includes(selectedId)) {
         setSelectedId(null);
         reset(toFormValues(null));

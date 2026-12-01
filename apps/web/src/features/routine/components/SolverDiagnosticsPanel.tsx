@@ -10,7 +10,7 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
@@ -222,6 +222,10 @@ export function SolverDiagnosticsPanel({
     ReadonlySet<string>
   >(() => new Set());
   const [allowAllDialogOpen, setAllowAllDialogOpen] = useState(false);
+
+  useEffect(() => {
+    setResolvedEligibilityKeys(new Set());
+  }, [diagnostics]);
   const soft = diagnostics.soft_metrics ?? null;
   const resolvedOffDays: ResolvedFacultyOffDay[] =
     diagnostics.resolved_faculty_off_days ??
@@ -244,6 +248,9 @@ export function SolverDiagnosticsPanel({
       }),
       queryClient.invalidateQueries({
         queryKey: ["admin-engine-baseline-config"],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["admin-dashboard-counts"],
       }),
     ]);
   };

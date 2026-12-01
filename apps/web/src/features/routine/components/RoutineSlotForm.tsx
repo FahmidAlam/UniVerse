@@ -2,6 +2,7 @@ import { WarningCircle } from "@phosphor-icons/react";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ClockTime } from "@/core/utils/clockTime";
+import { normalizeCourseCode } from "@/core/utils/courseCode";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import type { TimetableSettingsRecord } from "@/features/admin/services/settingsService";
 import { detectRoutineClashes } from "@/features/routine/services/routineService";
@@ -75,16 +76,42 @@ export function RoutineSlotForm({
     return null;
   }, [timeStart, timeEnd]);
 
-  const isFridayP4Blocked = useMemo(() => {
-    if (day !== "Friday" || !settings.friday_no_p4) return false;
-    const p4 = settings.periods.find((p) => p.idx === 4);
-    if (!p4) return false;
+  const activeFridayJummahPeriod =
+    settings.friday_jummah_period !== undefined
+      ? settings.friday_jummah_period
+      : settings.friday_no_p4
+        ? 4
+        : null;
+
+  const isFridayJummahBlocked = useMemo(() => {
+    if (day !== "Friday" || activeFridayJummahPeriod === null) return false;
+    const jummahPeriod = settings.periods.find(
+      (p) => p.idx === activeFridayJummahPeriod,
+    );
+    if (!jummahPeriod) return false;
+    const rowStartMin = ClockTime.toMinutes(ClockTime.normalizeOr(timeStart));
+    const rowEndMin = ClockTime.toMinutes(ClockTime.normalizeOr(timeEnd));
+    const jummahStartMin = ClockTime.toMinutes(jummahPeriod.start);
+    const jummahEndMin = ClockTime.toMinutes(jummahPeriod.end);
+    if (
+      rowStartMin !== null &&
+      rowEndMin !== null &&
+      jummahStartMin !== null &&
+      jummahEndMin !== null
+    ) {
+      return rowStartMin < jummahEndMin && rowEndMin > jummahStartMin;
+    }
     const startNorm = ClockTime.toHm(ClockTime.normalizeOr(timeStart));
-    return startNorm === ClockTime.toHm(p4.start);
-  }, [day, settings.friday_no_p4, settings.periods, timeStart]);
+    return startNorm === ClockTime.toHm(jummahPeriod.start);
+  }, [activeFridayJummahPeriod, day, settings.periods, timeEnd, timeStart]);
+
+  const normalizedSectionInput = useMemo(
+    () => section.trim().replace(/\s*\+\s*/g, "+").toUpperCase(),
+    [section],
+  );
 
   const liveClashes = useMemo(() => {
-    if (normalizedTimeError || !batch.trim() || !section.trim()) return [];
+    if (normalizedTimeError || !batch.trim() || !normalizedSectionInput) return [];
     return detectRoutineClashes(
       {
         day,
@@ -93,7 +120,7 @@ export function RoutineSlotForm({
         teacher_code: teacherCode,
         room,
         batch,
-        section,
+        section: normalizedSectionInput,
       },
       existingRows,
       ignoreId,
@@ -103,9 +130,9 @@ export function RoutineSlotForm({
     day,
     existingRows,
     ignoreId,
+    normalizedSectionInput,
     normalizedTimeError,
     room,
-    section,
     teacherCode,
     timeEnd,
     timeStart,
@@ -126,9 +153,9 @@ export function RoutineSlotForm({
       setFormError(normalizedTimeError);
       return;
     }
-    if (isFridayP4Blocked) {
+    if (isFridayJummahBlocked) {
       setFormError(
-        "Friday Period 4 is locked for the Jummah prayer window under committee policy.",
+        `Friday Period ${activeFridayJummahPeriod} is locked for the Jummah prayer window under committee policy.`,
       );
       return;
     }
@@ -148,12 +175,12 @@ export function RoutineSlotForm({
         time_start: ClockTime.toHms(timeStart),
         time_end: ClockTime.toHms(timeEnd),
         subject: subject.trim(),
-        subject_code: subjectCode.trim().toUpperCase(),
+        subject_code: normalizeCourseCode(subjectCode),
         teacher_code: teacherCode.trim() ? teacherCode.trim().toUpperCase() : null,
         teacher_name: teacherName.trim() ? teacherName.trim() : null,
         room: room.trim() ? room.trim().toUpperCase() : "TBA",
         batch: batch.trim(),
-        section: section.trim().toUpperCase(),
+        section: normalizedSectionInput,
         semester: Number.isFinite(semNum) && semNum >= 0 ? semNum : 1,
         is_active: isActive,
         is_service: isService,
@@ -420,7 +447,7 @@ export function RoutineSlotForm({
       </div>
 
       {/* Live Client-Side Clash Diagnostics */}
-      {(liveClashes.length > 0 || isFridayP4Blocked) && (
+      {(liveClashes.length > 0 || isFridayJummahBlocked) && (
         <div
           role="alert"
           data-testid="routine-slot-clash-warning"
@@ -429,14 +456,14 @@ export function RoutineSlotForm({
           <div className="flex items-center gap-1.5 font-semibold">
             <WarningCircle size={15} className="shrink-0" aria-hidden="true" />
             <span>
-              {isFridayP4Blocked
-                ? "Friday P4 Jummah Hard Block"
+              {isFridayJummahBlocked
+                ? `Friday P${activeFridayJummahPeriod} Jummah Hard Block`
                 : `${liveClashes.length} schedule clash warning(s) detected`}
             </span>
           </div>
-          {isFridayP4Blocked && (
+          {isFridayJummahBlocked && (
             <p className="leading-[1.45]">
-              Friday Period 4 is reserved for Jummah prayer and cannot be saved.
+              Friday Period {activeFridayJummahPeriod} is reserved for Jummah prayer and cannot be saved.
             </p>
           )}
           {liveClashes.map((c, idx) => (
@@ -470,7 +497,7 @@ export function RoutineSlotForm({
           type="submit"
           variant="primary"
           size="sm"
-          disabled={isSubmitting || isFridayP4Blocked || Boolean(normalizedTimeError)}
+          disabled={isSubmitting || isFridayJummahBlocked || Boolean(normalizedTimeError)}
         >
           {isSubmitting ? "Saving..." : submitLabel}
         </Button>
