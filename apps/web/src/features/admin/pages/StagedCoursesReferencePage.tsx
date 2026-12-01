@@ -222,6 +222,10 @@ export function ManageCoursesPage() {
     },
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-catalog-courses"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["admin-dynamic-courses"] });
       setSelectedId(saved.id);
       reset(toFormValues(saved));
       toast.success(`Saved course ${saved.code}`);
@@ -240,6 +244,10 @@ export function ManageCoursesPage() {
     },
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-catalog-courses"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["admin-dynamic-courses"] });
       if (res.insertedCount === 0) {
         toast.info("All active routine courses are already in the catalog", {
           description: `${res.skippedCount} existing course(s) preserved.`,
@@ -260,6 +268,10 @@ export function ManageCoursesPage() {
       bulkSetCatalogCoursesActive(ids, isActive, isDevPreview),
     onSuccess: (_, vars) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-catalog-courses"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["admin-dynamic-courses"] });
       toast.success(
         `${vars.ids.length} course(s) marked ${vars.isActive ? "active" : "inactive"}`,
       );
@@ -275,6 +287,10 @@ export function ManageCoursesPage() {
     mutationFn: (ids: string[]) => deleteCatalogCourses(ids, isDevPreview),
     onSuccess: (_, ids) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-catalog-courses"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["admin-dynamic-courses"] });
       if (selectedId && ids.includes(selectedId)) {
         setSelectedId(null);
         reset(toFormValues(null));

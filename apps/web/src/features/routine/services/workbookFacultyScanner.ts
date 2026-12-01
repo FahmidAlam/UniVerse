@@ -38,6 +38,10 @@ const PLACEHOLDER_TOKENS = new Set([
   "NONE",
   "NULL",
   "PENDING",
+  "FACULTY-PENDING",
+  "FACULTY_PENDING",
+  "FACULTY PENDING",
+  "UNASSIGNED",
 ]);
 
 export function normalizeTeacherAcronyms(raw: string): string[] {
@@ -408,6 +412,61 @@ export async function parseCourseDistributionXlsxRows(
   return parseWorksheetRows(sheetXml, sharedStrings);
 }
 
+export function scanTeachersFromRowMap(
+  rowMap: Map<number, Map<number, string>>,
+): ScannedWorkbookTeacher[] {
+  // Locate Batch, Course Code, Teacher & Conducting Dept columns dynamically from header row
+  const headerRowNum = findCourseDistributionHeaderRow(rowMap);
+  const headerRow = rowMap.get(headerRowNum);
+  let batchCol: number | null = null;
+  let codeCol: number | null = null;
+  let teacherCol: number | null = null;
+  let deptCol = 6;
+  if (headerRow) {
+    for (const [colIdx, label] of headerRow.entries()) {
+      const lower = label.toLowerCase();
+      if (lower.startsWith("batch")) {
+        batchCol = colIdx;
+      } else if (lower.startsWith("course code")) {
+        codeCol = colIdx;
+      } else if (
+        lower.startsWith("teacher") ||
+        lower.includes("teacher") ||
+        lower.includes("faculty") ||
+        lower.includes("instructor")
+      ) {
+        teacherCol = colIdx;
+      } else if (lower.startsWith("conducting")) {
+        deptCol = colIdx;
+      }
+    }
+  } else {
+    batchCol = 0;
+    codeCol = 2;
+    teacherCol = 8;
+  }
+
+  if (teacherCol === null) {
+    return [];
+  }
+
+  const pairs: Array<{ teacherRaw: string; deptRaw: string | null }> = [];
+  for (const [rowNum, cells] of rowMap.entries()) {
+    if (rowNum <= headerRowNum) continue;
+    if (batchCol !== null || codeCol !== null) {
+      const batchVal = batchCol !== null ? (cells.get(batchCol)?.trim() ?? "") : "";
+      const codeVal = codeCol !== null ? (cells.get(codeCol)?.trim() ?? "") : "";
+      if (!batchVal && !codeVal) continue;
+    }
+    const teacherRaw = cells.get(teacherCol) ?? "";
+    if (!teacherRaw) continue;
+    const deptRaw = cells.get(deptCol) ?? null;
+    pairs.push({ teacherRaw, deptRaw });
+  }
+
+  return aggregateTeachers(pairs);
+}
+
 /**
  * Scan teacher acronyms from an uploaded Course Distribution `.xlsx` file.
  * Fails gracefully (returns `[]`) on malformed/unsupported files so it can
@@ -419,44 +478,7 @@ export async function scanTeachersFromXlsxBytes(
   try {
     const rowMap = await parseCourseDistributionXlsxRows(bytes);
     if (!rowMap) return [];
-
-    // Locate Teacher & Conducting Dept columns dynamically from header row (fallback row 5, I=8, G=6)
-    const headerRowNum = findCourseDistributionHeaderRow(rowMap);
-    const headerRow = rowMap.get(headerRowNum);
-    let teacherCol: number | null = null;
-    let deptCol = 6;
-    if (headerRow) {
-      for (const [colIdx, label] of headerRow.entries()) {
-        const lower = label.toLowerCase();
-        if (
-          lower.startsWith("teacher") ||
-          lower.includes("teacher") ||
-          lower.includes("faculty") ||
-          lower.includes("instructor")
-        ) {
-          teacherCol = colIdx;
-        } else if (lower.startsWith("conducting")) {
-          deptCol = colIdx;
-        }
-      }
-    } else {
-      teacherCol = 8;
-    }
-
-    if (teacherCol === null) {
-      return [];
-    }
-
-    const pairs: Array<{ teacherRaw: string; deptRaw: string | null }> = [];
-    for (const [rowNum, cells] of rowMap.entries()) {
-      if (rowNum <= headerRowNum) continue;
-      const teacherRaw = cells.get(teacherCol) ?? "";
-      if (!teacherRaw) continue;
-      const deptRaw = cells.get(deptCol) ?? null;
-      pairs.push({ teacherRaw, deptRaw });
-    }
-
-    return aggregateTeachers(pairs);
+    return scanTeachersFromRowMap(rowMap);
   } catch {
     return [];
   }

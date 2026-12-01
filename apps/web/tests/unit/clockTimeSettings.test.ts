@@ -74,6 +74,82 @@ describe("ClockTime & TimetableSettings contract", () => {
     expect(
       syncFridayJummahBlock(false, { Friday: [4, 5], Monday: [1] }),
     ).toEqual({ Friday: [5], Monday: [1] });
+
+    const p5Payload = toSettingsUpsertPayload({
+      ...base,
+      friday_jummah_period: 5,
+      friday_no_p4: false,
+      blocked_periods: { Friday: [4], Tuesday: [6] },
+    });
+    expect(p5Payload.friday_jummah_period).toBe(5);
+    expect(p5Payload.friday_no_p4).toBe(false);
+    expect(p5Payload.blocked_periods).toEqual({
+      Friday: [5],
+      Tuesday: [6],
+    });
+  });
+
+  it("falls back gracefully when friday_jummah_period column is missing in an older DB schema", async () => {
+    vi.resetModules();
+
+    const selectSpy = vi
+      .fn()
+      .mockImplementationOnce((cols: string) => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: null,
+            error: {
+              code: "42703",
+              message: `column ${cols} friday_jummah_period does not exist`,
+            },
+          }),
+        }),
+      }))
+      .mockImplementationOnce(() => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: {
+              id: 1,
+              semester_label: "Fall 2026",
+              working_days: ["Sunday", "Friday"],
+              periods: [
+                { idx: 1, col: "D", start: "08:50", end: "09:50", label: "08:50-09:50" },
+                { idx: 2, col: "E", start: "09:50", end: "10:50", label: "09:50-10:50" },
+                { idx: 3, col: "F", start: "10:50", end: "11:50", label: "10:50-11:50" },
+                { idx: 4, col: "G", start: "11:50", end: "12:50", label: "11:50-12:50" },
+                { idx: 5, col: "I", start: "13:10", end: "14:10", label: "13:10-14:10" },
+              ],
+              weeks_in_term: 14,
+              fixed_sessions_per_week: 2,
+              friday_no_p4: true,
+              blocked_periods: { Friday: [4] },
+              online_periods: [8],
+              allow_online_periods: false,
+              excluded_periods: [],
+              semester_map: {},
+              service_scope: "resource_only",
+              weights: { different_days: 8, compactness: 3, spread: 2, late_slot: 1 },
+            },
+            error: null,
+          }),
+        }),
+      }));
+
+    vi.doMock("@/services/supabase", () => ({
+      isSupabaseConfigured: true,
+      supabase: {
+        from: () => ({ select: selectSpy }),
+      },
+    }));
+
+    const mod = await import("@/features/admin/services/settingsService");
+    const fetched = await mod.fetchTimetableSettings(false);
+    expect(selectSpy).toHaveBeenCalledTimes(2);
+    expect(fetched.friday_jummah_period).toBe(5);
+    expect(fetched.friday_no_p4).toBe(false);
+    expect(fetched.blocked_periods.Friday).toEqual([5]);
+
+    vi.doUnmock("@/services/supabase");
   });
 
   it("uses .upsert({ id: 1 }, { onConflict: 'id' }) when saving to live Supabase", async () => {

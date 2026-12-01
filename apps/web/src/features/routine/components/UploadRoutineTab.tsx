@@ -21,8 +21,10 @@ import {
   DialogTitle,
 } from "@/components/ui/Dialog";
 import { HoldToConfirmButton } from "@/components/ui/HoldToConfirmButton";
+import { Switch } from "@/components/ui/Switch";
 import { celebrateMilestone } from "@/shared/lib/celebrateMilestone";
 import { useAuth } from "@/features/auth/AuthProvider";
+import { suggestFridayJummahPeriod } from "@/features/admin/services/settingsService";
 import { AcademicTimetableMatrix } from "@/features/routine/components/AcademicTimetableMatrix";
 import { fetchBaselineConfigAndBuild } from "@/features/routine/services/buildEngineConfig";
 import { isRoutineTeacherCodesLive } from "@/features/routine/services/routineService";
@@ -42,9 +44,12 @@ import {
   inspectValidationCounters,
 } from "@/features/routine/services/validationGate";
 import type {
+  FridayJummahValidationMode,
   ParsedRenderedWorkbookResponse,
   PublishPipelineResult,
+  UploadValidationPolicy,
 } from "@/features/routine/types";
+import { getEngineBaseUrl } from "@/services/engineHealth";
 import { cn } from "@/lib/utils";
 
 function formatFileSize(bytes: number): string {
@@ -122,6 +127,7 @@ export function UploadRoutineTab() {
   const { isDevPreview, profile } = useAuth();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const semesterEditedManuallyRef = useRef(false);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -135,6 +141,14 @@ export function UploadRoutineTab() {
   const [warningsOpen, setWarningsOpen] = useState(false);
   const [validationDetailsOpen, setValidationDetailsOpen] = useState(false);
   const [confirmEmptyBaseline, setConfirmEmptyBaseline] = useState(false);
+  const [validationPolicy, setValidationPolicy] =
+    useState<UploadValidationPolicy>({
+      friday_jummah_mode: "auto",
+      check_settings_blocked_periods: false,
+      check_teacher_off_days: false,
+      check_room_and_lab_rules: false,
+      check_course_eligibility: false,
+    });
 
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [notifyUsers, setNotifyUsers] = useState(false);
@@ -219,6 +233,31 @@ export function UploadRoutineTab() {
     validationBlocker,
   ]);
 
+  const publishDisabledReason = useMemo(() => {
+    if (!parsedResult || !selectedFile) return null;
+    if (allParsedRows.length === 0) {
+      return "No routine slots were extracted from this workbook.";
+    }
+    if (validationBlocker !== null) {
+      return "Resolve the active blocking validation issues below before publishing.";
+    }
+    if (coTeacherBlockers.length > 0) {
+      return "Co-taught slots require updated database support before publishing.";
+    }
+    if (!baselineAssessment.canPublish && !confirmEmptyBaseline) {
+      return "Confirm the empty baseline configuration checkbox below to enable publishing.";
+    }
+    return null;
+  }, [
+    allParsedRows.length,
+    baselineAssessment.canPublish,
+    coTeacherBlockers.length,
+    confirmEmptyBaseline,
+    parsedResult,
+    selectedFile,
+    validationBlocker,
+  ]);
+
   const handleSelectFile = (file: File | undefined) => {
     if (!file) return;
     setParseError(null);
@@ -228,6 +267,9 @@ export function UploadRoutineTab() {
 
     if (!file.name.toLowerCase().endsWith(".xlsx")) {
       setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       setFileError(
         "Only standard .xlsx routine workbooks are accepted (macros and legacy .xls files are rejected).",
       );
@@ -239,6 +281,9 @@ export function UploadRoutineTab() {
 
     if (file.size > MAX_WORKBOOK_UPLOAD_BYTES) {
       setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       setFileError(
         `Workbook is ${formatFileSize(file.size)} — maximum supported upload size is 15 MB.`,
       );
@@ -248,11 +293,12 @@ export function UploadRoutineTab() {
 
     setFileError(null);
     setSelectedFile(file);
-    if (!semesterLabel.trim()) {
-      const defaultLabel =
+    if (!semesterEditedManuallyRef.current) {
+      const detectedLabel =
+        inferSemesterLabelFromFile(file.name) ||
         baselineQuery.data?.config.settings.semester_label?.trim() ||
-        inferSemesterLabelFromFile(file.name);
-      setSemesterLabel(defaultLabel);
+        "";
+      setSemesterLabel(detectedLabel);
     }
   };
 
@@ -262,44 +308,51 @@ export function UploadRoutineTab() {
     setParseError(null);
     setParsedResult(null);
     setPublishOutcome(null);
+    semesterEditedManuallyRef.current = false;
+    setSemesterLabel("");
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
   };
 
-  const handleParseWorkbook = async () => {
-    if (!selectedFile) {
-      toast.error("Select a rendered .xlsx routine workbook first.");
-      return;
-    }
-
+  const runParse = async (
+    file: File,
+    policy: UploadValidationPolicy,
+  ) => {
     setIsParsing(true);
     setParseError(null);
     setPublishOutcome(null);
     setPublishError(null);
 
     try {
+      const engineUrl = getEngineBaseUrl();
+      const isLocalEngine = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(
+        engineUrl,
+      );
       let parsed: ParsedRenderedWorkbookResponse;
-      if (isDevPreview) {
-        parsed = await buildDevPreviewParsedWorkbook(selectedFile.name);
+      if (isDevPreview && !isLocalEngine) {
+        parsed = await buildDevPreviewParsedWorkbook(file.name, policy);
       } else {
-        const assembled =
-          baselineQuery.data ??
-          (await fetchBaselineConfigAndBuild(false).catch(() => null));
-        parsed = await parseRenderedWorkbook(selectedFile, {
+        const assembled = isDevPreview
+          ? await fetchBaselineConfigAndBuild(true).catch(() => null)
+          : (baselineQuery.data ??
+            (await fetchBaselineConfigAndBuild(false).catch(() => null)));
+        parsed = await parseRenderedWorkbook(file, {
           config: assembled?.config,
+          validationPolicy: policy,
         });
       }
       setParsedResult(parsed);
-      setSemesterLabel((current) =>
-        current.trim() ? current : (parsed.detected_semester ?? ""),
-      );
+      if (!semesterEditedManuallyRef.current && parsed.detected_semester) {
+        setSemesterLabel(parsed.detected_semester);
+      }
       setValidationDetailsOpen(false);
       setWarningsOpen(parsed.warnings.length > 0 && parsed.warnings.length <= 5);
       toast.success(
         `Parsed ${parsed.rows.length + parsed.service_rows.length} routine slots (${parsed.detected_format})`,
       );
     } catch (err) {
+      setParsedResult(null);
       const msg =
         err instanceof EngineJobError
           ? err.message
@@ -312,6 +365,57 @@ export function UploadRoutineTab() {
       setIsParsing(false);
     }
   };
+
+  const handleParseWorkbook = async () => {
+    if (!selectedFile) {
+      toast.error("Select a rendered .xlsx routine workbook first.");
+      return;
+    }
+    await runParse(selectedFile, validationPolicy);
+  };
+
+  const updateValidationPolicy = (
+    patch: Partial<UploadValidationPolicy>,
+    reverify = true,
+  ) => {
+    const nextPolicy = { ...validationPolicy, ...patch };
+    setValidationPolicy(nextPolicy);
+    if (reverify && selectedFile && parsedResult) {
+      void runParse(selectedFile, nextPolicy);
+    }
+  };
+
+  const detectedPeriodsForMatrix = useMemo(
+    () =>
+      parsedResult?.detected_periods?.map((period) => ({
+        idx: period.period_index,
+        col: period.col_letter,
+        start: period.start_time,
+        end: period.end_time,
+        label: `${period.start_time.slice(0, 5)}-${period.end_time.slice(0, 5)}`,
+      })),
+    [parsedResult?.detected_periods],
+  );
+
+  const previewFridayJummahPeriod = useMemo<number | null>(() => {
+    if (validationPolicy.friday_jummah_mode === "off") return null;
+    if (validationPolicy.friday_jummah_mode === "p4") return 4;
+    if (validationPolicy.friday_jummah_mode === "p5") return 5;
+    if (parsedResult?.detected_jummah_period !== undefined) {
+      return parsedResult.detected_jummah_period;
+    }
+    return detectedPeriodsForMatrix
+      ? suggestFridayJummahPeriod(detectedPeriodsForMatrix)
+      : null;
+  }, [
+    detectedPeriodsForMatrix,
+    parsedResult?.detected_jummah_period,
+    validationPolicy.friday_jummah_mode,
+  ]);
+
+  const hasBlockedPeriodViolation = validationIssues.some(
+    (issue) => issue.key === "blocked_period_violations",
+  );
 
   const handleConfirmPublish = async () => {
     if (!parsedResult || !selectedFile) return;
@@ -357,6 +461,12 @@ export function UploadRoutineTab() {
       });
       void queryClient.invalidateQueries({
         queryKey: ["admin-dashboard-counts"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-dynamic-courses"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
       });
 
       if (outcome.secondaryAuditError) {
@@ -540,7 +650,10 @@ export function UploadRoutineTab() {
               id="upload-semester-label"
               type="text"
               value={semesterLabel}
-              onChange={(e) => setSemesterLabel(e.target.value)}
+              onChange={(e) => {
+                semesterEditedManuallyRef.current = e.target.value.trim().length > 0;
+                setSemesterLabel(e.target.value);
+              }}
               placeholder="e.g. Spring 2026 · Final Committee Routine"
               className="h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
             />
@@ -560,6 +673,159 @@ export function UploadRoutineTab() {
               placeholder="Committee approval note or revision summary"
               className="h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
             />
+          </div>
+        </div>
+
+        {/* Validation Rules Control Strip */}
+        <div
+          data-testid="upload-validation-rules"
+          className="space-y-3 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                Validation Rules
+              </div>
+              <p className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                Choose which departmental rules block publishing. Changing any rule
+                re-verifies your selected file in place.
+              </p>
+            </div>
+            <Badge
+              tone="pine"
+              mono
+              data-testid="upload-always-on-integrity-badge"
+            >
+              Teacher, Section &amp; Room Clashes: Always Checked
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="space-y-1.5 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                Friday Jummah Check
+              </div>
+              <div
+                role="group"
+                aria-label="Friday Jummah validation rule"
+                className="inline-flex w-full flex-wrap items-center gap-1 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+              >
+                {(
+                  [
+                    {
+                      value: "auto",
+                      label: "Auto (Detect from Sheet)",
+                    },
+                    { value: "p4", label: "Period 4" },
+                    { value: "p5", label: "Period 5" },
+                    { value: "off", label: "Off" },
+                  ] as ReadonlyArray<{
+                    value: FridayJummahValidationMode;
+                    label: string;
+                  }>
+                ).map((opt) => {
+                  const active = validationPolicy.friday_jummah_mode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={isParsing}
+                      aria-pressed={active}
+                      data-testid={`upload-jummah-mode-${opt.value}`}
+                      onClick={() =>
+                        updateValidationPolicy({
+                          friday_jummah_mode: opt.value,
+                        })
+                      }
+                      className={cn(
+                        "h-[28px] flex-1 rounded-[5px] border px-2 text-[11.5px] whitespace-nowrap transition-colors",
+                        active
+                          ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                          : "border-transparent font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Summer 75-min sheets usually use Period 4; Winter/Fall 60-min
+                sheets use Period 5.
+              </p>
+            </div>
+
+            <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+              <div className="flex items-center justify-between gap-3 px-3 py-2">
+                <div>
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    Match Settings Blocked Slots
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    Block classes placed in slots marked blocked in Timetable Settings.
+                  </div>
+                </div>
+                <Switch
+                  checked={validationPolicy.check_settings_blocked_periods}
+                  disabled={isParsing}
+                  data-testid="upload-toggle-settings-blocked"
+                  aria-label="Match Settings Blocked Slots"
+                  onCheckedChange={(checked) =>
+                    updateValidationPolicy({
+                      check_settings_blocked_periods: checked,
+                    })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-3 py-2">
+                <div>
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    Check Teacher Off-Days
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    Flag classes assigned on a teacher&apos;s declared off-day.
+                  </div>
+                </div>
+                <Switch
+                  checked={validationPolicy.check_teacher_off_days}
+                  disabled={isParsing}
+                  data-testid="upload-toggle-teacher-offdays"
+                  aria-label="Check Teacher Off-Days"
+                  onCheckedChange={(checked) =>
+                    updateValidationPolicy({
+                      check_teacher_off_days: checked,
+                    })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-3 py-2">
+                <div>
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    Check Lab &amp; Course Rules
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    Verify lab courses use lab rooms and match Course Eligibility.
+                  </div>
+                </div>
+                <Switch
+                  checked={
+                    validationPolicy.check_room_and_lab_rules &&
+                    validationPolicy.check_course_eligibility
+                  }
+                  disabled={isParsing}
+                  data-testid="upload-toggle-lab-course-rules"
+                  aria-label="Check Lab and Course Rules"
+                  onCheckedChange={(checked) =>
+                    updateValidationPolicy({
+                      check_room_and_lab_rules: checked,
+                      check_course_eligibility: checked,
+                    })
+                  }
+                />
+              </div>
+            </div>
           </div>
         </div>
 
@@ -584,7 +850,7 @@ export function UploadRoutineTab() {
               {isParsing
                 ? "Parsing Workbook…"
                 : parsedResult
-                  ? "Re-Parse Workbook"
+                  ? "Apply & Re-Verify"
                   : "Parse & Validate Workbook"}
             </span>
           </Button>
@@ -712,20 +978,30 @@ export function UploadRoutineTab() {
                 )}
               </div>
 
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                data-testid="upload-publish-btn"
-                disabled={!canPublish}
-                onClick={() => {
-                  setPublishError(null);
-                  setPublishStep("idle");
-                  setPublishModalOpen(true);
-                }}
-              >
-                <span>Publish Parsed Routine</span>
-              </Button>
+              <div className="flex flex-col items-end gap-1">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  data-testid="upload-publish-btn"
+                  disabled={!canPublish}
+                  onClick={() => {
+                    setPublishError(null);
+                    setPublishStep("idle");
+                    setPublishModalOpen(true);
+                  }}
+                >
+                  <span>Publish Parsed Routine</span>
+                </Button>
+                {publishDisabledReason && (
+                  <span
+                    data-testid="upload-publish-disabled-reason"
+                    className="text-right text-[11px] text-[var(--sem-conflict-ink)]"
+                  >
+                    {publishDisabledReason}
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Summary Metric Strip */}
@@ -807,6 +1083,61 @@ export function UploadRoutineTab() {
                           {issue.label}: {issue.count}
                         </Badge>
                       ))}
+                    </div>
+                  )}
+                  {hasBlockedPeriodViolation && (
+                    <div
+                      className="mt-2.5 flex flex-wrap items-center gap-2"
+                      data-testid="upload-jummah-quickfix-actions"
+                    >
+                      {validationPolicy.friday_jummah_mode !== "auto" && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={isParsing}
+                          data-testid="upload-quickfix-jummah-auto"
+                          onClick={() =>
+                            updateValidationPolicy({
+                              friday_jummah_mode: "auto",
+                            })
+                          }
+                        >
+                          Auto-Detect Jummah From Sheet
+                        </Button>
+                      )}
+                      {validationPolicy.friday_jummah_mode !== "p5" && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={isParsing}
+                          data-testid="upload-quickfix-jummah-p5"
+                          onClick={() =>
+                            updateValidationPolicy({
+                              friday_jummah_mode: "p5",
+                            })
+                          }
+                        >
+                          Switch Jummah Check to Period 5 &amp; Re-Verify
+                        </Button>
+                      )}
+                      {validationPolicy.check_settings_blocked_periods && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={isParsing}
+                          data-testid="upload-quickfix-ignore-settings-blocked"
+                          onClick={() =>
+                            updateValidationPolicy({
+                              check_settings_blocked_periods: false,
+                            })
+                          }
+                        >
+                          Ignore Settings Blocked Slots &amp; Re-Verify
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1012,17 +1343,12 @@ export function UploadRoutineTab() {
 
             <AcademicTimetableMatrix
               overrideRows={allParsedRows}
-              overridePeriods={parsedResult.detected_periods?.map((period) => ({
-                idx: period.period_index,
-                col: period.col_letter,
-                start: period.start_time,
-                end: period.end_time,
-                label: `${period.start_time.slice(0, 5)}-${period.end_time.slice(0, 5)}`,
-              }))}
+              overridePeriods={detectedPeriodsForMatrix}
               overrideBreakAfterPeriod={
                 parsedResult.detected_break?.after_period_index
               }
               overrideBreakLabel={parsedResult.detected_break?.label}
+              overrideFridayJummahPeriod={previewFridayJummahPeriod}
               semesterLabel={
                 semesterLabel.trim() ||
                 parsedResult.detected_semester ||

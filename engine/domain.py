@@ -714,6 +714,7 @@ class CommitteePolicySnapshot:
     daily_slot_count: int = 7
     allow_online_slot: bool = False
     friday_no_p4: bool = True
+    friday_jummah_period: int | None = None
     auto_resolve_undeclared_off_days: bool = True
 
     def __post_init__(self):
@@ -729,6 +730,8 @@ class CommitteePolicySnapshot:
             raise ValueError('daily_slot_count must be 6 or 7')
         if not 0 <= self.sust_adjunct_max_gap <= 4:
             raise ValueError('sust_adjunct_max_gap must be between 0 and 4')
+        if self.friday_jummah_period is not None and not 1 <= self.friday_jummah_period <= 12:
+            raise ValueError('friday_jummah_period must be between 1 and 12 when set')
 
     @classmethod
     def from_dict(cls, data: Any) -> 'CommitteePolicySnapshot':
@@ -762,6 +765,13 @@ class CommitteePolicySnapshot:
             if str(name).strip()
         }))
 
+        raw_jummah = merged.get('friday_jummah_period')
+        parsed_jummah: int | None
+        if raw_jummah is None or raw_jummah == '':
+            parsed_jummah = None
+        else:
+            parsed_jummah = int(raw_jummah)
+
         return cls(
             schema_version=int(merged.get('schema_version', 1)),
             default_section_weekend=weekend,
@@ -780,6 +790,7 @@ class CommitteePolicySnapshot:
             daily_slot_count=int(merged.get('daily_slot_count', 7)),
             allow_online_slot=bool(merged.get('allow_online_slot', False)),
             friday_no_p4=bool(merged.get('friday_no_p4', True)),
+            friday_jummah_period=parsed_jummah,
             auto_resolve_undeclared_off_days=bool(merged.get('auto_resolve_undeclared_off_days', True)),
         )
 
@@ -802,6 +813,7 @@ class CommitteePolicySnapshot:
             'daily_slot_count': self.daily_slot_count,
             'allow_online_slot': self.allow_online_slot,
             'friday_no_p4': self.friday_no_p4,
+            'friday_jummah_period': self.friday_jummah_period,
             'auto_resolve_undeclared_off_days': self.auto_resolve_undeclared_off_days,
         }
 

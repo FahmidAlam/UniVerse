@@ -98,6 +98,7 @@ export interface EngineSlotWindow {
 export interface EngineConfigPayload {
   break_after_period?: number;
   break_col?: string;
+  friday_jummah_period?: number | null;
   rooms: Array<{
     name: string;
     is_lab: boolean;
@@ -165,6 +166,7 @@ export interface EngineConfigPayload {
     excluded_periods: number[];
     semester_map: Record<string, number>;
     friday_no_p4: boolean;
+    friday_jummah_period?: number | null;
     service_scope: "resource_only" | "ignore";
     weights: {
       different_days: number;
@@ -404,6 +406,16 @@ export interface DetectedWorkbookBreak {
   col_letter: string;
 }
 
+export type FridayJummahValidationMode = "auto" | "p4" | "p5" | "off";
+
+export interface UploadValidationPolicy {
+  friday_jummah_mode: FridayJummahValidationMode;
+  check_settings_blocked_periods: boolean;
+  check_teacher_off_days: boolean;
+  check_room_and_lab_rules: boolean;
+  check_course_eligibility: boolean;
+}
+
 export interface ParsedRenderedWorkbookResponse {
   rows: RoutineRow[];
   service_rows: RoutineRow[];
@@ -415,6 +427,7 @@ export interface ParsedRenderedWorkbookResponse {
   detected_periods?: DetectedWorkbookPeriod[];
   detected_break?: DetectedWorkbookBreak | null;
   detected_semester?: string | null;
+  detected_jummah_period?: number | null;
 }
 
 export interface RetryAuditParams {

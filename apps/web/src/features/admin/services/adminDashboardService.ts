@@ -1,4 +1,10 @@
-import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
+import {
+  ACADEMIC_WEEK_DAYS,
+  evaluateR7FacultyPolicy,
+  fetchFaculty,
+  type FacultyEmploymentType,
+} from "@/features/admin/services/facultyService";
+import { fetchRooms } from "@/features/admin/services/roomsService";
 import {
   aggregateRoomLoad,
   computeBatchSectionBreakdown,
@@ -176,13 +182,27 @@ export function aggregateDailySlotLoad(
 }
 
 export function countR7Advisories(
-  rows: ReadonlyArray<{ off_days?: unknown; is_active?: unknown }>,
+  rows: ReadonlyArray<{
+    off_days?: unknown;
+    is_active?: unknown;
+    employment_type?: unknown;
+    allow_three_off_days?: unknown;
+  }>,
 ): number {
   let count = 0;
   for (const r of rows) {
     if (r.is_active === false) continue;
-    const offDays = Array.isArray(r.off_days) ? r.off_days : [];
-    if (offDays.length < 2 || offDays.length > 3) {
+    const offDays = Array.isArray(r.off_days) ? r.off_days.map(String) : [];
+    const emp: FacultyEmploymentType =
+      r.employment_type === "adjunct" || r.employment_type === "guest"
+        ? r.employment_type
+        : "permanent";
+    const evaluation = evaluateR7FacultyPolicy({
+      employment_type: emp,
+      off_days: offDays,
+      allow_three_off_days: Boolean(r.allow_three_off_days),
+    });
+    if (!evaluation.valid) {
       count += 1;
     }
   }
@@ -294,13 +314,11 @@ export async function fetchAdminDashboardCounts(
     profiles,
     routines,
     notifications,
-    timetableRooms,
-    timetableFaculty,
     timetableCourseEligibility,
     activeVerResp,
     routinesLoadResp,
-    roomsSummaryResp,
-    facultySummaryResp,
+    catalogRooms,
+    catalogFaculty,
     whitelists,
     resources,
     latestSolverRun,
@@ -308,8 +326,6 @@ export async function fetchAdminDashboardCounts(
     countTable("profiles"),
     countTable("routines"),
     countTable("notifications"),
-    countTable("timetable_rooms"),
-    countTable("timetable_faculty"),
     countTable("timetable_course_eligibility"),
     supabase
       .from("routine_versions")
@@ -322,8 +338,8 @@ export async function fetchAdminDashboardCounts(
       .from("routines")
       .select("day, batch, section, room, teacher_code, teacher_name, subject_code, subject, is_service, is_active")
       .eq("is_active", true),
-    supabase.from("timetable_rooms").select("name, is_lab, is_gallery, is_active, dept"),
-    supabase.from("timetable_faculty").select("acronym, full_name, dept, designation, off_days, is_active"),
+    fetchRooms(false),
+    fetchFaculty(false),
     safeCountTable("whitelists"),
     safeCountTable("resources"),
     fetchLatestSolverRunSafe(),
@@ -335,17 +351,12 @@ export async function fetchAdminDashboardCounts(
   if (routinesLoadResp.error) {
     throw new Error(`routines: ${routinesLoadResp.error.message}`);
   }
-  if (roomsSummaryResp.error) {
-    throw new Error(`timetable_rooms: ${roomsSummaryResp.error.message}`);
-  }
-  if (facultySummaryResp.error) {
-    throw new Error(`timetable_faculty: ${facultySummaryResp.error.message}`);
-  }
 
   const activeRoutineRows = routinesLoadResp.data ?? [];
-  const catalogRooms = roomsSummaryResp.data ?? [];
-  const catalogFaculty = facultySummaryResp.data ?? [];
-  const coverage = deriveRoomCoverageMetrics(activeRoutineRows, timetableRooms);
+  const timetableRooms = catalogRooms.length;
+  const timetableFaculty = catalogFaculty.length;
+  const activeRoomsCount = catalogRooms.filter((r) => r.is_active).length;
+  const coverage = deriveRoomCoverageMetrics(activeRoutineRows, activeRoomsCount);
 
   return {
     profiles,

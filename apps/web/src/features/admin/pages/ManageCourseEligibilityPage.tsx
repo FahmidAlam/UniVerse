@@ -7,7 +7,7 @@ import {
   Trash,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -205,33 +205,64 @@ export function ManageCourseEligibilityPage() {
     retry: false,
   });
 
-  const facultyNameByAcronym = useMemo(() => {
-    const map = new Map<string, string>();
+  const facultyByAcronym = useMemo(() => {
+    const map = new Map<
+      string,
+      { label: string; isActive: boolean }
+    >();
     for (const f of facultyList) {
-      map.set(f.acronym.toUpperCase(), f.full_name?.trim() || f.dept || "Faculty");
+      map.set(f.acronym.toUpperCase(), {
+        label: f.full_name?.trim() || f.dept || "Faculty",
+        isActive: f.is_active !== false,
+      });
     }
     return map;
   }, [facultyList]);
 
+  const facultyNameByAcronym = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [acronym, info] of facultyByAcronym.entries()) {
+      map.set(acronym, info.label);
+    }
+    return map;
+  }, [facultyByAcronym]);
+
   const facultyComboboxOptions = useMemo<ComboboxOption[]>(() => {
-    const map = new Map<string, ComboboxOption>();
+    const map = new Map<string, { option: ComboboxOption; isActive: boolean }>();
     for (const f of facultyList) {
       const code = f.acronym.toUpperCase();
+      const subtitleBase = f.dept ?? f.designation ?? undefined;
       map.set(code, {
-        value: code,
-        label: f.full_name?.trim() || code,
-        subtitle: f.dept ?? f.designation ?? undefined,
+        isActive: f.is_active !== false,
+        option: {
+          value: code,
+          label: f.full_name?.trim() || code,
+          subtitle:
+            f.is_active === false
+              ? `${subtitleBase ? `${subtitleBase} · ` : ""}(Inactive)`
+              : subtitleBase,
+        },
       });
     }
     for (const r of records) {
       const code = r.acronym.toUpperCase();
       if (!map.has(code)) {
-        map.set(code, { value: code, label: code, subtitle: "Existing rule" });
+        map.set(code, {
+          isActive: false,
+          option: {
+            value: code,
+            label: code,
+            subtitle: "Existing rule · (Removed)",
+          },
+        });
       }
     }
-    return Array.from(map.values()).sort((a, b) =>
-      a.value.localeCompare(b.value),
-    );
+    return Array.from(map.values())
+      .sort((a, b) => {
+        if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+        return a.option.value.localeCompare(b.option.value);
+      })
+      .map((entry) => entry.option);
   }, [facultyList, records]);
 
   const courseTitleByCode = useMemo(() => {
@@ -324,6 +355,12 @@ export function ManageCourseEligibilityPage() {
       void queryClient.invalidateQueries({
         queryKey: ["admin-timetable-eligibility"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-dashboard-counts"],
+      });
       setSelectedId(saved.id);
       reset(toFormValues(saved));
       toast.success(
@@ -350,6 +387,12 @@ export function ManageCourseEligibilityPage() {
       void queryClient.invalidateQueries({
         queryKey: ["admin-timetable-eligibility"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-dashboard-counts"],
+      });
       toast.success(
         `${vars.ids.length} rule(s) marked ${vars.isEligible ? "eligible" : "blocked"}`,
       );
@@ -367,6 +410,12 @@ export function ManageCourseEligibilityPage() {
     onSuccess: (_data, ids) => {
       void queryClient.invalidateQueries({
         queryKey: ["admin-timetable-eligibility"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-dashboard-counts"],
       });
       if (selectedId && ids.includes(selectedId)) {
         setSelectedId(null);
@@ -428,21 +477,27 @@ export function ManageCourseEligibilityPage() {
         header: "Faculty",
         accessor: (r) => r.acronym,
         cell: (r) => {
-          const fullName = facultyNameByAcronym.get(r.acronym.toUpperCase());
+          const info = facultyByAcronym.get(r.acronym.toUpperCase());
           return (
             <div className="min-w-0">
-              <div className="font-mono-tabular font-semibold text-[var(--ink-primary)]">
-                {r.acronym}
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono-tabular font-semibold text-[var(--ink-primary)]">
+                  {r.acronym}
+                </span>
+                {info ? (
+                  !info.isActive && (
+                    <Badge tone="neutral">Inactive</Badge>
+                  )
+                ) : (
+                  facultyList.length > 0 && (
+                    <Badge tone="conflict">Removed</Badge>
+                  )
+                )}
               </div>
-              {fullName && (
+              {info?.label && (
                 <div className="truncate text-[11.5px] text-[var(--ink-muted)]">
-                  {fullName}
+                  {info.label}
                 </div>
-              )}
-              {errors.preferred_sections && (
-                <p className="text-[12px] text-[var(--sem-conflict-ink)]">
-                  {errors.preferred_sections.message}
-                </p>
               )}
             </div>
           );
@@ -519,7 +574,7 @@ export function ManageCourseEligibilityPage() {
           ),
       },
     ],
-    [facultyNameByAcronym, courseTitleByCode],
+    [facultyByAcronym, facultyList.length, courseTitleByCode],
   );
 
   const bulkActions = useMemo<BulkActionItem[]>(
@@ -590,23 +645,26 @@ export function ManageCourseEligibilityPage() {
       .map(([code, title]) => ({ code, title }));
   }, [courseOptionsRaw, customCourses]);
 
-  const selectFacultyForBatch = (acronym: string) => {
-    const clean = acronym.trim().toUpperCase();
-    setAssignFacultyAcronym(clean);
-    const nextDrafts: Record<string, FacultyCourseDraftState> = {};
-    for (const r of records) {
-      if (r.acronym.toUpperCase() === clean) {
-        nextDrafts[r.course_code.toUpperCase()] = {
-          status: r.is_eligible ? "allowed" : "blocked",
-          priority: r.priority,
-          preferredSections: r.preferred_sections,
-          sectionConstraintMode: r.section_constraint_mode,
-        };
+  const selectFacultyForBatch = useCallback(
+    (acronym: string) => {
+      const clean = acronym.trim().toUpperCase();
+      setAssignFacultyAcronym(clean);
+      const nextDrafts: Record<string, FacultyCourseDraftState> = {};
+      for (const r of records) {
+        if (r.acronym.toUpperCase() === clean) {
+          nextDrafts[r.course_code.toUpperCase()] = {
+            status: r.is_eligible ? "allowed" : "blocked",
+            priority: r.priority,
+            preferredSections: r.preferred_sections,
+            sectionConstraintMode: r.section_constraint_mode,
+          };
+        }
       }
-    }
-    setAssignDrafts(nextDrafts);
-    setAssignDirty(false);
-  };
+      setAssignDrafts(nextDrafts);
+      setAssignDirty(false);
+    },
+    [records],
+  );
 
   useEffect(() => {
     if (urlSelectionApplied.current || isLoading) return;
@@ -618,8 +676,25 @@ export function ManageCourseEligibilityPage() {
     } else {
       setSearch(courseFromUrl);
     }
-    if (courseFromUrl) setAssignCourseSearch(courseFromUrl);
-  }, [courseFromUrl, facultyFromUrl, isLoading, records, selectFacultyForBatch]);
+    if (courseFromUrl) {
+      setAssignCourseSearch(courseFromUrl);
+      if (
+        !courseOptionsRaw.some(
+          (c) => c.code.toUpperCase() === courseFromUrl.toUpperCase(),
+        )
+      ) {
+        setCustomCourses((prev) =>
+          prev.includes(courseFromUrl) ? prev : [...prev, courseFromUrl],
+        );
+      }
+    }
+  }, [
+    courseFromUrl,
+    courseOptionsRaw,
+    facultyFromUrl,
+    isLoading,
+    selectFacultyForBatch,
+  ]);
 
   const batchAssignMutation = useMutation({
     mutationFn: async () => {
@@ -647,6 +722,7 @@ export function ManageCourseEligibilityPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-eligibility"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-engine-baseline-config"] });
       setAssignDirty(false);
       toast.success(`Saved eligibility assignments for ${assignFacultyAcronym}`);
     },

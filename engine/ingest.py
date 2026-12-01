@@ -51,6 +51,39 @@ UNSCHEDULED_REFERENCE_BATCH = re.compile(
     r"^(?:retake|improvement|m\.?\s*sc|msc)\b",
     re.IGNORECASE,
 )
+_PENDING_TEACHER_TOKENS = frozenset({
+    "TBA",
+    "TBD",
+    "PENDING",
+    "FACULTY-PENDING",
+    "FACULTY_PENDING",
+    "FACULTY PENDING",
+    "UNASSIGNED",
+    "NONE",
+    "N/A",
+    "NA",
+    "-",
+})
+
+
+def _parse_teacher_tokens(raw: object) -> list[str]:
+    """Parse scalar or slash/comma/ampersand-separated co-teacher tokens."""
+    text = str(raw).strip() if raw is not None else ""
+    if not text:
+        return []
+    tokens: list[str] = []
+    seen_upper: set[str] = set()
+    for part in re.split(r"[/,&+]+", text):
+        cleaned = re.sub(r"\s+", " ", part).strip()
+        if not cleaned:
+            continue
+        upper = cleaned.upper()
+        if upper in _PENDING_TEACHER_TOKENS:
+            continue
+        if upper not in seen_upper:
+            seen_upper.add(upper)
+            tokens.append(cleaned)
+    return tokens
 
 #: Fallback when the workbook carries no usable session count for an offering.
 DEFAULT_SESSIONS_PER_WEEK = 2
@@ -280,7 +313,7 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
     cNoC = _col(h, "no. of class", "no of class")
     cDur = _col(h, "class duration")
     cWk = _col(h, "class/week", "class /week", "class per week")
-    cService = _col(h, 'is service')
+    cService = _col(h, "is service", "is_service")
     missing = [n for n, c in {"Batch": cB, "Section": cS, "Course Code": cCode,
                               "Teacher": cTea}.items() if c is None]
     if missing:
@@ -311,7 +344,7 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
             continue
 
         section = ws.cell(row=r, column=cS).value
-        section = str(section).strip() if section is not None else ""
+        section = re.sub(r"\s*\+\s*", "+", str(section).strip()) if section is not None else ""
         service = (not batch.isdigit() and batch.casefold() not in
                    {'retake', 'improvement', 'retake/improvement'}) or bool(SERVICE_SECTION.match(section))
         if not section and UNSCHEDULED_REFERENCE_BATCH.match(batch):
@@ -330,8 +363,8 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
 
         title = ws.cell(row=r, column=cTitle).value if cTitle else None
         title = str(title).strip() if title else code
-        teacher = ws.cell(row=r, column=cTea).value
-        teacher = str(teacher).strip() if teacher is not None else ""
+        raw_teacher = ws.cell(row=r, column=cTea).value
+        teachers = _parse_teacher_tokens(raw_teacher)
         credit = _as_float(ws.cell(row=r, column=cCredit).value) if cCredit else None
         classes = _as_int(ws.cell(row=r, column=cNoC).value) if cNoC else None
         per_week = _as_int(ws.cell(row=r, column=cWk).value) if cWk else None
@@ -346,7 +379,7 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
                     f"Row {r} ({code} {batch}-{section}): Class Duration={dur} "
                     f"(every other row is 1.5).")
 
-        if teacher == "":
+        if not teachers:
             warnings.append(f'Row {r} ({code} {batch}-{section}): faculty pending; course requirement retained.')
 
         cohort = f"{batch}-{section}" if section else f"{batch}"
@@ -377,9 +410,12 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
                     f"{code} {cohort}: rows disagree on Credit "
                     f"({entry['credit']} vs {credit}); keeping {entry['credit']}.")
 
-        if teacher and teacher not in entry["teachers"]:
-            entry["teachers"].append(teacher)
-        if not teacher:
+        existing_upper = {t.upper() for t in entry["teachers"]}
+        for teacher_tok in teachers:
+            if teacher_tok.upper() not in existing_upper:
+                existing_upper.add(teacher_tok.upper())
+                entry["teachers"].append(teacher_tok)
+        if not teachers:
             entry['pending_rows'].append(r)
         entry["rows"].append(r)
         if classes is not None:

@@ -151,19 +151,23 @@ function normalizedTeacherCodes(row: {
     ...(row.teachers ?? []),
     ...(row.teacher_code ? [row.teacher_code] : []),
   ];
-  return Array.from(
-    new Set(
-      raw
-        .map((c) => c.trim().toUpperCase())
-        .filter(
-          (c) =>
-            c.length > 0 &&
-            c !== "TBA" &&
-            c !== "PENDING" &&
-            c !== "FACULTY-PENDING",
-        ),
-    ),
-  );
+  const tokens: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    for (const part of item.split(/[/,&+]+/)) {
+      const clean = part.trim().toUpperCase();
+      if (
+        clean.length > 0 &&
+        clean !== "TBA" &&
+        clean !== "TBD" &&
+        clean !== "PENDING" &&
+        clean !== "FACULTY-PENDING"
+      ) {
+        tokens.push(clean);
+      }
+    }
+  }
+  return Array.from(new Set(tokens));
 }
 
 /**
@@ -174,14 +178,18 @@ export function detectRoutineClashes(
   candidate: Pick<
     RoutineWriteInput,
     "day" | "time_start" | "time_end" | "teacher_code" | "room" | "batch" | "section"
-  > & { teachers?: string[] },
+  > & { teachers?: string[]; teacher_codes?: string[] | null },
   existingRows: readonly RoutineRow[],
   ignoreId?: string | null,
   roomAliases: Record<string, string> = {},
 ): RoutineClash[] {
   const clashes: RoutineClash[] = [];
   const candDay = candidate.day.trim().toLowerCase();
-  const candTeachers = normalizedTeacherCodes(candidate);
+  const candTeachers = normalizedTeacherCodes({
+    teacher_code: candidate.teacher_code,
+    teachers: candidate.teachers,
+    teacher_codes: candidate.teacher_codes ?? undefined,
+  });
   const candRoomRaw = candidate.room.trim().toUpperCase();
   const candRoomKey =
     candRoomRaw && candRoomRaw !== "TBA"

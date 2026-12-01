@@ -229,6 +229,9 @@ export function ManageRoomsPage() {
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-rooms"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
       setSelectedId(saved.id);
       reset(toFormValues(saved));
       toast.success(`Saved room ${saved.name}`);
@@ -246,6 +249,9 @@ export function ManageRoomsPage() {
     onSuccess: (_, vars) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-rooms"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
       toast.success(
         `${vars.ids.length} room${vars.ids.length > 1 ? "s" : ""} marked ${vars.isActive ? "active" : "inactive"}`,
       );
@@ -283,6 +289,9 @@ export function ManageRoomsPage() {
     onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-rooms"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
       toast.success(
         `${vars.name} marked ${vars.isActive ? "active" : "inactive"}`,
       );
@@ -294,6 +303,9 @@ export function ManageRoomsPage() {
     onSuccess: (_, ids) => {
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-rooms"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
       if (selectedId && ids.includes(selectedId)) {
         setSelectedId(null);
         reset(toFormValues(null));

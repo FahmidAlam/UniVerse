@@ -164,6 +164,12 @@ export function ManagePublishedTab() {
       void queryClient.invalidateQueries({
         queryKey: ["admin-dashboard-counts"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-dynamic-courses"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
+      });
       toast.success(
         inspectorMode?.kind === "edit"
           ? `Updated ${saved.subject_code}`
@@ -185,6 +191,12 @@ export function ManagePublishedTab() {
       void queryClient.invalidateQueries({ queryKey: ["admin-routines"] });
       void queryClient.invalidateQueries({
         queryKey: ["admin-dashboard-counts"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-dynamic-courses"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
       });
       toast.success(`Removed ${ids.length} slot(s) from active routine`);
       if (

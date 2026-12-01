@@ -275,7 +275,7 @@ def test_a_taught_friday_p4_lands_in_its_own_column():
     assert str(ws.cell(3, render.BREAK_COL).value) in ("B", "R", "E", "A", "K")
 
 
-def test_a_blocked_friday_p4_still_widens_the_break_across_both_columns():
+def test_a_blocked_friday_p4_keeps_single_break_col_and_friday_header():
     rows = [make_row(batch="70", section="A", code=c, teacher=t, classes=14)
             for c, t in (("CSE-1101", "T1"), ("CSE-1103", "T2"),
                          ("CSE-1105", "T3"))]
@@ -286,18 +286,22 @@ def test_a_blocked_friday_p4_still_widens_the_break_across_both_columns():
     res = solver.solve(ds, cfg, time_limit_s=10)
     ws = openpyxl.load_workbook(
         io.BytesIO(render.render_bytes(res["rows"], ds["cohorts"], cfg)))["Friday"]
-    assert render._break_span("Friday", cfg) == 2
-    assert ws.cell(3, render.BREAK_COL).value == "BREAK"
+    assert render._break_span("Friday", cfg) == 1
+    # Break stays in its single column and Friday P4 keeps a bold centered header with empty cells below.
+    assert ws.cell(render.HEADER_ROW, render.BREAK_COL + 1).value
+    assert ws.cell(render.HEADER_ROW, render.BREAK_COL + 1).font.bold is True
+    assert ws.cell(render.HEADER_ROW, render.BREAK_COL + 1).alignment.horizontal == "center"
+    assert ws.cell(3, render.BREAK_COL + 1).value is None
+    assert str(ws.cell(3, render.BREAK_COL).value) in ("B", "R", "E", "A", "K")
     merged = {str(m) for m in ws.merged_cells.ranges}
-    assert any(m.startswith("G3:H") for m in merged), merged
+    assert not any(m.startswith("G3:H") for m in merged), merged
 
 
-def test_a_generic_blocked_period_widens_the_break_on_that_day_too():
-    """Nothing about this is Friday-specific any more: block period 4 on
-    Tuesday and Tuesday's break widens, while Friday's does not."""
+def test_a_generic_blocked_period_keeps_single_break_col():
+    """Break column stays dedicated to the break column on every day regardless of blocked periods."""
     cfg = solver.load_config(override=make_config(
         friday_no_p4=False, blocked_periods={"Tuesday": [4]}))
-    assert render._break_span("Tuesday", cfg) == 2
+    assert render._break_span("Tuesday", cfg) == 1
     assert render._break_span("Friday", cfg) == 1
 
 

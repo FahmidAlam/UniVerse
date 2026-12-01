@@ -161,7 +161,28 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
   activeSource: "live",
   includeServiceCourses: true,
 
-  setGenerateInputMode: (mode) => set({ generateInputMode: mode }),
+  setGenerateInputMode: (mode) =>
+    set((state) =>
+      state.generateInputMode === mode
+        ? state
+        : {
+            generateInputMode: mode,
+            solverPhase: "idle",
+            activeJobState: null,
+            progress: 0,
+            startedAtMs: null,
+            elapsedMs: 0,
+            jobId: null,
+            errorKind: null,
+            errorMessage: null,
+            solverDiagnostics: null,
+            candidateResult: null,
+            candidateWorkbookBlob: null,
+            candidateConfigSnapshot: null,
+            candidateSemesterLabel: null,
+            publishResult: null,
+          },
+    ),
 
   setWorkbook: (file, bytes) =>
     set({

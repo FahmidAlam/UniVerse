@@ -49,6 +49,8 @@ _SERVICE_SECTION_RE = re.compile(r"^\s*\d+(?:st|nd|rd|th)\s+sem", re.IGNORECASE)
 _LAST_AFTERNOON_HOUR = 7
 _MINUTES_PER_HALF_DAY = 12 * 60
 _MINUTES_PER_DAY = 24 * 60
+_JUMMAH_PRAYER_START_MIN = 12 * 60 + 55
+_JUMMAH_PRAYER_END_MIN = 14 * 60 + 10
 
 _CLOCK_RE = re.compile(
     r"(\d{1,2})(?::(\d{1,2}))?(?::(\d{1,2}))?\s*(a\.?m\.?|p\.?m\.?)?",
@@ -337,13 +339,27 @@ def _cell_text(cell: ET.Element, shared_strings: list[str]) -> str:
     return value
 
 
+def _is_hidden_row(row_el: ET.Element) -> bool:
+    hidden = (_attr(row_el, "hidden") or "").strip().lower()
+    if hidden in {"1", "true"}:
+        return True
+    ht_raw = _attr(row_el, "ht")
+    if ht_raw is not None:
+        try:
+            if float(ht_raw) <= 0.0:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 def _read_grid(xml_bytes: bytes, shared_strings: list[str]) -> dict[int, dict[str, str]]:
     root = ET.fromstring(xml_bytes)
     grid: dict[int, dict[str, str]] = {}
     for row_el in root.iter():
         if _local_name(row_el.tag) != "row":
             continue
-        if _attr(row_el, "hidden") in {"1", "true", "True"}:
+        if _is_hidden_row(row_el):
             continue
         for cell in row_el:
             if _local_name(cell.tag) != "c":
@@ -700,18 +716,26 @@ def _break_column_for_day_sheet(
             for value in header_values
         )
         has_course = any(_parse_session_cells(value) for value in body_values)
+        non_empty_body = [value.strip() for value in body_values if value.strip()]
         body_letters = "".join(
-            re.sub(r"[^A-Z]", "", value.upper()) for value in body_values
+            re.sub(r"[^A-Z]", "", value.upper()) for value in non_empty_body
         )
-        body_has_vertical_break = (
-            not has_course and ("BREAK" in body_letters or "BREAK" in body_values)
-        )
-        if not header_has_break and not body_has_vertical_break:
-            continue
         break_slot = next(
             (slot for value in header_values if (slot := _time_range(combined=value))),
             None,
         )
+        body_has_vertical_break = not has_course and (
+            "BREAK" in body_letters
+            or "BREAK" in body_values
+            or (
+                break_slot is not None
+                and len(body_letters) >= 2
+                and "BREAK".startswith(body_letters)
+                and all(len(v) == 1 for v in non_empty_body)
+            )
+        )
+        if not header_has_break and not body_has_vertical_break:
+            continue
         return col, break_slot
     return None
 
@@ -900,6 +924,20 @@ def _canonical_period_indices(
             continue
         if col in observed_cols and index > 0:
             configured_indices[col] = index
+
+    # If the workbook introduces an unconfigured column to the left of a configured
+    # column (e.g. a 4-before-break sheet using Col G compared against stale 3-before-break
+    # settings using H..J), preserve monotonic left-to-right period numbering.
+    unconfigured = observed_cols - set(configured_indices)
+    if configured_indices and unconfigured:
+        max_cfg_col = max(_column_index(col) for col in configured_indices)
+        if any(_column_index(col) < max_cfg_col for col in unconfigured):
+            return {
+                col: idx
+                for idx, col in enumerate(
+                    sorted(observed_cols, key=_column_index), start=1
+                )
+            }
 
     indices = dict(configured_indices)
     used_indices = set(indices.values())
@@ -1166,73 +1204,74 @@ def _safe_room_key(
         return " ".join(str(label).upper().split())
 
 
-def _friday_jummah_window(
-    friday_periods: list[dict[str, Any]],
-    friday_break: dict[str, Any] | None,
-    fallback_p4_window: tuple[int, int] | None,
-) -> tuple[int, int] | None:
-    if friday_break is not None:
-        try:
-            break_after = int(friday_break.get("after_period_index", 0))
-        except (TypeError, ValueError):
-            break_after = 0
-
-        if break_after >= 4:
-            break_slot = _time_range(combined=str(friday_break.get("label") or ""))
-            if break_slot is not None:
-                start = clock_to_minutes(break_slot.start)
-                end = clock_to_minutes(break_slot.end)
-                if start is not None and end is not None and start < end:
-                    return start, end
-
-            ordered_periods = sorted(
-                friday_periods,
-                key=lambda period: int(period.get("period_index", 0)),
-            )
-            before_break = [
-                period
-                for period in ordered_periods
-                if int(period.get("period_index", 0)) <= break_after
-            ]
-            after_break = [
-                period
-                for period in ordered_periods
-                if int(period.get("period_index", 0)) > break_after
-            ]
-            if before_break and after_break:
-                start = clock_to_minutes(before_break[-1].get("end_time"))
-                end = clock_to_minutes(after_break[0].get("start_time"))
-                if start is not None and end is not None and start < end:
-                    return start, end
-
-    friday_p4 = next(
-        (
-            period
-            for period in friday_periods
-            if period.get("period_index") == 4
-        ),
-        None,
-    )
-    if friday_p4 is not None:
-        start = clock_to_minutes(friday_p4.get("start_time"))
-        end = clock_to_minutes(friday_p4.get("end_time"))
-        if start is not None and end is not None and start < end:
-            return start, end
-
-    return fallback_p4_window
+def _detect_jummah_period(
+    periods: list[dict[str, Any]],
+    mode: str,
+) -> int | None:
+    if mode == "off":
+        return None
+    if mode.startswith("p") and mode[1:].isdigit():
+        return int(mode[1:])
+    best_period: int | None = None
+    best_overlap = 0
+    for period in periods:
+        raw_idx = period.get("period_index")
+        if not isinstance(raw_idx, int):
+            continue
+        start = clock_to_minutes(str(period.get("start_time") or ""))
+        end = clock_to_minutes(str(period.get("end_time") or ""))
+        if start is None or end is None or end <= start:
+            continue
+        overlap = min(end, _JUMMAH_PRAYER_END_MIN) - max(
+            start, _JUMMAH_PRAYER_START_MIN
+        )
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_period = raw_idx
+    return best_period if best_overlap > 0 else None
 
 
-def _extract_config_maps(
-    config: dict[str, Any] | None,
-) -> tuple[
-    list[dict[str, Any]],
-    dict[str, str],
-    dict[str, str],
-    set[str],
-    dict[str, int],
-    bool,
-    dict[str, set[int]],
-]:
+def _clocks_match_settings(
+    detected_periods: list[dict[str, Any]],
+    periods_cfg: list[dict[str, Any]],
+) -> bool:
+    if not detected_periods or not periods_cfg:
+        return False
+    cfg_slots = _periods_by_column(periods_cfg)
+    by_idx: dict[int, tuple[str, str]] = {}
+    for slot in cfg_slots.values():
+        if slot.idx is not None:
+            by_idx[slot.idx] = (slot.start, slot.end)
+    matched = 0
+    for period in detected_periods:
+        idx = period.get("period_index")
+        if idx in by_idx:
+            matched += 1
+            if by_idx[idx] != (period.get("start_time"), period.get("end_time")):
+                return False
+    return matched > 0
+
+
+@dataclass(frozen=True)
+class _ConfigMaps:
+    periods: list[dict[str, Any]]
+    teacher_names: dict[str, str]
+    room_aliases: dict[str, str]
+    unavailable_rooms: set[str]
+    semester_map: dict[str, int]
+    friday_jummah_period: int | None
+    friday_jummah_explicit_off: bool
+    blocked_periods: dict[str, set[int]]
+    teacher_off_days: dict[str, set[str]]
+    rooms_by_key: dict[str, dict[str, Any]]
+    eligibility_by_course: dict[str, tuple[set[str], set[str]]]
+
+
+def _normalize_day_name(raw: str) -> str | None:
+    return _day_from_text(raw)
+
+
+def _extract_config_maps(config: dict[str, Any] | None) -> _ConfigMaps:
     cfg = config if isinstance(config, dict) else {}
     settings = cfg.get("settings") if isinstance(cfg.get("settings"), dict) else {}
 
@@ -1240,13 +1279,38 @@ def _extract_config_maps(
     periods = [p for p in periods_raw if isinstance(p, dict)]
 
     teacher_names: dict[str, str] = {}
+    teacher_off_days: dict[str, set[str]] = {}
     for t in cfg.get("teachers") or []:
-        if isinstance(t, dict) and t.get("acronym") and t.get("full_name"):
-            teacher_names[str(t["acronym"]).strip().upper()] = str(t["full_name"]).strip()
+        if not isinstance(t, dict) or not t.get("acronym"):
+            continue
+        code = str(t["acronym"]).strip().upper()
+        if t.get("full_name"):
+            teacher_names[code] = str(t["full_name"]).strip()
+        raw_off = t.get("off_days")
+        if isinstance(raw_off, (list, set, tuple)):
+            days = {
+                d
+                for item in raw_off
+                if (d := _normalize_day_name(str(item))) is not None
+            }
+            if days:
+                teacher_off_days[code] = days
     if isinstance(cfg.get("teacher_names"), dict):
         for k, v in cfg["teacher_names"].items():
             if k and v:
                 teacher_names[str(k).strip().upper()] = str(v).strip()
+    if isinstance(cfg.get("off_days"), dict):
+        for k, v in cfg["off_days"].items():
+            if k and isinstance(v, (list, set, tuple)):
+                days = {
+                    d
+                    for item in v
+                    if (d := _normalize_day_name(str(item))) is not None
+                }
+                if days:
+                    teacher_off_days.setdefault(str(k).strip().upper(), set()).update(
+                        days
+                    )
 
     room_aliases: dict[str, str] = {}
     raw_aliases = cfg.get("room_aliases") or settings.get("room_aliases") or {}
@@ -1262,6 +1326,38 @@ def _extract_config_maps(
             if r:
                 unavailable_rooms.add(str(r).strip())
 
+    rooms_by_key: dict[str, dict[str, Any]] = {}
+    for room_obj in cfg.get("rooms") or []:
+        if not isinstance(room_obj, dict) or not room_obj.get("name"):
+            continue
+        try:
+            r_key = room_policy.room_key(str(room_obj["name"]), room_aliases)
+        except ValueError:
+            r_key = " ".join(str(room_obj["name"]).upper().split())
+        rooms_by_key[r_key] = {
+            "is_lab": bool(room_obj.get("is_lab")),
+            "room_pool_role": str(room_obj.get("room_pool_role") or "general")
+            .strip()
+            .lower(),
+        }
+
+    eligibility_by_course: dict[str, tuple[set[str], set[str]]] = {}
+    for rule in cfg.get("eligibility") or []:
+        if not isinstance(rule, dict):
+            continue
+        code = _normalize_course_code(str(rule.get("course_code") or ""))
+        acronym = str(rule.get("acronym") or "").strip().upper()
+        if not code or not acronym:
+            continue
+        eligible_set, ineligible_set = eligibility_by_course.setdefault(
+            code, (set(), set())
+        )
+        is_eligible = rule.get("eligible", rule.get("is_eligible", True))
+        if bool(is_eligible):
+            eligible_set.add(acronym)
+        else:
+            ineligible_set.add(acronym)
+
     semester_map: dict[str, int] = {}
     raw_smap = settings.get("semester_map") or cfg.get("semester_map") or {}
     if isinstance(raw_smap, dict):
@@ -1271,9 +1367,29 @@ def _extract_config_maps(
             except (TypeError, ValueError):
                 continue
 
-    friday_no_p4 = bool(
-        settings.get("friday_no_p4", cfg.get("friday_no_p4", True))
+    has_explicit_jummah = (
+        "friday_jummah_period" in settings or "friday_jummah_period" in cfg
     )
+    if has_explicit_jummah:
+        raw_jummah = (
+            settings["friday_jummah_period"]
+            if "friday_jummah_period" in settings
+            else cfg["friday_jummah_period"]
+        )
+        try:
+            friday_jummah_period = (
+                int(raw_jummah) if raw_jummah not in (None, "") else None
+            )
+        except (TypeError, ValueError):
+            friday_jummah_period = None
+        friday_jummah_explicit_off = friday_jummah_period is None
+    else:
+        has_legacy_flag = "friday_no_p4" in settings or "friday_no_p4" in cfg
+        legacy_no_p4 = bool(
+            settings.get("friday_no_p4", cfg.get("friday_no_p4", True))
+        )
+        friday_jummah_period = 4 if legacy_no_p4 else None
+        friday_jummah_explicit_off = has_legacy_flag and not legacy_no_p4
 
     blocked_periods: dict[str, set[int]] = {}
     raw_blocked = settings.get("blocked_periods") or cfg.get("blocked_periods") or {}
@@ -1289,15 +1405,59 @@ def _extract_config_maps(
                 if parsed_set:
                     blocked_periods[str(day_key).strip()] = parsed_set
 
-    return (
-        periods,
-        teacher_names,
-        room_aliases,
-        unavailable_rooms,
-        semester_map,
-        friday_no_p4,
-        blocked_periods,
+    return _ConfigMaps(
+        periods=periods,
+        teacher_names=teacher_names,
+        room_aliases=room_aliases,
+        unavailable_rooms=unavailable_rooms,
+        semester_map=semester_map,
+        friday_jummah_period=friday_jummah_period,
+        friday_jummah_explicit_off=friday_jummah_explicit_off,
+        blocked_periods=blocked_periods,
+        teacher_off_days=teacher_off_days,
+        rooms_by_key=rooms_by_key,
+        eligibility_by_course=eligibility_by_course,
     )
+
+
+def _normalize_validation_policy(
+    raw_policy: dict[str, Any] | None,
+    *,
+    clocks_match_settings: bool,
+    has_settings_periods: bool,
+    config_jummah_off: bool,
+) -> dict[str, Any]:
+    raw = raw_policy if isinstance(raw_policy, dict) else {}
+    raw_mode = raw.get("friday_jummah_mode")
+    if raw_mode is None:
+        friday_jummah_mode = "off" if config_jummah_off else "auto"
+    elif isinstance(raw_mode, int) and not isinstance(raw_mode, bool):
+        friday_jummah_mode = f"p{raw_mode}" if 1 <= raw_mode <= 12 else "auto"
+    else:
+        token = str(raw_mode).strip().lower()
+        if token in {"off", "none", "disabled", "false", ""}:
+            friday_jummah_mode = "off"
+        elif token == "auto":
+            friday_jummah_mode = "auto"
+        elif re.fullmatch(r"p?\d{1,2}", token):
+            num = int(token.lstrip("p"))
+            friday_jummah_mode = f"p{num}" if 1 <= num <= 12 else "auto"
+        else:
+            friday_jummah_mode = "auto"
+
+    if "check_settings_blocked_periods" in raw and raw["check_settings_blocked_periods"] is not None:
+        check_settings_blocked = bool(raw["check_settings_blocked_periods"])
+    else:
+        check_settings_blocked = clocks_match_settings or not has_settings_periods
+
+    return {
+        "friday_jummah_mode": friday_jummah_mode,
+        "check_settings_blocked_periods": check_settings_blocked,
+        "clocks_match_settings": clocks_match_settings,
+        "check_teacher_off_days": bool(raw.get("check_teacher_off_days", False)),
+        "check_room_and_lab_rules": bool(raw.get("check_room_and_lab_rules", False)),
+        "check_course_eligibility": bool(raw.get("check_course_eligibility", False)),
+    }
 
 
 def _validate_rows(
@@ -1305,9 +1465,12 @@ def _validate_rows(
     *,
     room_aliases: dict[str, str],
     unavailable_rooms: set[str],
-    friday_no_p4: bool,
     blocked_periods: dict[str, set[int]],
-    p4_window: tuple[int, int] | None,
+    teacher_off_days: dict[str, set[str]],
+    rooms_by_key: dict[str, dict[str, Any]],
+    eligibility_by_course: dict[str, tuple[set[str], set[str]]],
+    applied_policy: dict[str, Any],
+    resolved_jummah_period: int | None,
     warnings: list[str],
 ) -> dict[str, Any]:
     cycle_warned = [False]
@@ -1351,6 +1514,9 @@ def _validate_rows(
     unresolved_faculty_names = 0
     unavailable_assignments = 0
     blocked_period_violations = 0
+    dayoff_violations = 0
+    lab_room_violations = 0
+    ineligible_assignments = 0
 
     details: dict[str, list[dict[str, Any]]] = {
         "teacher_clashes": [],
@@ -1360,7 +1526,20 @@ def _validate_rows(
         "invalid_time_slots": [],
         "unavailable_room_assignments": [],
         "blocked_period_violations": [],
+        "dayoff_violations": [],
+        "lab_room_violations": [],
+        "ineligible_assignments": [],
     }
+
+    jummah_mode = str(applied_policy.get("friday_jummah_mode") or "auto")
+    check_settings_blocked = bool(applied_policy.get("check_settings_blocked_periods"))
+    check_off_days = bool(applied_policy.get("check_teacher_off_days"))
+    check_room_lab = bool(applied_policy.get("check_room_and_lab_rules"))
+    check_eligibility = bool(applied_policy.get("check_course_eligibility"))
+
+    explicit_jummah_period: int | None = None
+    if jummah_mode.startswith("p") and jummah_mode[1:].isdigit():
+        explicit_jummah_period = int(jummah_mode[1:])
 
     for row in all_rows:
         start = clock_to_minutes(row["time_start"])
@@ -1372,28 +1551,33 @@ def _validate_rows(
             )
             continue
 
-        # Blocked period & Friday P4 Jummah check
-        day_blocked = set(blocked_periods.get(row["day"], set()))
         row_period = row.get("period")
         is_blocked = False
         blocked_reason = "Configured blocked period"
-        if row_period is not None and row_period in day_blocked:
-            is_blocked = True
-        elif (
-            friday_no_p4
-            and row["day"] == "Friday"
-            and p4_window is not None
-            and start < p4_window[1]
-            and p4_window[0] < end
-        ):
-            is_blocked = True
-            blocked_reason = "Friday Jummah / blocked time window"
+
+        if check_settings_blocked:
+            day_blocked = set(blocked_periods.get(row["day"], set()))
+            if row_period is not None and row_period in day_blocked:
+                is_blocked = True
+
+        if not is_blocked and row["day"] == "Friday" and jummah_mode != "off":
+            if explicit_jummah_period is not None:
+                if row_period == explicit_jummah_period:
+                    is_blocked = True
+                    blocked_reason = (
+                        f"Friday Period {explicit_jummah_period} is blocked for Jummah prayer"
+                    )
+            elif (
+                start < _JUMMAH_PRAYER_END_MIN and _JUMMAH_PRAYER_START_MIN < end
+            ):
+                is_blocked = True
+                blocked_reason = "Friday Jummah prayer time window (12:55–14:10)"
 
         if is_blocked:
             blocked_period_violations += 1
             details["blocked_period_violations"].append(
                 {
-                    "period": row_period or 4,
+                    "period": row_period or explicit_jummah_period or resolved_jummah_period or 4,
                     **row_detail(row, blocked_reason),
                 }
             )
@@ -1404,6 +1588,12 @@ def _validate_rows(
             re.sub(r"\s+", " ", row["teacher_name"].strip()).upper()
             if row.get("teacher_name")
             else ""
+        )
+
+        effective_codes = (
+            [str(tc).strip().upper() for tc in teachers_list if str(tc).strip()]
+            if teachers_list
+            else ([str(t_code).strip().upper()] if t_code else [])
         )
 
         if teachers_list:
@@ -1422,6 +1612,40 @@ def _validate_rows(
             unresolved_faculty_names += 1
         else:
             pending_faculty += 1
+
+        if check_off_days and effective_codes:
+            for tc in effective_codes:
+                if row["day"] in teacher_off_days.get(tc, set()):
+                    dayoff_violations += 1
+                    details["dayoff_violations"].append(
+                        row_detail(
+                            row,
+                            f"Teacher {tc} has {row['day']} declared as an off-day.",
+                        )
+                    )
+                    break
+
+        if check_eligibility and effective_codes and not row.get("is_service"):
+            course_key = _normalize_course_code(str(row.get("subject_code") or ""))
+            if course_key in eligibility_by_course:
+                eligible_set, ineligible_set = eligibility_by_course[course_key]
+                bad_teacher = next(
+                    (
+                        tc
+                        for tc in effective_codes
+                        if tc in ineligible_set
+                        or (eligible_set and tc not in eligible_set)
+                    ),
+                    None,
+                )
+                if bad_teacher is not None:
+                    ineligible_assignments += 1
+                    details["ineligible_assignments"].append(
+                        row_detail(
+                            row,
+                            f"Teacher {bad_teacher} is not eligible for {course_key}.",
+                        )
+                    )
 
         # B+C joint-section membership overlap
         groups = {s.strip() for s in str(row["section"]).split("+") if s.strip()}
@@ -1445,6 +1669,19 @@ def _validate_rows(
                         ),
                     }
                 )
+            if check_room_lab and row.get("is_lab") and r_key in rooms_by_key:
+                room_meta = rooms_by_key[r_key]
+                is_lab_room = bool(room_meta.get("is_lab")) or room_meta.get(
+                    "room_pool_role"
+                ) in {"cse_lab", "ecl_lab", "physics_lab"}
+                if not is_lab_room:
+                    lab_room_violations += 1
+                    details["lab_room_violations"].append(
+                        row_detail(
+                            row,
+                            f"Lab course {row.get('subject_code')} is scheduled in non-lab room {room_raw}.",
+                        )
+                    )
 
     def count_clashes(
         bucket: dict[str, list[tuple[int, int, dict[str, Any]]]],
@@ -1524,7 +1761,56 @@ def _validate_rows(
         and cohort_clashes == 0
         and room_clashes == 0
         and blocked_period_violations == 0
+        and dayoff_violations == 0
+        and lab_room_violations == 0
+        and ineligible_assignments == 0
     )
+
+    issue_specs = (
+        ("teacher_clashes", "Teacher Clashes", teacher_clashes),
+        ("cohort_clashes", "Cohort Clashes", cohort_clashes),
+        ("room_clashes", "Room Clashes", room_clashes),
+        ("invalid_time_slots", "Invalid Time Slots", invalid_times),
+        (
+            "unavailable_room_assignments",
+            "Unavailable Room Assignments",
+            unavailable_assignments,
+        ),
+        (
+            "blocked_period_violations",
+            "Blocked Period Violations",
+            blocked_period_violations,
+        ),
+        ("dayoff_violations", "Day-Off Violations", dayoff_violations),
+        ("lab_room_violations", "Lab Room Violations", lab_room_violations),
+        (
+            "ineligible_assignments",
+            "Ineligible Assignments",
+            ineligible_assignments,
+        ),
+    )
+    blocking_issues = [
+        {"key": key, "label": label, "count": count}
+        for key, label, count in issue_specs
+        if count > 0
+    ]
+    advisory_warnings = []
+    if pending_faculty > 0:
+        advisory_warnings.append(
+            {
+                "key": "pending_faculty_assignments",
+                "label": "Pending Faculty Assignments",
+                "count": pending_faculty,
+            }
+        )
+    if unresolved_faculty_names > 0:
+        advisory_warnings.append(
+            {
+                "key": "unresolved_faculty_names",
+                "label": "Unresolved Faculty Names",
+                "count": unresolved_faculty_names,
+            }
+        )
 
     return {
         "teacher_clashes": teacher_clashes,
@@ -1535,6 +1821,15 @@ def _validate_rows(
         "unresolved_faculty_names": unresolved_faculty_names,
         "unavailable_room_assignments": unavailable_assignments,
         "blocked_period_violations": blocked_period_violations,
+        "dayoff_violations": dayoff_violations,
+        "lab_room_violations": lab_room_violations,
+        "ineligible_assignments": ineligible_assignments,
+        "applied_policy": {
+            **applied_policy,
+            "resolved_friday_jummah_period": resolved_jummah_period,
+        },
+        "blocking_issues": blocking_issues,
+        "advisory_warnings": advisory_warnings,
         "details": non_empty_details,
         "ok": ok,
     }
@@ -1545,21 +1840,20 @@ def parse_rendered_workbook(
     *,
     config: dict[str, Any] | None = None,
     subject_titles: dict[str, str] | None = None,
+    validation_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Parse a rendered Leading University 7-day or tabular routine `.xlsx` workbook.
 
     Strictly read-only and non-mutating: returns structured rows, service_rows,
     warnings, stats, validation, detected_format, and sheet_names.
     """
-    (
-        periods_cfg,
-        teacher_names,
-        config_aliases,
-        unavailable_rooms,
-        semester_map,
-        friday_no_p4,
-        blocked_periods,
-    ) = _extract_config_maps(config)
+    cfg_maps = _extract_config_maps(config)
+    periods_cfg = cfg_maps.periods
+    teacher_names = cfg_maps.teacher_names
+    config_aliases = cfg_maps.room_aliases
+    unavailable_rooms = cfg_maps.unavailable_rooms
+    semester_map = cfg_maps.semester_map
+    blocked_periods = cfg_maps.blocked_periods
 
     normalized_titles = {
         str(k).strip().upper(): str(v).strip()
@@ -1770,27 +2064,30 @@ def parse_rendered_workbook(
 
     all_rows = rows + service_rows
 
-    # Determine P4 time window for Friday Jummah validation
-    p4_slot = next((s for s in period_slot_list if s.idx == 4), None)
-    if p4_slot is not None:
-        p4_start = clock_to_minutes(p4_slot.start)
-        p4_end = clock_to_minutes(p4_slot.end)
-        p4_window = (p4_start, p4_end) if (p4_start is not None and p4_end is not None) else None
-    else:
-        p4_window = (13 * 60 + 10, 14 * 60 + 25)
-    p4_window = _friday_jummah_window(
+    clocks_match_settings = _clocks_match_settings(
+        detected_periods, periods_cfg
+    )
+    applied_policy = _normalize_validation_policy(
+        validation_policy,
+        clocks_match_settings=clocks_match_settings,
+        has_settings_periods=bool(periods_cfg),
+        config_jummah_off=cfg_maps.friday_jummah_explicit_off,
+    )
+    resolved_jummah_period = _detect_jummah_period(
         friday_periods or detected_periods,
-        friday_break or detected_break,
-        p4_window,
+        applied_policy["friday_jummah_mode"],
     )
 
     validation = _validate_rows(
         all_rows,
         room_aliases=merged_aliases,
         unavailable_rooms=unavailable_rooms,
-        friday_no_p4=friday_no_p4,
         blocked_periods=blocked_periods,
-        p4_window=p4_window,
+        teacher_off_days=cfg_maps.teacher_off_days,
+        rooms_by_key=cfg_maps.rooms_by_key,
+        eligibility_by_course=cfg_maps.eligibility_by_course,
+        applied_policy=applied_policy,
+        resolved_jummah_period=resolved_jummah_period,
         warnings=warnings,
     )
 
@@ -1834,4 +2131,5 @@ def parse_rendered_workbook(
         "detected_periods": detected_periods,
         "detected_break": detected_break,
         "detected_semester": detected_semester,
+        "detected_jummah_period": resolved_jummah_period,
     }

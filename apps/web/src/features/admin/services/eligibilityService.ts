@@ -1,5 +1,6 @@
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
+import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
 
 export type SectionConstraintMode = "none" | "preferred" | "required";
@@ -241,12 +242,25 @@ export async function fetchDynamicCourseOptions(
   }
 
   if (!isDevPreview && isSupabaseConfigured && supabase) {
-    const { data, error } = await supabase
-      .from("routines")
-      .select("subject_code, subject");
+    const [{ data, error }, catalogRes] = await Promise.all([
+      supabase
+        .from("routines")
+        .select("subject_code, subject")
+        .eq("is_active", true),
+      fetchCatalogCourses(false).catch(() => ({ live: false, courses: [] })),
+    ]);
 
     if (error) {
       throw new Error(`routines: ${error.message}`);
+    }
+
+    for (const course of catalogRes.courses) {
+      if (!course.is_active) continue;
+      const code = normalizeCourseCode(course.code);
+      if (!isSuggestedCourseCode(code)) continue;
+      const title =
+        course.title.trim().length > 0 ? course.title.trim() : code;
+      byCode.set(code, title);
     }
 
     for (const row of data ?? []) {

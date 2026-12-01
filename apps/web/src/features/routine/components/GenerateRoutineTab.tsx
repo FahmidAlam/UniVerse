@@ -41,21 +41,19 @@ import { fetchBaselineConfigAndBuild } from "@/features/routine/services/buildEn
 import {
   classifyScannedCourses,
   scanCoursesFromDistributionRows,
-  scanCoursesFromXlsxBytes,
+  scanCoursesFromRowMap,
   summarizeCourseRoomPools,
   type ScannedWorkbookCourse,
 } from "@/features/routine/services/workbookCourseScanner";
 import {
   diffScannedTeachersAgainstFaculty,
+  parseCourseDistributionXlsxRows,
   scanTeachersFromDistributionRows,
-  scanTeachersFromXlsxBytes,
+  scanTeachersFromRowMap,
   type ScannedWorkbookTeacher,
 } from "@/features/routine/services/workbookFacultyScanner";
 import { detectSemesterLabelFromXlsxBytes } from "@/features/routine/services/workbookSemesterScanner";
-import {
-  buildCourseDistributionFile,
-  buildCourseDistributionXlsx,
-} from "@/features/routine/services/distributionXlsxBuilder";
+import { buildCourseDistributionXlsx } from "@/features/routine/services/distributionXlsxBuilder";
 import {
   buildRoutineDraftPayload,
   parseGenerationProfile,
@@ -224,7 +222,7 @@ export function GenerateRoutineTab({
   });
 
   const facultyQuery = useQuery({
-    queryKey: ["admin-faculty", isDevPreview],
+    queryKey: ["admin-timetable-faculty", isDevPreview],
     queryFn: () => fetchFaculty(isDevPreview),
     retry: false,
   });
@@ -236,30 +234,40 @@ export function GenerateRoutineTab({
   });
 
   useEffect(() => {
+    if (generateInputMode !== "sheet") return;
+    setScannedWorkbookTeachers(scanTeachersFromDistributionRows(draftRows));
+    setScannedWorkbookCourses(scanCoursesFromDistributionRows(draftRows));
+  }, [generateInputMode, draftRows]);
+
+  useEffect(() => {
+    if (generateInputMode !== "upload") return;
     let cancelled = false;
-    if (generateInputMode === "sheet") {
-      setScannedWorkbookTeachers(scanTeachersFromDistributionRows(draftRows));
-      setScannedWorkbookCourses(scanCoursesFromDistributionRows(draftRows));
-      return;
-    }
     if (!selectedWorkbookBytes) {
       setScannedWorkbookTeachers([]);
       setScannedWorkbookCourses([]);
       return;
     }
-    void Promise.all([
-      scanTeachersFromXlsxBytes(selectedWorkbookBytes),
-      scanCoursesFromXlsxBytes(selectedWorkbookBytes),
-    ]).then(([teachers, courses]) => {
-      if (!cancelled) {
-        setScannedWorkbookTeachers(teachers);
-        setScannedWorkbookCourses(courses);
-      }
-    });
+    void parseCourseDistributionXlsxRows(selectedWorkbookBytes)
+      .then((rowMap) => {
+        if (cancelled) return;
+        if (!rowMap) {
+          setScannedWorkbookTeachers([]);
+          setScannedWorkbookCourses([]);
+          return;
+        }
+        setScannedWorkbookTeachers(scanTeachersFromRowMap(rowMap));
+        setScannedWorkbookCourses(scanCoursesFromRowMap(rowMap));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setScannedWorkbookTeachers([]);
+          setScannedWorkbookCourses([]);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [generateInputMode, draftRows, selectedWorkbookBytes]);
+  }, [generateInputMode, selectedWorkbookBytes]);
 
   const classifiedCourses = useMemo(() => {
     const rawPhysics =
@@ -429,6 +437,30 @@ export function GenerateRoutineTab({
     validationError,
   ]);
 
+  const handleClearWorkbook = () => {
+    clearWorkbook();
+    setSemesterLabelInput("");
+    setAutoDetectedSemester(null);
+    setSemesterSource("none");
+    if (xlsxInputRef.current) {
+      xlsxInputRef.current.value = "";
+    }
+  };
+
+  const handleSwitchInputMode = (nextMode: "upload" | "sheet") => {
+    if (nextMode === generateInputMode) return;
+    setGenerateInputMode(nextMode);
+    setAutoDetectedSemester(null);
+    if (nextMode === "sheet") {
+      const cleanTerm = draftTermLabel.trim();
+      setSemesterLabelInput(cleanTerm);
+      setSemesterSource(cleanTerm ? "auto" : "none");
+    } else {
+      setSemesterLabelInput("");
+      setSemesterSource("none");
+    }
+  };
+
   const handleWorkbookFile = async (file: File | undefined) => {
     if (!file) return;
     if (!/\.(xlsx|xls)$/i.test(file.name)) {
@@ -491,11 +523,11 @@ export function GenerateRoutineTab({
       activeBytes = buildCourseDistributionXlsx(draftRows, {
         termLabel: draftTermLabel,
       });
-      activeFile = buildCourseDistributionFile(
-        draftRows,
-        `Course_Distribution_${safeTerm}.xlsx`,
-        { termLabel: draftTermLabel },
-      );
+      const copy = new Uint8Array(activeBytes.byteLength);
+      copy.set(activeBytes);
+      activeFile = new File([copy.buffer], `Course_Distribution_${safeTerm}.xlsx`, {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
     } else if (!activeFile || !activeBytes) {
       toast.error("Select a Course Distribution .xlsx file first.");
       return;
@@ -759,6 +791,12 @@ export function GenerateRoutineTab({
       void queryClient.invalidateQueries({
         queryKey: ["admin-dashboard-counts"],
       });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-dynamic-courses"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-eligibility-sections"],
+      });
       if (outcome.secondaryAuditError) {
         toast.warning("Routine published with audit log warning", {
           description: outcome.secondaryAuditError,
@@ -986,7 +1024,7 @@ export function GenerateRoutineTab({
               <button
                 type="button"
                 data-testid="input-mode-sheet"
-                onClick={() => setGenerateInputMode("sheet")}
+                onClick={() => handleSwitchInputMode("sheet")}
                 className={cn(
                   "h-[30px] rounded-[calc(var(--r-control)-2px)] border px-2.5 text-[12px] font-medium transition-colors",
                   generateInputMode === "sheet"
@@ -999,7 +1037,7 @@ export function GenerateRoutineTab({
               <button
                 type="button"
                 data-testid="input-mode-upload"
-                onClick={() => setGenerateInputMode("upload")}
+                onClick={() => handleSwitchInputMode("upload")}
                 className={cn(
                   "h-[30px] rounded-[calc(var(--r-control)-2px)] border px-2.5 text-[12px] font-medium transition-colors",
                   generateInputMode === "upload"
@@ -1134,7 +1172,7 @@ export function GenerateRoutineTab({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={clearWorkbook}
+                onClick={handleClearWorkbook}
                 aria-label="Clear selected workbook"
               >
                 <X size={14} aria-hidden="true" />

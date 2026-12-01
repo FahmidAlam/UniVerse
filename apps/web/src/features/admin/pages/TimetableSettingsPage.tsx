@@ -35,11 +35,14 @@ import {
   ONLINE_SLOT_IDX,
   partitionPeriods,
   REGULAR_PERIOD_COLS,
+  resolveEffectiveFridayJummahPeriod,
   saveTimetableSettings,
   setOnlineSlotEnabled,
   setRegularSlotCount,
+  suggestFridayJummahPeriod,
   syncFridayJummahBlock,
   WEIGHT_PRESETS,
+  type PeriodDefinition,
   type SolverWeights,
   type TimetableSettingsRecord,
 } from "@/features/admin/services/settingsService";
@@ -205,6 +208,16 @@ export function TimetableSettingsPage() {
     [draft?.periods],
   );
 
+  const effectiveJummahPeriod = useMemo(
+    () => (draft ? resolveEffectiveFridayJummahPeriod(draft) : null),
+    [draft],
+  );
+
+  const recommendedJummahPeriod = useMemo(
+    () => suggestFridayJummahPeriod(regularPeriods),
+    [regularPeriods],
+  );
+
   const isDirty = useMemo(() => {
     if (!draft || !savedSettings) return false;
     return JSON.stringify(draft) !== JSON.stringify(savedSettings);
@@ -240,6 +253,9 @@ export function TimetableSettingsPage() {
       });
       void queryClient.invalidateQueries({
         queryKey: ["admin-dashboard-counts"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
       });
       setDraft(structuredClone(persisted));
       setFixedInput(
@@ -281,6 +297,38 @@ export function TimetableSettingsPage() {
     });
   };
 
+  const withPeriodsAndJummahSync = (
+    prev: TimetableSettingsRecord,
+    nextPeriods: PeriodDefinition[],
+    notifyOnSync = false,
+  ): TimetableSettingsRecord => {
+    const currentJummah = resolveEffectiveFridayJummahPeriod(prev);
+    const recommended = suggestFridayJummahPeriod(nextPeriods);
+    if (
+      currentJummah !== null &&
+      recommended !== null &&
+      recommended !== currentJummah
+    ) {
+      if (notifyOnSync) {
+        toast.message(
+          `Updated Friday Jummah break to Period ${recommended} to match the prayer window`,
+        );
+      }
+      return {
+        ...prev,
+        periods: nextPeriods,
+        friday_jummah_period: recommended,
+        friday_no_p4: recommended === 4,
+        blocked_periods: syncFridayJummahBlock(
+          recommended,
+          prev.blocked_periods,
+          currentJummah,
+        ),
+      };
+    }
+    return { ...prev, periods: nextPeriods };
+  };
+
   const updatePeriodTime = (
     idx: number,
     field: "start" | "end",
@@ -296,7 +344,7 @@ export function TimetableSettingsPage() {
           label: `${updated.start}-${updated.end}`,
         };
       });
-      return { ...prev, periods: nextPeriods };
+      return withPeriodsAndJummahSync(prev, nextPeriods, false);
     });
   };
 
@@ -313,7 +361,7 @@ export function TimetableSettingsPage() {
             : (REGULAR_PERIOD_COLS[i] ?? "K")),
       }));
       toast.message("Normalized 24-hour teaching sequence");
-      return { ...prev, periods: repaired };
+      return withPeriodsAndJummahSync(prev, repaired, false);
     });
   };
 
@@ -328,13 +376,19 @@ export function TimetableSettingsPage() {
     });
   };
 
-  const toggleFridayJummah = (checked: boolean) => {
+  const selectFridayJummahPeriod = (nextPeriod: number | null) => {
     setDraft((prev) => {
       if (!prev) return prev;
+      const previousPeriod = resolveEffectiveFridayJummahPeriod(prev);
       return {
         ...prev,
-        friday_no_p4: checked,
-        blocked_periods: syncFridayJummahBlock(checked, prev.blocked_periods),
+        friday_jummah_period: nextPeriod,
+        friday_no_p4: nextPeriod === 4,
+        blocked_periods: syncFridayJummahBlock(
+          nextPeriod,
+          prev.blocked_periods,
+          previousPeriod,
+        ),
       };
     });
   };
@@ -342,7 +396,8 @@ export function TimetableSettingsPage() {
   const toggleBlockedCell = (day: string, periodIdx: number) => {
     setDraft((prev) => {
       if (!prev) return prev;
-      if (day === "Friday" && periodIdx === 4 && prev.friday_no_p4) {
+      const currentJummah = resolveEffectiveFridayJummahPeriod(prev);
+      if (day === "Friday" && currentJummah !== null && periodIdx === currentJummah) {
         return prev;
       }
       const dayList = prev.blocked_periods[day] ?? [];
@@ -358,7 +413,11 @@ export function TimetableSettingsPage() {
       }
       return {
         ...prev,
-        blocked_periods: syncFridayJummahBlock(prev.friday_no_p4, nextBlocked),
+        blocked_periods: syncFridayJummahBlock(
+          currentJummah,
+          nextBlocked,
+          currentJummah,
+        ),
       };
     });
   };
@@ -415,8 +474,10 @@ export function TimetableSettingsPage() {
                   ? "Online Slot Enabled"
                   : "Online Slot Off"}
               </Badge>
-              <Badge tone={draft.friday_no_p4 ? "pine" : "neutral"}>
-                {draft.friday_no_p4 ? "Friday P4 Locked" : "Friday P4 Open"}
+              <Badge tone={effectiveJummahPeriod !== null ? "pine" : "neutral"}>
+                {effectiveJummahPeriod !== null
+                  ? `Fri P${effectiveJummahPeriod} Jummah`
+                  : "Friday Jummah Off"}
               </Badge>
             </div>
           ) : undefined
@@ -693,14 +754,15 @@ export function TimetableSettingsPage() {
                             onClick={() =>
                               setDraft((prev) =>
                                 prev
-                                  ? {
-                                      ...prev,
-                                      periods: applyMiddayBreakToPeriods(
+                                  ? withPeriodsAndJummahSync(
+                                      prev,
+                                      applyMiddayBreakToPeriods(
                                         prev.periods,
                                         opt.id,
                                         middayBreak.durationMinutes || 25,
                                       ),
-                                    }
+                                      true,
+                                    )
                                   : prev,
                               )
                             }
@@ -743,14 +805,15 @@ export function TimetableSettingsPage() {
                         if (!Number.isFinite(val)) return;
                         setDraft((prev) =>
                           prev
-                            ? {
-                                ...prev,
-                                periods: applyMiddayBreakToPeriods(
+                            ? withPeriodsAndJummahSync(
+                                prev,
+                                applyMiddayBreakToPeriods(
                                   prev.periods,
                                   middayBreak.afterPeriodIdx,
                                   val,
                                 ),
-                              }
+                                false,
+                              )
                             : prev,
                         );
                       }}
@@ -774,9 +837,9 @@ export function TimetableSettingsPage() {
                       Daily Slot Timeline (Click a slot to edit its clock)
                     </span>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-muted)]">
-                      {draft.friday_no_p4 && (
+                      {effectiveJummahPeriod !== null && (
                         <span className="font-mono-tabular text-[var(--sem-conflict-ink)]">
-                          Fri P4 Jummah Lock
+                          Fri P{effectiveJummahPeriod} Jummah Lock
                         </span>
                       )}
                       {draft.allow_online_periods && onlinePeriod && (
@@ -1093,21 +1156,47 @@ export function TimetableSettingsPage() {
           {activeTab === "rules" && (
             <div className="space-y-4">
               <section className="ledger-card space-y-4 p-5">
-                <div className="flex items-center justify-between gap-4 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-4 py-3">
-                  <div>
-                    <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                      Friday Period 4 Jummah Lock
-                    </div>
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-4 py-3">
+                  <div className="min-w-[220px] flex-1">
+                    <label
+                      htmlFor="friday-jummah-period-select"
+                      className="block text-[14px] font-semibold text-[var(--ink-primary)]"
+                    >
+                      Friday Jummah Break
+                    </label>
                     <div className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                      Automatically reserves Period 4 on Friday inside the
-                      blocked slot matrix to protect Friday prayer hours.
+                      Reserves the Friday prayer slot in the blocked matrix. Summer
+                      75-min terms usually use Period 4; Winter/Fall 60-min terms
+                      use Period 5.
                     </div>
                   </div>
-                  <Switch
-                    checked={draft.friday_no_p4}
-                    onCheckedChange={toggleFridayJummah}
-                    aria-label="Friday Period 4 Jummah lock"
-                  />
+                  <select
+                    id="friday-jummah-period-select"
+                    data-testid="friday-jummah-period-select"
+                    aria-label="Friday Jummah Break"
+                    value={
+                      effectiveJummahPeriod !== null
+                        ? String(effectiveJummahPeriod)
+                        : ""
+                    }
+                    onChange={(e) => {
+                      const rawVal = e.target.value.trim();
+                      selectFridayJummahPeriod(
+                        rawVal === "" ? null : Number.parseInt(rawVal, 10),
+                      );
+                    }}
+                    className="font-mono-tabular h-[38px] min-w-[260px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
+                  >
+                    <option value="">Disabled (No Jummah Block)</option>
+                    {regularPeriods.map((period) => {
+                      const isRec = period.idx === recommendedJummahPeriod;
+                      return (
+                        <option key={period.idx} value={String(period.idx)}>
+                          {`Period ${period.idx} — ${ClockTime.toHm(period.start)}–${ClockTime.toHm(period.end)}${isRec ? " (Recommended for Jummah)" : ""}`}
+                        </option>
+                      );
+                    })}
+                  </select>
                 </div>
 
                 <div>
@@ -1150,8 +1239,8 @@ export function TimetableSettingsPage() {
                                 );
                                 const isJummahLocked =
                                   day === "Friday" &&
-                                  p.idx === 4 &&
-                                  draft.friday_no_p4;
+                                  effectiveJummahPeriod !== null &&
+                                  p.idx === effectiveJummahPeriod;
                                 return (
                                   <td key={p.idx} className="px-1.5 py-1.5">
                                     <button

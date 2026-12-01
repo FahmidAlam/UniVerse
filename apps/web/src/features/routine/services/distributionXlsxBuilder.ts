@@ -1,3 +1,4 @@
+import { normalizeCourseCode } from "@/core/utils/courseCode";
 import { crc32 } from "@/features/routine/services/generationProfile";
 
 export interface CourseDistributionOfferingRow {
@@ -226,17 +227,22 @@ function buildWorksheetXml(
     `<row r="3">${xmlStringCell("A3", `List of Offered Courses for ${term}`)}</row>`,
   );
 
-  const headerCells = CANONICAL_DISTRIBUTION_HEADERS.map((header, idx) =>
-    xmlStringCell(`${colLetters(idx)}5`, header),
-  ).join("");
+  const includeServiceColumn = rows.some((r) => typeof r.isService === "boolean");
+  const headers = includeServiceColumn
+    ? [...CANONICAL_DISTRIBUTION_HEADERS, "Is Service"]
+    : [...CANONICAL_DISTRIBUTION_HEADERS];
+  const headerCells = headers
+    .map((header, idx) => xmlStringCell(`${colLetters(idx)}5`, header))
+    .join("");
   xmlRows.push(`<row r="5">${headerCells}</row>`);
 
   let excelRow = 6;
   for (const row of rows) {
     const batch = row.batch.trim();
-    const code = row.courseCode.trim();
+    const code = normalizeCourseCode(row.courseCode);
     if (!batch && !code) continue;
 
+    const normalizedSection = row.section.trim().replace(/\s*\+\s*/g, "+");
     const cells: string[] = [];
     const batchNumeric = /^\d+$/.test(batch) ? Number.parseInt(batch, 10) : null;
     if (batch) {
@@ -246,8 +252,8 @@ function buildWorksheetXml(
           : xmlStringCell(`A${excelRow}`, batch),
       );
     }
-    if (row.section.trim()) {
-      cells.push(xmlStringCell(`B${excelRow}`, row.section.trim()));
+    if (normalizedSection) {
+      cells.push(xmlStringCell(`B${excelRow}`, normalizedSection));
     }
     if (code) {
       cells.push(xmlStringCell(`C${excelRow}`, code));
@@ -279,6 +285,9 @@ function buildWorksheetXml(
     }
     if (row.classesPerWeek !== null && Number.isFinite(row.classesPerWeek)) {
       cells.push(xmlNumberCell(`L${excelRow}`, Math.round(row.classesPerWeek)));
+    }
+    if (includeServiceColumn && typeof row.isService === "boolean") {
+      cells.push(xmlStringCell(`M${excelRow}`, row.isService ? "Yes" : "No"));
     }
 
     if (cells.length > 0) {
