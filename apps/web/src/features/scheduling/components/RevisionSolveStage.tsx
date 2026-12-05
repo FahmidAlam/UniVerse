@@ -232,18 +232,36 @@ export function RevisionSolveStage({
             revisionId: revision?.revisionId ?? null,
             scopeId: revision?.scopeId || null,
           }));
+        const basePolicy = (baseline.config.policy_snapshot ?? {}) as Record<
+          string,
+          unknown
+        >;
+        const basePhysicsCodes = Array.isArray(
+          basePolicy.physics_lab_course_codes,
+        )
+          ? (basePolicy.physics_lab_course_codes as string[])
+          : [];
+        const mergedPhysicsCodes = activeSnap
+          ? Array.from(
+              new Set([
+                ...basePhysicsCodes,
+                ...activeSnap.physics_lab_course_codes,
+              ]),
+            ).sort()
+          : basePhysicsCodes;
         const configPayload = {
           ...baseline.config,
           ...(activeSnap
             ? {
                 policy_snapshot: {
+                  ...basePolicy,
                   ...activeSnap.policy_payload,
                   default_section_weekend: activeSnap.default_section_weekend,
                   batch_max_off_day_spread: activeSnap.batch_max_off_day_spread,
                   max_section_internal_gap: activeSnap.max_section_internal_gap,
                   allow_sessional_across_break:
                     activeSnap.allow_sessional_across_break,
-                  physics_lab_course_codes: activeSnap.physics_lab_course_codes,
+                  physics_lab_course_codes: mergedPhysicsCodes,
                 },
               }
             : {}),

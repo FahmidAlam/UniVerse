@@ -16,7 +16,10 @@ import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import { fetchFaculty } from "@/features/admin/services/facultyService";
 import { fetchRooms } from "@/features/admin/services/roomsService";
-import { fetchTimetableSettings } from "@/features/admin/services/settingsService";
+import {
+  fetchTimetableSettings,
+  resolveEffectiveFridayJummahPeriod,
+} from "@/features/admin/services/settingsService";
 import {
   DEFAULT_POLICY_SNAPSHOT_FORM,
   fetchLatestValidationArtifact,
@@ -101,27 +104,61 @@ export function PreflightReadinessStage({
           fetchTimetableSettings(false),
         ]);
 
+      const fridayJummahPeriod = resolveEffectiveFridayJummahPeriod(settings);
+      const regularPeriodCount = settings.periods.filter(
+        (p) => !settings.online_periods.includes(p.idx),
+      ).length;
+      const mergedPhysicsCodes = Array.from(
+        new Set([
+          ...(activeSnap?.physics_lab_course_codes ??
+            DEFAULT_POLICY_SNAPSHOT_FORM.physicsLabCourseCodes),
+          ...coursesRes.courses
+            .filter((c) => c.is_active && c.is_physics_lab)
+            .map((c) => c.code.trim().toUpperCase()),
+        ]),
+      ).sort();
+      const activeSectionOverrides = sectionsRes.sections
+        .filter(
+          (s) =>
+            s.is_active &&
+            Array.isArray(s.weekend_override_days) &&
+            s.weekend_override_days.length === 2,
+        )
+        .map((s) => ({
+          batch: s.batch,
+          section: s.section,
+          weekend_days: s.weekend_override_days!,
+          calendar_system: s.calendar_system,
+        }));
+
       const policyPayload = activeSnap
         ? {
+            ...activeSnap.policy_payload,
             default_section_weekend: activeSnap.default_section_weekend,
+            section_weekend_overrides: activeSectionOverrides,
             batch_max_off_day_spread: activeSnap.batch_max_off_day_spread,
             max_section_internal_gap: activeSnap.max_section_internal_gap,
             allow_sessional_across_break: activeSnap.allow_sessional_across_break,
-            physics_lab_course_codes: activeSnap.physics_lab_course_codes,
-            ...activeSnap.policy_payload,
+            physics_lab_course_codes: mergedPhysicsCodes,
+            friday_jummah_period: fridayJummahPeriod,
+            friday_no_p4: fridayJummahPeriod === 4,
           }
         : {
+            ...DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload,
+            daily_slot_count: regularPeriodCount === 6 ? 6 : 7,
+            allow_online_slot: Boolean(settings.allow_online_periods),
             default_section_weekend:
               DEFAULT_POLICY_SNAPSHOT_FORM.defaultSectionWeekend,
+            section_weekend_overrides: activeSectionOverrides,
             batch_max_off_day_spread:
               DEFAULT_POLICY_SNAPSHOT_FORM.batchMaxOffDaySpread,
             max_section_internal_gap:
               DEFAULT_POLICY_SNAPSHOT_FORM.maxSectionInternalGap,
             allow_sessional_across_break:
               DEFAULT_POLICY_SNAPSHOT_FORM.allowSessionalAcrossBreak,
-            physics_lab_course_codes:
-              DEFAULT_POLICY_SNAPSHOT_FORM.physicsLabCourseCodes,
-            ...DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload,
+            physics_lab_course_codes: mergedPhysicsCodes,
+            friday_jummah_period: fridayJummahPeriod,
+            friday_no_p4: fridayJummahPeriod === 4,
           };
 
       const report = await validatePolicyReadiness({

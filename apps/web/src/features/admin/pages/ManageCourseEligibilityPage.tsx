@@ -1,4 +1,7 @@
 import {
+  ArrowRight,
+  CaretLeft,
+  CaretRight,
   CheckCircle,
   MagnifyingGlass,
   Plus,
@@ -8,8 +11,18 @@ import {
   Warning,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
   LedgerEmptyState,
@@ -48,6 +61,204 @@ import {
 } from "@/features/routine/services/workbookCourseScanner";
 import { normalizeTeacherAcronyms } from "@/features/routine/services/workbookFacultyScanner";
 
+const MATRIX_PAGE_SIZE = 30;
+
+interface MatrixRowItemProps {
+  row: DistributionBoardRow;
+  status: DistributionRowStatus;
+  pairings: readonly DerivedDistributionPairing[];
+  facultyStatusByAcronym: ReadonlyMap<string, { label: string; isActive: boolean }>;
+  facultyOptionElements: ReactNode;
+  unblockPending: boolean;
+  onUpdateRow: (rowId: string, patch: Partial<DistributionBoardRow>) => void;
+  onDeleteRow: (rowId: string) => void;
+  onUnblockPairings: (pairings: readonly DerivedDistributionPairing[]) => void;
+}
+
+const MatrixRowItem = memo(function MatrixRowItem({
+  row,
+  status,
+  pairings,
+  facultyStatusByAcronym,
+  facultyOptionElements,
+  unblockPending,
+  onUpdateRow,
+  onDeleteRow,
+  onUnblockPairings,
+}: MatrixRowItemProps) {
+  const normalizedTeacherVal =
+    row.teacherAcronyms.length > 0 ? row.teacherAcronyms.join(" / ") : "";
+  const isSingleActiveTeacher =
+    row.teacherAcronyms.length === 1 &&
+    facultyStatusByAcronym.get(row.teacherAcronyms[0]!)?.isActive === true;
+  const hasInactiveTeacher = row.teacherAcronyms.some((ac) => {
+    const info = facultyStatusByAcronym.get(ac);
+    return Boolean(info && !info.isActive);
+  });
+  const hasUnlistedTeacher = row.teacherAcronyms.some(
+    (ac) => !facultyStatusByAcronym.has(ac),
+  );
+
+  return (
+    <tr className="transition-colors hover:bg-[var(--surface-hover)]">
+      <td className="px-2.5 py-1.5">
+        <input
+          type="text"
+          aria-label={`Batch for ${row.courseCode || "row"}`}
+          value={row.batch}
+          onChange={(e) => onUpdateRow(row.id, { batch: e.target.value })}
+          onBlur={(e) =>
+            onUpdateRow(row.id, {
+              batch: normalizeBatchLabel(e.target.value),
+            })
+          }
+          placeholder="69"
+          className="font-mono-tabular h-[30px] w-[66px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
+        />
+      </td>
+      <td className="px-2.5 py-1.5">
+        <input
+          type="text"
+          list="eligibility-section-datalist"
+          aria-label={`Section for ${row.courseCode || "row"}`}
+          value={row.section}
+          onChange={(e) => onUpdateRow(row.id, { section: e.target.value })}
+          placeholder="A"
+          className="font-mono-tabular h-[30px] w-[68px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12.5px] text-[var(--ink-primary)] hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
+        />
+      </td>
+      <td className="px-2.5 py-1.5">
+        <input
+          type="text"
+          list="eligibility-course-datalist"
+          aria-label={`Course code for ${row.batch}-${row.section || "row"}`}
+          value={row.courseCode}
+          onChange={(e) => onUpdateRow(row.id, { courseCode: e.target.value })}
+          onBlur={(e) =>
+            onUpdateRow(row.id, {
+              courseCode: normalizeCourseCode(e.target.value),
+            })
+          }
+          placeholder="CSE-3111"
+          className="font-mono-tabular h-[30px] w-[108px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12.5px] font-semibold text-[var(--ink-primary)] uppercase hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
+        />
+      </td>
+      <td className="min-w-[170px] px-2.5 py-1.5">
+        <input
+          type="text"
+          aria-label={`Course title for ${row.courseCode || "row"}`}
+          value={row.courseTitle}
+          onChange={(e) => onUpdateRow(row.id, { courseTitle: e.target.value })}
+          placeholder="Course title"
+          className="h-[30px] w-full min-w-[150px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12.5px] text-[var(--ink-secondary)] hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:text-[var(--ink-primary)] focus:outline-none"
+        />
+      </td>
+      <td className="px-2.5 py-1.5">
+        <input
+          type="text"
+          aria-label={`Department for ${row.courseCode || "row"}`}
+          value={row.conductingDept}
+          onChange={(e) =>
+            onUpdateRow(row.id, {
+              conductingDept: e.target.value.toUpperCase(),
+            })
+          }
+          placeholder="CSE"
+          className="font-mono-tabular h-[30px] w-[58px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12px] text-[var(--ink-secondary)] uppercase hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
+        />
+      </td>
+      <td className="px-2.5 py-1.5">
+        <input
+          type="number"
+          step="0.5"
+          min={0.5}
+          max={12}
+          aria-label={`Credit for ${row.courseCode || "row"}`}
+          value={row.credit ?? ""}
+          onChange={(e) => {
+            const n = Number.parseFloat(e.target.value);
+            onUpdateRow(row.id, {
+              credit: Number.isFinite(n) ? n : null,
+            });
+          }}
+          placeholder="3"
+          className="font-mono-tabular h-[30px] w-[54px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12px] text-[var(--ink-secondary)] hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
+        />
+      </td>
+      <td className="px-2.5 py-1.5">
+        <div className="flex flex-col gap-1">
+          <select
+            aria-label={`Teacher for ${row.courseCode || "row"} ${normalizeBatchLabel(row.batch)}-${row.section}`}
+            value={normalizedTeacherVal}
+            onChange={(e) =>
+              onUpdateRow(row.id, {
+                teacherRaw: e.target.value,
+              })
+            }
+            className="font-mono-tabular h-[30px] w-[160px] rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-surface)] px-2 text-[12px] font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-brand)] focus:outline-none"
+          >
+            <option value="">Unassigned (TBA)</option>
+            {normalizedTeacherVal && !isSingleActiveTeacher && (
+              <option value={normalizedTeacherVal}>
+                {normalizedTeacherVal}
+                {hasUnlistedTeacher
+                  ? " (Unlisted)"
+                  : hasInactiveTeacher
+                    ? " (Inactive)"
+                    : ""}
+              </option>
+            )}
+            {facultyOptionElements}
+          </select>
+          {(hasUnlistedTeacher || hasInactiveTeacher) && (
+            <span className="text-[11px] text-[var(--sem-conflict-ink)]">
+              {hasUnlistedTeacher
+                ? "Not in Faculty list — reassign or add in Faculty"
+                : "Inactive in Faculty — reassign or reactivate"}
+            </span>
+          )}
+        </div>
+      </td>
+      <td className="whitespace-nowrap px-2.5 py-1.5">
+        {status === "already_saved" && <Badge tone="pine">Saved</Badge>}
+        {status === "ready_to_sync" && (
+          <Badge tone="neutral">Ready to Save</Badge>
+        )}
+        {status === "blocked_conflict" && (
+          <Badge tone="conflict">
+            <Warning size={12} aria-hidden="true" />
+            <span className="ml-1">Blocked</span>
+          </Badge>
+        )}
+        {status === "unassigned" && <Badge tone="neutral">Unassigned</Badge>}
+      </td>
+      <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
+        <div className="inline-flex items-center gap-1">
+          {status === "blocked_conflict" && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={unblockPending}
+              onClick={() => onUnblockPairings(pairings)}
+            >
+              Unblock
+            </Button>
+          )}
+          <button
+            type="button"
+            aria-label={`Remove row ${row.courseCode || row.id}`}
+            onClick={() => onDeleteRow(row.id)}
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] hover:bg-[var(--sem-conflict-bg)] hover:text-[var(--sem-conflict-ink)]"
+          >
+            <Trash size={14} aria-hidden="true" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
 export function ManageCourseEligibilityPage() {
   const { isDevPreview } = useAuth();
   const queryClient = useQueryClient();
@@ -61,11 +272,13 @@ export function ManageCourseEligibilityPage() {
   const [editableRows, setEditableRows] = useState<DistributionBoardRow[]>([]);
   const [matrixDirty, setMatrixDirty] = useState(false);
   const [boardSearch, setBoardSearch] = useState(initialSearch);
+  const deferredBoardSearch = useDeferredValue(boardSearch);
   const [boardBatchFilter, setBoardBatchFilter] = useState<string>("all");
   const [boardDeptFilter, setBoardDeptFilter] = useState<string>("all");
   const [boardStatusFilter, setBoardStatusFilter] = useState<
     "all" | DistributionRowStatus
   >("all");
+  const [page, setPage] = useState(1);
 
   useWorkspaceShortcuts({
     searchInputRef,
@@ -105,12 +318,21 @@ export function ManageCourseEligibilityPage() {
     return Array.from(all);
   }, [facultyList]);
 
+  const recordCodesKey = useMemo(
+    () => records.map((r) => r.course_code).join(","),
+    [records],
+  );
+  const facultyCoursesKey = useMemo(
+    () => facultyCoursesUnion.join(","),
+    [facultyCoursesUnion],
+  );
+
   const { data: courseOptionsRaw = [] } = useQuery({
     queryKey: [
       "admin-dynamic-courses",
       isDevPreview,
-      records.map((r) => r.course_code).join(","),
-      facultyCoursesUnion.join(","),
+      recordCodesKey,
+      facultyCoursesKey,
     ],
     queryFn: () =>
       fetchDynamicCourseOptions(isDevPreview, records, facultyCoursesUnion),
@@ -140,6 +362,20 @@ export function ManageCourseEligibilityPage() {
         .filter((f) => f.is_active !== false)
         .sort((a, b) => a.acronym.localeCompare(b.acronym)),
     [facultyList],
+  );
+
+  const facultyOptionElements = useMemo(
+    () =>
+      activeFaculty.map((f) => {
+        const code = f.acronym.trim().toUpperCase();
+        const name = f.full_name?.trim();
+        return (
+          <option key={code} value={code}>
+            {name && name !== code ? `${code} · ${name}` : code}
+          </option>
+        );
+      }),
+    [activeFaculty],
   );
 
   const facultyStatusByAcronym = useMemo(() => {
@@ -268,7 +504,7 @@ export function ManageCourseEligibilityPage() {
   }, [boardRows.length, distributionPlan.rowClassifications]);
 
   const filteredBoardRows = useMemo(() => {
-    const q = boardSearch.trim().toLowerCase();
+    const q = deferredBoardSearch.trim().toLowerCase();
     return boardRows.filter((row) => {
       const classification = distributionPlan.rowClassifications.get(row.id);
       const normBatch = normalizeBatchLabel(row.batch);
@@ -302,10 +538,25 @@ export function ManageCourseEligibilityPage() {
     boardBatchFilter,
     boardDeptFilter,
     boardRows,
-    boardSearch,
     boardStatusFilter,
+    deferredBoardSearch,
     distributionPlan.rowClassifications,
   ]);
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredBoardRows.length / MATRIX_PAGE_SIZE),
+  );
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * MATRIX_PAGE_SIZE;
+  const visibleBoardRows = useMemo(
+    () => filteredBoardRows.slice(pageStart, pageStart + MATRIX_PAGE_SIZE),
+    [filteredBoardRows, pageStart],
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [boardBatchFilter, boardDeptFilter, boardStatusFilter, deferredBoardSearch]);
 
   const updateMatrixRow = useCallback(
     (rowId: string, patch: Partial<DistributionBoardRow>) => {
@@ -350,6 +601,7 @@ export function ManageCourseEligibilityPage() {
     setBoardBatchFilter("all");
     setBoardDeptFilter("all");
     setBoardSearch("");
+    setPage(1);
     setMatrixDirty(true);
   }, [boardBatches, boardDepartments]);
 
@@ -478,6 +730,13 @@ export function ManageCourseEligibilityPage() {
       });
     },
   });
+
+  const handleUnblockPairings = useCallback(
+    (pairings: readonly DerivedDistributionPairing[]) => {
+      unblockPairingMutation.mutate(pairings);
+    },
+    [unblockPairingMutation],
+  );
 
   const clearBoardMutation = useMutation({
     mutationFn: () => clearDistributionBoardSnapshot(isDevPreview),
@@ -687,6 +946,15 @@ export function ManageCourseEligibilityPage() {
               </span>
             </Button>
             {boardRows.length > 0 && (
+              <Link
+                to="/admin/routine?tab=generate"
+                className="btn-secondary !h-[36px] !px-3 !text-[12.5px] no-underline"
+              >
+                <span>Generate Routine</span>
+                <ArrowRight size={14} aria-hidden="true" />
+              </Link>
+            )}
+            {boardRows.length > 0 && (
               <Button
                 type="button"
                 variant="primary"
@@ -752,7 +1020,9 @@ export function ManageCourseEligibilityPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <AnimatedTabs<"all" | DistributionRowStatus>
                 value={boardStatusFilter}
-                onValueChange={setBoardStatusFilter}
+                onValueChange={(next) =>
+                  startTransition(() => setBoardStatusFilter(next))
+                }
                 ariaLabel="Filter course matrix rows"
                 idPrefix="distribution-board-status"
                 variant="pill"
@@ -785,7 +1055,10 @@ export function ManageCourseEligibilityPage() {
                 <select
                   aria-label="Filter by batch"
                   value={boardBatchFilter}
-                  onChange={(e) => setBoardBatchFilter(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    startTransition(() => setBoardBatchFilter(val));
+                  }}
                   className="h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--ink-primary)]"
                 >
                   <option value="all">All batches / cohorts</option>
@@ -799,7 +1072,10 @@ export function ManageCourseEligibilityPage() {
                 <select
                   aria-label="Filter by department"
                   value={boardDeptFilter}
-                  onChange={(e) => setBoardDeptFilter(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    startTransition(() => setBoardDeptFilter(val));
+                  }}
                   className="h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--ink-primary)]"
                 >
                   <option value="all">All departments</option>
@@ -860,229 +1136,75 @@ export function ManageCourseEligibilityPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                      {filteredBoardRows.map((row) => {
+                      {visibleBoardRows.map((row) => {
                         const classification =
                           distributionPlan.rowClassifications.get(row.id);
-                        const status = classification?.status ?? "unassigned";
-                        const pairings = classification?.pairings ?? [];
-                        const normalizedTeacherVal =
-                          row.teacherAcronyms.length > 0
-                            ? row.teacherAcronyms.join(" / ")
-                            : "";
-                        const isSingleActiveTeacher =
-                          row.teacherAcronyms.length === 1 &&
-                          facultyStatusByAcronym.get(row.teacherAcronyms[0]!)
-                            ?.isActive === true;
-                        const hasInactiveTeacher = row.teacherAcronyms.some(
-                          (ac) => {
-                            const info = facultyStatusByAcronym.get(ac);
-                            return Boolean(info && !info.isActive);
-                          },
-                        );
-                        const hasUnlistedTeacher = row.teacherAcronyms.some(
-                          (ac) => !facultyStatusByAcronym.has(ac),
-                        );
-
                         return (
-                          <tr
+                          <MatrixRowItem
                             key={row.id}
-                            className="transition-colors hover:bg-[var(--surface-hover)]"
-                          >
-                            <td className="px-2.5 py-1.5">
-                              <input
-                                type="text"
-                                aria-label={`Batch for ${row.courseCode || "row"}`}
-                                value={row.batch}
-                                onChange={(e) =>
-                                  updateMatrixRow(row.id, {
-                                    batch: e.target.value,
-                                  })
-                                }
-                                onBlur={(e) =>
-                                  updateMatrixRow(row.id, {
-                                    batch: normalizeBatchLabel(e.target.value),
-                                  })
-                                }
-                                placeholder="69"
-                                className="font-mono-tabular h-[30px] w-[66px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
-                              />
-                            </td>
-                            <td className="px-2.5 py-1.5">
-                              <input
-                                type="text"
-                                list="eligibility-section-datalist"
-                                aria-label={`Section for ${row.courseCode || "row"}`}
-                                value={row.section}
-                                onChange={(e) =>
-                                  updateMatrixRow(row.id, {
-                                    section: e.target.value,
-                                  })
-                                }
-                                placeholder="A"
-                                className="font-mono-tabular h-[30px] w-[68px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12.5px] text-[var(--ink-primary)] hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
-                              />
-                            </td>
-                            <td className="px-2.5 py-1.5">
-                              <input
-                                type="text"
-                                list="eligibility-course-datalist"
-                                aria-label={`Course code for ${row.batch}-${row.section || "row"}`}
-                                value={row.courseCode}
-                                onChange={(e) =>
-                                  updateMatrixRow(row.id, {
-                                    courseCode: e.target.value,
-                                  })
-                                }
-                                onBlur={(e) =>
-                                  updateMatrixRow(row.id, {
-                                    courseCode: normalizeCourseCode(
-                                      e.target.value,
-                                    ),
-                                  })
-                                }
-                                placeholder="CSE-3111"
-                                className="font-mono-tabular h-[30px] w-[108px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12.5px] font-semibold text-[var(--ink-primary)] uppercase hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
-                              />
-                            </td>
-                            <td className="min-w-[170px] px-2.5 py-1.5">
-                              <input
-                                type="text"
-                                aria-label={`Course title for ${row.courseCode || "row"}`}
-                                value={row.courseTitle}
-                                onChange={(e) =>
-                                  updateMatrixRow(row.id, {
-                                    courseTitle: e.target.value,
-                                  })
-                                }
-                                placeholder="Course title"
-                                className="h-[30px] w-full min-w-[150px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12.5px] text-[var(--ink-secondary)] hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:text-[var(--ink-primary)] focus:outline-none"
-                              />
-                            </td>
-                            <td className="px-2.5 py-1.5">
-                              <input
-                                type="text"
-                                aria-label={`Department for ${row.courseCode || "row"}`}
-                                value={row.conductingDept}
-                                onChange={(e) =>
-                                  updateMatrixRow(row.id, {
-                                    conductingDept: e.target.value.toUpperCase(),
-                                  })
-                                }
-                                placeholder="CSE"
-                                className="font-mono-tabular h-[30px] w-[58px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12px] text-[var(--ink-secondary)] uppercase hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
-                              />
-                            </td>
-                            <td className="px-2.5 py-1.5">
-                              <input
-                                type="number"
-                                step="0.5"
-                                min={0.5}
-                                max={12}
-                                aria-label={`Credit for ${row.courseCode || "row"}`}
-                                value={row.credit ?? ""}
-                                onChange={(e) => {
-                                  const n = Number.parseFloat(e.target.value);
-                                  updateMatrixRow(row.id, {
-                                    credit: Number.isFinite(n) ? n : null,
-                                  });
-                                }}
-                                placeholder="3"
-                                className="font-mono-tabular h-[30px] w-[54px] rounded-[5px] border border-transparent bg-transparent px-1.5 text-[12px] text-[var(--ink-secondary)] hover:border-[var(--border-control)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus:outline-none"
-                              />
-                            </td>
-                            <td className="px-2.5 py-1.5">
-                              <div className="flex flex-col gap-1">
-                                <select
-                                  aria-label={`Teacher for ${row.courseCode || "row"} ${normalizeBatchLabel(row.batch)}-${row.section}`}
-                                  value={normalizedTeacherVal}
-                                  onChange={(e) =>
-                                    updateMatrixRow(row.id, {
-                                      teacherRaw: e.target.value,
-                                    })
-                                  }
-                                  className="font-mono-tabular h-[30px] w-[160px] rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-surface)] px-2 text-[12px] font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-brand)] focus:outline-none"
-                                >
-                                  <option value="">Unassigned (TBA)</option>
-                                  {normalizedTeacherVal &&
-                                    !isSingleActiveTeacher && (
-                                      <option value={normalizedTeacherVal}>
-                                        {normalizedTeacherVal}
-                                        {hasUnlistedTeacher
-                                          ? " (Unlisted)"
-                                          : hasInactiveTeacher
-                                            ? " (Inactive)"
-                                            : ""}
-                                      </option>
-                                    )}
-                                  {activeFaculty.map((f) => {
-                                    const code = f.acronym.trim().toUpperCase();
-                                    const name = f.full_name?.trim();
-                                    return (
-                                      <option key={code} value={code}>
-                                        {name && name !== code
-                                          ? `${code} · ${name}`
-                                          : code}
-                                      </option>
-                                    );
-                                  })}
-                                </select>
-                                {(hasUnlistedTeacher || hasInactiveTeacher) && (
-                                  <span className="text-[11px] text-[var(--sem-conflict-ink)]">
-                                    {hasUnlistedTeacher
-                                      ? "Not in Faculty list — reassign or add in Faculty"
-                                      : "Inactive in Faculty — reassign or reactivate"}
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="whitespace-nowrap px-2.5 py-1.5">
-                              {status === "already_saved" && (
-                                <Badge tone="pine">Saved</Badge>
-                              )}
-                              {status === "ready_to_sync" && (
-                                <Badge tone="neutral">Ready to Save</Badge>
-                              )}
-                              {status === "blocked_conflict" && (
-                                <Badge tone="conflict">
-                                  <Warning size={12} aria-hidden="true" />
-                                  <span className="ml-1">Blocked</span>
-                                </Badge>
-                              )}
-                              {status === "unassigned" && (
-                                <Badge tone="neutral">Unassigned</Badge>
-                              )}
-                            </td>
-                            <td className="whitespace-nowrap px-2.5 py-1.5 text-right">
-                              <div className="inline-flex items-center gap-1">
-                                {status === "blocked_conflict" && (
-                                  <Button
-                                    type="button"
-                                    variant="secondary"
-                                    size="sm"
-                                    disabled={unblockPairingMutation.isPending}
-                                    onClick={() =>
-                                      unblockPairingMutation.mutate(pairings)
-                                    }
-                                  >
-                                    Unblock
-                                  </Button>
-                                )}
-                                <button
-                                  type="button"
-                                  aria-label={`Remove row ${row.courseCode || row.id}`}
-                                  onClick={() => handleDeleteMatrixRow(row.id)}
-                                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] hover:bg-[var(--sem-conflict-bg)] hover:text-[var(--sem-conflict-ink)]"
-                                >
-                                  <Trash size={14} aria-hidden="true" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
+                            row={row}
+                            status={classification?.status ?? "unassigned"}
+                            pairings={classification?.pairings ?? []}
+                            facultyStatusByAcronym={facultyStatusByAcronym}
+                            facultyOptionElements={facultyOptionElements}
+                            unblockPending={unblockPairingMutation.isPending}
+                            onUpdateRow={updateMatrixRow}
+                            onDeleteRow={handleDeleteMatrixRow}
+                            onUnblockPairings={handleUnblockPairings}
+                          />
                         );
                       })}
                     </tbody>
                   </table>
                 </div>
+                {filteredBoardRows.length > MATRIX_PAGE_SIZE && (
+                  <div
+                    data-testid="matrix-pagination-bar"
+                    className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[12px] text-[var(--ink-secondary)]"
+                  >
+                    <span className="font-mono-tabular">
+                      Showing {pageStart + 1}–
+                      {Math.min(
+                        pageStart + MATRIX_PAGE_SIZE,
+                        filteredBoardRows.length,
+                      )}{" "}
+                      of {filteredBoardRows.length} rows
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={safePage <= 1}
+                        onClick={() =>
+                          startTransition(() =>
+                            setPage((p) => Math.max(1, p - 1)),
+                          )
+                        }
+                      >
+                        <CaretLeft size={13} aria-hidden="true" />
+                        <span>Previous</span>
+                      </Button>
+                      <span className="font-mono-tabular px-1.5 font-semibold text-[var(--ink-primary)]">
+                        Page {safePage} / {totalPages}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={safePage >= totalPages}
+                        onClick={() =>
+                          startTransition(() =>
+                            setPage((p) => Math.min(totalPages, p + 1)),
+                          )
+                        }
+                      >
+                        <span>Next</span>
+                        <CaretRight size={13} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

@@ -132,6 +132,45 @@ export function assembleEngineConfigFromRecords({
     fridayJummahPeriod,
     settings.blocked_periods,
   );
+  const regularPeriodCount = periodLayout.periods.filter(
+    (p) => !settings.online_periods.includes(p.idx),
+  ).length;
+  const effectiveDailySlotCount =
+    policySnapshot?.policy_payload?.daily_slot_count ??
+    (regularPeriodCount === 6 ? 6 : 7);
+  const effectivePolicyPayload = policySnapshot
+    ? {
+        ...policySnapshot.policy_payload,
+        schema_version: policySnapshot.schema_version ?? 1,
+        default_section_weekend: policySnapshot.default_section_weekend,
+        section_weekend_overrides: activeSectionOverrides,
+        batch_max_off_day_spread: policySnapshot.batch_max_off_day_spread,
+        max_section_internal_gap: policySnapshot.max_section_internal_gap,
+        allow_sessional_across_break:
+          policySnapshot.allow_sessional_across_break,
+        physics_lab_course_codes: mergedPhysicsCodes,
+        friday_jummah_period: fridayJummahPeriod,
+        friday_no_p4: fridayJummahPeriod === 4,
+      }
+    : {
+        ...DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload,
+        daily_slot_count: effectiveDailySlotCount,
+        allow_online_slot: Boolean(settings.allow_online_periods),
+        schema_version: 1,
+        default_section_weekend: [
+          ...DEFAULT_POLICY_SNAPSHOT_FORM.defaultSectionWeekend,
+        ],
+        section_weekend_overrides: activeSectionOverrides,
+        batch_max_off_day_spread:
+          DEFAULT_POLICY_SNAPSHOT_FORM.batchMaxOffDaySpread,
+        max_section_internal_gap:
+          DEFAULT_POLICY_SNAPSHOT_FORM.maxSectionInternalGap,
+        allow_sessional_across_break:
+          DEFAULT_POLICY_SNAPSHOT_FORM.allowSessionalAcrossBreak,
+        physics_lab_course_codes: mergedPhysicsCodes,
+        friday_jummah_period: fridayJummahPeriod,
+        friday_no_p4: fridayJummahPeriod === 4,
+      };
 
   const config: EngineConfigPayload = {
     break_after_period: periodLayout.breakAfterPeriod,
@@ -179,21 +218,9 @@ export function assembleEngineConfigFromRecords({
     ...(settings.working_days.length > 0
       ? { days: [...settings.working_days] }
       : {}),
-    ...(includeGateCFields && policySnapshot
+    ...(includeGateCFields
       ? {
-          policy_snapshot: {
-            ...policySnapshot.policy_payload,
-            schema_version: policySnapshot.schema_version ?? 1,
-            default_section_weekend: policySnapshot.default_section_weekend,
-            section_weekend_overrides: activeSectionOverrides,
-            batch_max_off_day_spread: policySnapshot.batch_max_off_day_spread,
-            max_section_internal_gap: policySnapshot.max_section_internal_gap,
-            allow_sessional_across_break:
-              policySnapshot.allow_sessional_across_break,
-            physics_lab_course_codes: mergedPhysicsCodes,
-            friday_jummah_period: fridayJummahPeriod,
-            friday_no_p4: fridayJummahPeriod === 4,
-          },
+          policy_snapshot: effectivePolicyPayload,
         }
       : {}),
     ...(includeGateCFields && sectionPolicies.length > 0

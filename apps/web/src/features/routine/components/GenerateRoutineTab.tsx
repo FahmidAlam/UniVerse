@@ -263,14 +263,26 @@ export function GenerateRoutineTab({
     [savedMatrixQuery.data?.rows, baselineQuery.data?.settings?.weeks_in_term],
   );
 
-  const effectiveSheetRows =
-    draftRows.length > 0 ? draftRows : savedMatrixRows;
-  const usingSavedCourseMatrix =
-    draftRows.length === 0 && savedMatrixRows.length > 0;
-  const effectiveSheetLabel =
-    draftRows.length > 0
+  const hasCustomDraftRows =
+    draftRows.length > 0 &&
+    !draftRows.every((r) => r.id.startsWith("sample-"));
+  const usingSavedCourseMatrix = savedMatrixRows.length > 0;
+  const effectiveSheetRows = useMemo(
+    () =>
+      usingSavedCourseMatrix
+        ? savedMatrixRows
+        : hasCustomDraftRows
+          ? draftRows
+          : [],
+    [usingSavedCourseMatrix, savedMatrixRows, hasCustomDraftRows, draftRows],
+  );
+  const effectiveSheetLabel = usingSavedCourseMatrix
+    ? savedMatrixQuery.data?.sourceName ||
+      baselineQuery.data?.settings?.semester_label ||
+      "Saved Course Matrix"
+    : hasCustomDraftRows
       ? draftTermLabel
-      : savedMatrixQuery.data?.sourceName || "Saved Course Matrix";
+      : "Saved Course Matrix";
 
   useEffect(() => {
     if (generateInputMode !== "sheet") return;
@@ -495,7 +507,11 @@ export function GenerateRoutineTab({
     setGenerateInputMode(nextMode);
     setAutoDetectedSemester(null);
     if (nextMode === "sheet") {
-      const cleanTerm = draftTermLabel.trim();
+      const cleanTerm = usingSavedCourseMatrix
+        ? (baselineQuery.data?.settings?.semester_label?.trim() ?? "")
+        : hasCustomDraftRows
+          ? draftTermLabel.trim()
+          : "";
       setSemesterLabelInput(cleanTerm);
       setSemesterSource(cleanTerm ? "auto" : "none");
     } else {
@@ -1080,7 +1096,7 @@ export function GenerateRoutineTab({
                     : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                 )}
               >
-                {usingSavedCourseMatrix
+                {usingSavedCourseMatrix || !hasCustomDraftRows
                   ? `Saved Course Matrix (${effectiveSheetRows.length})`
                   : `In-App Distribution Sheet (${effectiveSheetRows.length})`}
               </button>
@@ -1109,20 +1125,20 @@ export function GenerateRoutineTab({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono-tabular text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                  {effectiveSheetLabel} · {effectiveSheetRows.length} offerings ready
+                  {effectiveSheetRows.length > 0
+                    ? `${effectiveSheetLabel} · ${effectiveSheetRows.length} offerings ready`
+                    : "Saved Course Matrix · No offerings saved yet"}
                 </span>
-                <Badge tone="lab" mono>
-                  In-Memory OOXML .xlsx
-                </Badge>
+                {effectiveSheetRows.length > 0 && (
+                  <Badge tone="lab" mono>
+                    Course Matrix Synced
+                  </Badge>
+                )}
               </div>
               <p className="text-[12.5px] text-[var(--ink-secondary)]">
-                Synthesizes a standards-compliant{" "}
-                <code className="font-mono-tabular">Course Distribution</code>{" "}
-                workbook in memory and submits directly to{" "}
-                <code className="font-mono-tabular">
-                  POST /api/timetable/generate
-                </code>
-                .
+                {effectiveSheetRows.length > 0
+                  ? "Builds a standard Course Distribution workbook directly from your saved Course Eligibility Matrix and submits it to the schedule solver."
+                  : "Save your semester courses in Course Eligibility first, or switch to Upload External .xlsx File to generate directly from a spreadsheet."}
               </p>
             </div>
             {onOpenDistributionSheet && (
@@ -1132,7 +1148,11 @@ export function GenerateRoutineTab({
                 size="sm"
                 onClick={onOpenDistributionSheet}
               >
-                <span>Edit Sheet</span>
+                <span>
+                  {usingSavedCourseMatrix || !hasCustomDraftRows
+                    ? "Edit Course Matrix"
+                    : "Edit Sheet"}
+                </span>
               </Button>
             )}
           </div>

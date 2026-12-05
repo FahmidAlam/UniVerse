@@ -255,7 +255,7 @@ export function AdminDashboardView({
             </span>
           </div>
           <Link
-            to="/admin/routine?tab=grid"
+            to="/admin/timetable/grid"
             className="btn-secondary group !h-[30px] !px-2.5 !text-[12px] no-underline"
           >
             <span>Inspect TBA Slots</span>
@@ -409,7 +409,7 @@ export function AdminDashboardView({
                   action={
                     tbaCount > 0 ? (
                       <Link
-                        to="/admin/routine?tab=grid"
+                        to="/admin/timetable/grid"
                         className="font-medium text-[var(--accent-brand)] no-underline hover:underline"
                       >
                         Inspect

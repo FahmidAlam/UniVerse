@@ -238,14 +238,12 @@ export function DataLedgerTable<T extends RowData>({
     overscan: 8,
   });
 
-  const selectedIds = useMemo(
-    () =>
-      Object.entries(rowSelection)
-        .filter(([, checked]) => Boolean(checked))
-        .map(([id]) => id)
-        .filter((id) => mutableData.some((item) => getRowId(item) === id)),
-    [getRowId, mutableData, rowSelection],
-  );
+  const selectedIds = useMemo(() => {
+    const idSet = new Set(mutableData.map((item) => getRowId(item)));
+    return Object.entries(rowSelection)
+      .filter(([id, checked]) => Boolean(checked) && idSet.has(id))
+      .map(([id]) => id);
+  }, [getRowId, mutableData, rowSelection]);
 
   const renderRow = (row: Row<typeof LEDGER_FEATURES, T>) => {
     const id = getRowId(row.original);

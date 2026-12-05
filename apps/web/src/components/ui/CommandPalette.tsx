@@ -21,9 +21,9 @@ const GROUP_ORDER: readonly CapabilityGroup[] = [
 const ROUTINE_TAB_JUMP_ITEMS = [
   {
     id: "jump.routine.grid",
-    label: "Routine 2D Grid",
-    subtitle: "Inspect weekly timetable by section, faculty, or room",
-    path: "/admin/routine?tab=grid",
+    label: "Routine 2D Matrix",
+    subtitle: "Inspect & print weekly timetable by section, faculty, or room",
+    path: "/admin/timetable/grid",
   },
   {
     id: "jump.routine.generate",
@@ -39,9 +39,9 @@ const ROUTINE_TAB_JUMP_ITEMS = [
   },
   {
     id: "jump.routine.distribution",
-    label: "Distribution Sheet Studio",
-    subtitle: "Edit course offerings and build distribution workbooks",
-    path: "/admin/routine?tab=distribution",
+    label: "Course Eligibility Matrix",
+    subtitle: "Edit saved course offerings, teachers, and section assignments",
+    path: "/admin/timetable/eligibility",
   },
 ] as const;
 
