@@ -2046,7 +2046,7 @@ export function GenerateRoutineTab({
           setPublishModalOpen(open);
         }}
       >
-        <DialogContent className="fixed left-1/2 top-1/2 w-[calc(100%-32px)] max-w-[520px] -translate-x-1/2 -translate-y-1/2 p-5">
+        <DialogContent className="fixed left-1/2 top-1/2 w-[calc(100%-32px)] max-w-[520px] max-h-[85vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-5">
           <div className="flex items-start justify-between gap-3">
             <div>
               <DialogTitle className="text-[17px] font-semibold text-[var(--ink-primary)]">
