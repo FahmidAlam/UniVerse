@@ -99,6 +99,7 @@ export interface EngineConfigPayload {
   break_after_period?: number;
   break_col?: string;
   friday_jummah_period?: number | null;
+  schedule_external_cohorts?: boolean;
   rooms: Array<{
     name: string;
     is_lab: boolean;
@@ -168,6 +169,7 @@ export interface EngineConfigPayload {
     friday_no_p4: boolean;
     friday_jummah_period?: number | null;
     service_scope: "resource_only" | "ignore";
+    schedule_external_cohorts?: boolean;
     weights: {
       different_days: number;
       compactness: number;

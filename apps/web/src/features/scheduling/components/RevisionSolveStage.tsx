@@ -11,6 +11,7 @@ import {
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -393,80 +394,116 @@ export function RevisionSolveStage({
     return (
       <div className="space-y-4" data-testid="live-gate-d-solve-panel">
         {/* Bound Revision & Workbook Contract Header */}
-        <section className="ledger-card flex flex-wrap items-center justify-between gap-3 p-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--accent-brand)]">
-              <Cpu size={18} aria-hidden="true" />
+        <section className="ledger-card space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--accent-brand)]">
+                <Cpu size={18} aria-hidden="true" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                    Automated Schedule Generator
+                  </span>
+                  {baselineQuery.data && (
+                    <Badge
+                      tone={
+                        baselineQuery.data.settings.schedule_external_cohorts
+                          ? "lab"
+                          : "neutral"
+                      }
+                    >
+                      {baselineQuery.data.settings.schedule_external_cohorts
+                        ? "Non-Numeric & Retake: Schedule Rooms"
+                        : "Non-Numeric & Retake: Teacher Busy Only"}
+                    </Badge>
+                  )}
+                </div>
+                <div className="font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
+                  {overrideWorkbookFile
+                    ? `Uploaded workbook: ${overrideWorkbookFile.name}`
+                    : revision
+                      ? `Rev #${revision.revisionNumber} (v${revision.revisionVersion}) · ${liveRecords.length} course rows`
+                      : "Attach a Course Distribution .xlsx below to generate a timetable"}
+                </div>
+              </div>
             </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                  Automated Schedule Generator
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="flex h-[36px] items-center gap-2 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] px-3 text-[12px]">
+                <span className="text-[var(--ink-muted)]">Time Limit</span>
+                <select
+                  value={timeLimitS}
+                  disabled={isLiveBusy}
+                  onChange={(e) => setTimeLimitS(Number(e.target.value))}
+                  className="font-mono-tabular bg-transparent font-semibold text-[var(--ink-primary)] outline-none"
+                >
+                  <option value={60}>60s</option>
+                  <option value={120}>120s</option>
+                  <option value={180}>180s</option>
+                </select>
+              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx"
+                className="hidden"
+                onChange={(e) => setOverrideWorkbookFile(e.target.files?.[0] ?? null)}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={isLiveBusy}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <FileXls size={14} aria-hidden="true" />
+                <span>
+                  {overrideWorkbookFile
+                    ? overrideWorkbookFile.name
+                    : canSynthesizeFromRevision
+                      ? "Use Different .xlsx"
+                      : "Upload .xlsx Workbook"}
                 </span>
-              </div>
-              <div className="font-mono-tabular mt-0.5 text-[12px] text-[var(--ink-secondary)]">
-                {revision
-                  ? `Rev #${revision.revisionNumber} (v${revision.revisionVersion}) · ${liveRecords.length} course rows`
-                  : "No active course distribution selected yet"}
-              </div>
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                data-testid="live-run-cpsat-btn"
+                disabled={isLiveBusy || !activeWorkbookReady}
+                onClick={() => void handleRunLiveSolve()}
+              >
+                {isLiveBusy ? (
+                  <CircleNotch size={15} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Play size={15} aria-hidden="true" />
+                )}
+                <span>
+                  {isLiveBusy
+                    ? `${liveJobState ?? "running"} (${Math.round(liveJobProgress * 100)}%)`
+                    : "Run Revision Solve"}
+                </span>
+              </Button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px]">
-              <span className="text-[var(--ink-muted)]">Time Limit</span>
-              <select
-                value={timeLimitS}
-                disabled={isLiveBusy}
-                onChange={(e) => setTimeLimitS(Number(e.target.value))}
-                className="font-mono-tabular bg-transparent font-semibold text-[var(--ink-primary)] outline-none"
-              >
-                <option value={60}>60s</option>
-                <option value={120}>120s</option>
-                <option value={180}>180s</option>
-              </select>
-            </label>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx"
-              className="hidden"
-              onChange={(e) => setOverrideWorkbookFile(e.target.files?.[0] ?? null)}
-            />
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={isLiveBusy}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <FileXls size={14} aria-hidden="true" />
+          {!activeWorkbookReady && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-[12.5px] text-[var(--ink-secondary)]">
               <span>
-                {overrideWorkbookFile
-                  ? overrideWorkbookFile.name
-                  : "Override .xlsx"}
+                No course distribution is loaded yet. Upload a{" "}
+                <strong className="text-[var(--ink-primary)]">Course Distribution .xlsx</strong>{" "}
+                file above, or generate directly from your Saved Course Matrix in{" "}
+                <Link
+                  to="/admin/routine?tab=generate"
+                  className="font-medium text-[var(--accent-brand)] hover:underline"
+                >
+                  Routine Operations
+                </Link>
+                .
               </span>
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="md"
-              data-testid="live-run-cpsat-btn"
-              disabled={isLiveBusy || !activeWorkbookReady}
-              onClick={() => void handleRunLiveSolve()}
-            >
-              {isLiveBusy ? (
-                <CircleNotch size={15} className="animate-spin" aria-hidden="true" />
-              ) : (
-                <Play size={15} aria-hidden="true" />
-              )}
-              <span>
-                {isLiveBusy
-                  ? `${liveJobState ?? "running"} (${Math.round(liveJobProgress * 100)}%)`
-                  : "Run Revision Solve"}
-              </span>
-            </Button>
-          </div>
+            </div>
+          )}
         </section>
 
         {/* Live 4-Stage Connected Solver Conduit */}

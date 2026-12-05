@@ -383,35 +383,42 @@ export function PolicyStudioStage({
         </div>
 
         {/* Pillar 1: R15, R1, R2, R3 */}
-        <section className="ledger-card space-y-4 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
-            <div>
+        <section className="ledger-card space-y-5 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
+            <div className="space-y-0.5">
               <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
                 1. Term Grid &amp; Section Calendar
               </h2>
-              <p className="text-[12px] text-[var(--ink-secondary)]">
-                Configure 6- vs 7-slot daily grid, default consecutive 2-day weekend, and batch parity bounds.
+              <p className="text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                Set daily class slots, default consecutive 2-day section weekends, and batch fairness bounds. Clock times and non-numeric/Retake cohort mode live in{" "}
+                <Link
+                  to="/admin/settings"
+                  className="font-medium text-[var(--accent-brand)] hover:underline"
+                >
+                  Timetable Settings
+                </Link>
+                .
               </p>
             </div>
             <Link
               to="/admin/timetable/batches"
-              className="font-mono-tabular inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--accent-brand)] no-underline hover:underline"
+              className="font-mono-tabular inline-flex shrink-0 items-center gap-1 text-[12px] font-semibold text-[var(--accent-brand)] no-underline hover:underline"
             >
               <span>{sectionOverrideCount} Section Override(s)</span>
               <ArrowRight size={12} aria-hidden="true" />
             </Link>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="space-y-1.5">
-              <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+          <div className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2">
+            <div className="flex flex-col gap-2">
+              <span className="block text-[12.5px] font-semibold text-[var(--ink-primary)]">
                 Daily Regular Slots
               </span>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <div
                   role="group"
                   aria-label="Daily slot count"
-                  className="inline-flex h-[34px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
+                  className="inline-flex h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
                 >
                   {([6, 7] as const).map((slots) => {
                     const active = draft.policyPayload.daily_slot_count === slots;
@@ -445,7 +452,7 @@ export function PolicyStudioStage({
 
                 <label
                   className={cn(
-                    "inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-[var(--r-control)] border px-3 text-[12px]",
+                    "inline-flex h-[36px] cursor-pointer items-center gap-2 rounded-[var(--r-control)] border px-3 text-[12px]",
                     draft.policyPayload.allow_online_slot
                       ? "border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] text-[var(--sem-joint-ink)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
@@ -469,12 +476,15 @@ export function PolicyStudioStage({
                   <span>Online Slot (P8)</span>
                 </label>
               </div>
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                Choose 6 or 7 regular on-campus periods per day; enable Online Slot (P8) only if evening online classes are allowed.
+              </p>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-2">
               <label
                 htmlFor="live-default-weekend"
-                className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
                 Default Consecutive Section Weekend
               </label>
@@ -491,7 +501,7 @@ export function PolicyStudioStage({
                     setIsDirty(true);
                   }
                 }}
-                className="font-mono-tabular h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px]"
+                className="font-mono-tabular h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[12.5px] text-[var(--ink-primary)]"
               >
                 {CONSECUTIVE_WEEKEND_PAIRS.map((pair) => {
                   const key = `${pair[0]}|${pair[1]}`;
@@ -502,12 +512,15 @@ export function PolicyStudioStage({
                   );
                 })}
               </select>
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                Preferred 2 consecutive days off for sections without a batch-specific weekend override.
+              </p>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-2">
               <label
                 htmlFor="live-r2-spread"
-                className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
                 Batch Max Off-Day Spread (0–3)
               </label>
@@ -522,14 +535,17 @@ export function PolicyStudioStage({
                   setDraft((p) => ({ ...p, batchMaxOffDaySpread: val }));
                   setIsDirty(true);
                 }}
-                className="font-mono-tabular h-[36px] w-28 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px]"
+                className="font-mono-tabular block h-[36px] w-32 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
               />
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                Max difference in weekly off-days between sections of the same batch (1 = fair ±1 day spread).
+              </p>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-2">
               <label
                 htmlFor="live-r3-gap"
-                className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
                 Max Consecutive Section Gap (0–3 slots)
               </label>
@@ -544,20 +560,23 @@ export function PolicyStudioStage({
                   setDraft((p) => ({ ...p, maxSectionInternalGap: val }));
                   setIsDirty(true);
                 }}
-                className="font-mono-tabular h-[36px] w-28 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px]"
+                className="font-mono-tabular block h-[36px] w-32 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
               />
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                Maximum back-to-back empty periods a student section can wait between classes on the same day.
+              </p>
             </div>
           </div>
         </section>
 
         {/* Pillar 2 & 3: Faculty Weights, Physics Lab Codes & Sessional Break Crossing */}
-        <section className="ledger-card space-y-4 p-5">
-          <div className="border-b border-[var(--border-subtle)] pb-3">
+        <section className="ledger-card space-y-5 p-5">
+          <div className="border-b border-[var(--border-subtle)] pb-3.5">
             <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-              2. Faculty Weights, Physics Lab &amp; Sessional Break Permission
+              2. Faculty Off-Days, Physics Lab &amp; Sessional Break Rules
             </h2>
-            <p className="text-[12px] text-[var(--ink-secondary)]">
-              Requires explicit admin authorization for 2-credit sessionals to span the midday break (defaults to disabled).
+            <p className="mt-0.5 text-[12px] text-[var(--ink-secondary)]">
+              Control automatic off-day resolution for permanent faculty, explicit Physics Lab bindings, and whether 2-credit labs may cross the midday break.
             </p>
           </div>
 
@@ -645,11 +664,11 @@ export function PolicyStudioStage({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2">
+            <div className="flex flex-col gap-2">
               <label
                 htmlFor="live-physics-lab-input"
-                className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
                 Bound Physics Lab Course Codes
               </label>
@@ -666,7 +685,7 @@ export function PolicyStudioStage({
                     }
                   }}
                   placeholder="e.g. PHY-1104"
-                  className="font-mono-tabular h-[36px] flex-1 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[12.5px] uppercase"
+                  className="font-mono-tabular h-[36px] flex-1 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[12.5px] uppercase text-[var(--ink-primary)]"
                 />
                 <datalist id="live-physics-lab-suggestions">
                   {labCourseSuggestions.map((code) => (
@@ -682,8 +701,11 @@ export function PolicyStudioStage({
                   Add
                 </Button>
               </div>
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                Only courses listed here are routed exclusively to Physics Lab rooms.
+              </p>
               {draft.physicsLabCourseCodes.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {draft.physicsLabCourseCodes.map((code) => (
                     <span
                       key={code}
@@ -712,11 +734,11 @@ export function PolicyStudioStage({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="flex flex-col gap-2">
                 <label
                   htmlFor="live-r8-pref-weight"
-                  className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
                   Faculty Preference Weight
                 </label>
@@ -737,14 +759,17 @@ export function PolicyStudioStage({
                     }));
                     setIsDirty(true);
                   }}
-                  className="font-mono-tabular h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px]"
+                  className="font-mono-tabular block h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
                 />
+                <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                  Priority weight (0–200) for matching faculty preferred time slots.
+                </p>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="flex flex-col gap-2">
                 <label
                   htmlFor="live-r9-max-gap"
-                  className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
                   SUST Adjunct Max Gap (slots)
                 </label>
@@ -765,8 +790,11 @@ export function PolicyStudioStage({
                     }));
                     setIsDirty(true);
                   }}
-                  className="font-mono-tabular h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px]"
+                  className="font-mono-tabular block h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
                 />
+                <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                  Max empty periods between classes on the same day for SUST adjuncts.
+                </p>
               </div>
             </div>
           </div>

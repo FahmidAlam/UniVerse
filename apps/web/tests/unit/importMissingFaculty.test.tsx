@@ -138,7 +138,7 @@ describe("workbookFacultyScanner & ImportMissingFacultyModal", () => {
       .spyOn(facultyService, "bulkSetFacultyActive")
       .mockResolvedValue(undefined);
     const createSpy = vi
-      .spyOn(facultyService, "createFaculty")
+      .spyOn(facultyService, "upsertFacultyByAcronym")
       .mockResolvedValue({
         id: "new-1",
         acronym: "TKN",

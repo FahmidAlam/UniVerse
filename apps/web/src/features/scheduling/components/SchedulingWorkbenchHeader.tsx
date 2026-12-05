@@ -23,6 +23,7 @@ export const WORKBENCH_STAGES: readonly {
   step: string;
   label: string;
   shortLabel: string;
+  hint: string;
   requiredGate?: "gateA" | "gateC" | "gateD";
 }[] = [
   {
@@ -30,6 +31,7 @@ export const WORKBENCH_STAGES: readonly {
     step: "1",
     label: "Distribution Ledger",
     shortLabel: "Distribution",
+    hint: "Review accepted course offerings and record audited adjustments before solving.",
     requiredGate: "gateA",
   },
   {
@@ -37,6 +39,7 @@ export const WORKBENCH_STAGES: readonly {
     step: "2",
     label: "Policy Studio",
     shortLabel: "Policy",
+    hint: "Configure committee scheduling rules (weekends, gaps, off-day resolution, and lab boundaries).",
     requiredGate: "gateC",
   },
   {
@@ -44,6 +47,7 @@ export const WORKBENCH_STAGES: readonly {
     step: "3",
     label: "Preflight & Readiness",
     shortLabel: "Readiness",
+    hint: "Run automated checks on faculty off-days, lab windows, and course completeness before solving.",
     requiredGate: "gateC",
   },
   {
@@ -51,6 +55,7 @@ export const WORKBENCH_STAGES: readonly {
     step: "4",
     label: "Revision Solve",
     shortLabel: "Solve",
+    hint: "Generate a conflict-free timetable from the active revision or an uploaded .xlsx workbook.",
     requiredGate: "gateD",
   },
   {
@@ -58,6 +63,7 @@ export const WORKBENCH_STAGES: readonly {
     step: "5",
     label: "Review, Diff & Publish",
     shortLabel: "Review",
+    hint: "Compare the new timetable against the active routine, inspect changes, and archive-publish.",
     requiredGate: "gateD",
   },
 ];
@@ -120,78 +126,97 @@ export function SchedulingWorkbenchHeader({
         actions={revisionMeta}
       >
         {/* 5-Stage URL-Synced Stepper */}
-        <nav
-          aria-label="Scheduling workbench stages"
-          className="grid grid-cols-2 gap-1.5 sm:grid-cols-5"
-        >
-          {WORKBENCH_STAGES.map((stage) => {
-            const active = activeStage === stage.id;
-            const gateLocked =
-              !isPreview &&
-              Boolean(stage.requiredGate && !gates[stage.requiredGate].unlocked);
-            const showCriticalBadge =
-              stage.id === "readiness" &&
-              criticalReadinessCount > 0 &&
-              (isPreview || gates.gateC.unlocked);
+        <div className="space-y-2.5">
+          <nav
+            aria-label="Scheduling workbench stages"
+            className="grid grid-cols-2 gap-2 sm:grid-cols-5"
+          >
+            {WORKBENCH_STAGES.map((stage) => {
+              const active = activeStage === stage.id;
+              const gateLocked =
+                !isPreview &&
+                Boolean(stage.requiredGate && !gates[stage.requiredGate].unlocked);
+              const showCriticalBadge =
+                stage.id === "readiness" &&
+                criticalReadinessCount > 0 &&
+                (isPreview || gates.gateC.unlocked);
 
+              return (
+                <motion.button
+                  key={stage.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`workbench-stage-${stage.id}`}
+                  onClick={() => onSelectStage(stage.id)}
+                  whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+                  transition={prefersReducedMotion ? { duration: 0 } : SPRING_PRESS}
+                  className={cn(
+                    TOUCH_TAP_CLASS,
+                    "relative flex min-h-[40px] cursor-pointer items-center justify-between gap-2 rounded-[var(--r-control)] border px-3 py-2 text-left text-[12.5px] transition-colors",
+                    active
+                      ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+                  )}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="workbench-stage-indicator"
+                      transition={prefersReducedMotion ? { duration: 0 } : SPRING_LAYOUT}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full bg-[var(--accent-brand)]"
+                    />
+                  )}
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={cn(
+                        "font-mono-tabular inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border text-[10px]",
+                        active
+                          ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                          : "border-[var(--border-control)] text-[var(--ink-muted)]",
+                      )}
+                    >
+                      {stage.step}
+                    </span>
+                    <span className="truncate lg:hidden">{stage.shortLabel}</span>
+                    <span className="hidden truncate lg:inline">
+                      {stage.label}
+                    </span>
+                  </span>
+                  {gateLocked && (
+                    <LockSimple
+                      size={12}
+                      className="shrink-0 text-[var(--sem-joint-bar)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {showCriticalBadge && (
+                    <span className="font-mono-tabular shrink-0 rounded bg-[var(--sem-conflict-bg)] px-1.5 py-[1px] text-[10px] font-semibold text-[var(--sem-conflict-ink)]">
+                      {criticalReadinessCount}
+                    </span>
+                  )}
+                </motion.button>
+              );
+            })}
+          </nav>
+
+          {/* Plain-English Active Stage Guide */}
+          {(() => {
+            const current = WORKBENCH_STAGES.find((s) => s.id === activeStage);
+            if (!current) return null;
             return (
-              <motion.button
-                key={stage.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`workbench-stage-${stage.id}`}
-                onClick={() => onSelectStage(stage.id)}
-                whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
-                transition={prefersReducedMotion ? { duration: 0 } : SPRING_PRESS}
-                className={cn(
-                  TOUCH_TAP_CLASS,
-                  "relative flex min-h-[38px] cursor-pointer items-center justify-between gap-2 rounded-[var(--r-control)] border px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
-                  active
-                    ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                )}
+              <p
+                data-testid="workbench-stage-hint"
+                className="text-[12.5px] leading-[1.45] text-[var(--ink-secondary)]"
               >
-                {active && (
-                  <motion.span
-                    layoutId="workbench-stage-indicator"
-                    transition={prefersReducedMotion ? { duration: 0 } : SPRING_LAYOUT}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full bg-[var(--accent-brand)]"
-                  />
-                )}
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className={cn(
-                      "font-mono-tabular inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border text-[10px]",
-                      active
-                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
-                        : "border-[var(--border-control)] text-[var(--ink-muted)]",
-                    )}
-                  >
-                    {stage.step}
-                  </span>
-                  <span className="truncate lg:hidden">{stage.shortLabel}</span>
-                  <span className="hidden truncate lg:inline">
-                    {stage.label}
-                  </span>
-                </span>
-                {gateLocked && (
-                  <LockSimple
-                    size={12}
-                    className="shrink-0 text-[var(--sem-joint-bar)]"
-                    aria-hidden="true"
-                  />
-                )}
-                {showCriticalBadge && (
-                  <span className="font-mono-tabular shrink-0 rounded bg-[var(--sem-conflict-bg)] px-1.5 py-[1px] text-[10px] font-semibold text-[var(--sem-conflict-ink)]">
-                    {criticalReadinessCount}
-                  </span>
-                )}
-              </motion.button>
+                <span className="font-semibold text-[var(--ink-primary)]">
+                  Step {current.step} · {current.label}:
+                </span>{" "}
+                {current.hint}
+              </p>
             );
-          })}
-        </nav>
+          })()}
+        </div>
       </AdminPageHeader>
 
       {/* Calm plain-English notice ONLY when a backend service is genuinely unreachable */}

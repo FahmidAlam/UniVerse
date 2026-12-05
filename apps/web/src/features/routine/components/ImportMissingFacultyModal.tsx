@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/Dialog";
 import {
   bulkSetFacultyActive,
-  createFaculty,
+  upsertFacultyByAcronym,
   type FacultyEmploymentType,
 } from "@/features/admin/services/facultyService";
 import type {
@@ -135,7 +135,7 @@ export function ImportMissingFacultyModal({
           continue;
         }
         try {
-          await createFaculty(
+          await upsertFacultyByAcronym(
             {
               acronym: cleanAcronym,
               full_name: row.fullName.trim() || cleanAcronym,

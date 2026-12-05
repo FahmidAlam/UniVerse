@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
   fetchFaculty: vi.fn(),
   fetchDynamicCourseOptions: vi.fn(),
   fetchAvailableSections: vi.fn(),
-  batchSaveFacultyEligibility: vi.fn(),
+  fetchDistributionBoardSnapshot: vi.fn(),
+  saveMatrixAndSyncEligibility: vi.fn(),
 }));
 
 vi.mock("@/features/admin/services/eligibilityService", async (importOriginal) => {
@@ -21,11 +22,10 @@ vi.mock("@/features/admin/services/eligibilityService", async (importOriginal) =
     fetchEligibilityRecords: mocks.fetchEligibilityRecords,
     fetchDynamicCourseOptions: mocks.fetchDynamicCourseOptions,
     fetchAvailableSections: mocks.fetchAvailableSections,
-    batchSaveFacultyEligibility: mocks.batchSaveFacultyEligibility,
-    bulkSetEligibilityStatus: vi.fn(),
-    deleteEligibilityRecords: vi.fn(),
-    upsertEligibilityRecord: vi.fn(),
-    fetchDistributionBoardSnapshot: vi.fn().mockResolvedValue(null),
+    fetchDistributionBoardSnapshot: mocks.fetchDistributionBoardSnapshot,
+    saveMatrixAndSyncEligibility: mocks.saveMatrixAndSyncEligibility,
+    clearDistributionBoardSnapshot: vi.fn(),
+    resolveDistributionPairingsToEligibility: vi.fn(),
   };
 });
 
@@ -35,36 +35,6 @@ vi.mock("@/features/admin/services/facultyService", () => ({
 
 vi.mock("@/features/auth/AuthProvider", () => ({
   useAuth: () => ({ isDevPreview: true }),
-}));
-
-vi.mock("@/components/ui/CommandCombobox", () => ({
-  CommandCombobox: ({
-    id,
-    value,
-    onChange,
-    options,
-    placeholder,
-  }: {
-    id: string;
-    value: string;
-    onChange: (value: string) => void;
-    options: Array<{ value: string; label: string }>;
-    placeholder: string;
-  }) => (
-    <select
-      id={id}
-      aria-label={placeholder}
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-    >
-      <option value="">{placeholder}</option>
-      {options.map((option) => (
-        <option key={option.value} value={option.value}>
-          {option.label}
-        </option>
-      ))}
-    </select>
-  ),
 }));
 
 function renderPage(initialEntry = "/admin/timetable/course-eligibility") {
@@ -94,13 +64,66 @@ beforeEach(() => {
       is_active: true,
       courses: [],
     },
+    {
+      id: "faculty-zaa",
+      acronym: "ZAA",
+      full_name: "Z. A. Advisor",
+      dept: "CSE",
+      designation: "Lecturer",
+      off_days: [],
+      is_active: true,
+      courses: [],
+    },
   ]);
   mocks.fetchDynamicCourseOptions.mockResolvedValue([
     { code: "CSE-1101", title: "Programming" },
-    { code: "CSE-2101", title: "Data Structures" },
+    { code: "CSE-1151", title: "Discrete Mathematics" },
   ]);
   mocks.fetchAvailableSections.mockResolvedValue(["66-A", "66-B"]);
-  mocks.batchSaveFacultyEligibility.mockResolvedValue(undefined);
+  mocks.fetchDistributionBoardSnapshot.mockResolvedValue({
+    id: "board-1",
+    sourceName: "Semester_Matrix.xlsx",
+    sourceHash: null,
+    sheetName: "Course Distribution",
+    rowCount: 1,
+    resolvedAt: null,
+    updatedAt: "2026-12-06T00:00:00Z",
+    rows: [
+      {
+        id: "r1",
+        batch: "66",
+        section: "A",
+        sectionKey: "66-A",
+        courseCode: "CSE-1151",
+        courseTitle: "Discrete Mathematics",
+        credit: 3,
+        conductingDept: "CSE",
+        teacherRaw: "ZAA",
+        teacherAcronyms: ["ZAA"],
+        isService: false,
+        students: 40,
+        classesPerWeek: 2,
+      },
+    ],
+  });
+  mocks.saveMatrixAndSyncEligibility.mockImplementation(async (input) => ({
+    snapshot: {
+      id: "board-1",
+      sourceName: input.sourceName,
+      sourceHash: null,
+      sheetName: "Course Distribution",
+      rowCount: input.rows.length,
+      rows: input.rows,
+      resolvedAt: "2026-12-06T00:00:00Z",
+      updatedAt: "2026-12-06T00:00:00Z",
+    },
+    resolution: {
+      upsertedCount: 1,
+      mergedCount: 0,
+      skippedBlockedCount: 0,
+      alreadySavedCount: 0,
+    },
+  }));
 });
 
 afterEach(() => {
@@ -108,96 +131,39 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("course eligibility admin controls", () => {
-  it("saves Allowed, Blocked, and section-required choices as live batch drafts", async () => {
+describe("consolidated Course Matrix eligibility page", () => {
+  it("renders single Course Matrix without redundant By Teacher or Saved Rules tabs and saves active teacher reassignment", async () => {
     renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "By Teacher" }));
-    await screen.findByRole("option", { name: "A. B. Member" });
-    fireEvent.change(screen.getByLabelText("Choose faculty..."), {
-      target: { value: "ABM" },
-    });
-    await screen.findByLabelText("CSE-1101 eligibility status");
 
-    fireEvent.change(screen.getByLabelText("CSE-1101 eligibility status"), {
-      target: { value: "allowed" },
-    });
-    fireEvent.click(screen.getByText("Section preferences and requirements"));
-    fireEvent.change(screen.getByLabelText("CSE-1101 section rule"), {
-      target: { value: "required" },
-    });
-    fireEvent.click(screen.getByLabelText("66-A"));
-    fireEvent.change(screen.getByLabelText("CSE-2101 eligibility status"), {
-      target: { value: "blocked" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(screen.queryByRole("button", { name: "By Teacher" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Saved Rules" })).toBeNull();
+
+    await screen.findByTestId("distribution-board-table");
+    const teacherSelect = screen.getByLabelText(
+      "Teacher for CSE-1151 66-A",
+    ) as HTMLSelectElement;
+    expect(teacherSelect.value).toBe("ZAA");
+
+    fireEvent.change(teacherSelect, { target: { value: "ABM" } });
+    fireEvent.click(screen.getByTestId("resolve-distribution-button"));
 
     await waitFor(() => {
-      expect(mocks.batchSaveFacultyEligibility).toHaveBeenCalledWith(
-        "ABM",
-        expect.arrayContaining([
-          expect.objectContaining({
-            courseCode: "CSE-1101",
-            status: "allowed",
-            preferredSections: ["66-A"],
-            sectionConstraintMode: "required",
-          }),
-          expect.objectContaining({
-            courseCode: "CSE-2101",
-            status: "blocked",
-          }),
-        ]),
-        [],
-        true,
-      );
+      expect(mocks.saveMatrixAndSyncEligibility).toHaveBeenCalledTimes(1);
     });
+    const payload = mocks.saveMatrixAndSyncEligibility.mock.calls[0]?.[0];
+    expect(payload.rows[0].teacherAcronyms).toEqual(["ABM"]);
   });
 
-  it("preselects faculty and filters the course from eligibility deep-link params", async () => {
-    mocks.fetchEligibilityRecords.mockResolvedValue([
-      {
-        id: "elig-zaa-1151",
-        acronym: "ZAA",
-        course_code: "CSE-1151",
-        is_eligible: false,
-        priority: null,
-        preferred_sections: [],
-        section_constraint_mode: "none",
-        created_at: "2026-11-26T00:00:00Z",
-        updated_at: "2026-11-26T00:00:00Z",
-      },
-    ]);
-    mocks.fetchFaculty.mockResolvedValue([
-      {
-        id: "faculty-zaa",
-        acronym: "ZAA",
-        full_name: "Z. A. Advisor",
-        dept: "CSE",
-        designation: "Lecturer",
-        off_days: [],
-        is_active: true,
-        courses: [],
-      },
-    ]);
-    mocks.fetchDynamicCourseOptions.mockResolvedValue([
-      { code: "CSE-1151", title: "Discrete Mathematics" },
-      { code: "CSE-1101", title: "Programming" },
-    ]);
-
+  it("prefills the Course Matrix search from eligibility deep-link query params", async () => {
     renderPage(
       "/admin/timetable/course-eligibility?faculty=ZAA&course=CSE-1151",
     );
 
-    await screen.findByRole("option", { name: "Z. A. Advisor" });
-    const facultySelect = screen.getByLabelText(
-      "Choose faculty...",
-    ) as HTMLSelectElement;
-    expect(facultySelect.value).toBe("ZAA");
-    const courseSearch = screen.getByLabelText(
-      "Filter derived courses",
+    await screen.findByTestId("distribution-board-table");
+    const searchInput = screen.getByLabelText(
+      "Search distribution board",
     ) as HTMLInputElement;
-    expect(courseSearch.value).toBe("CSE-1151");
-    expect(
-      await screen.findByLabelText("CSE-1151 eligibility status"),
-    ).toBeTruthy();
+    expect(searchInput.value).toBe("CSE-1151");
+    expect(screen.getAllByDisplayValue("CSE-1151").length).toBeGreaterThanOrEqual(2);
   });
 });

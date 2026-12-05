@@ -33,6 +33,10 @@ import { celebrateMilestone } from "@/shared/lib/celebrateMilestone";
 import { RulerSlider } from "@/components/ui/RulerSlider";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
+import {
+  boardRowsToOfferingRows,
+  fetchDistributionBoardSnapshot,
+} from "@/features/admin/services/eligibilityService";
 import { fetchFaculty } from "@/features/admin/services/facultyService";
 import { CourseRoomPoolReviewModal } from "@/features/routine/components/CourseRoomPoolReviewModal";
 import { ImportMissingFacultyModal } from "@/features/routine/components/ImportMissingFacultyModal";
@@ -190,6 +194,8 @@ export function GenerateRoutineTab({
   );
   const [isCheckingJobStatus, setIsCheckingJobStatus] = useState(false);
   const [timeLimitS, setTimeLimitS] = useState<number>(DEFAULT_SOLVE_TIME_LIMIT_S);
+  const [scheduleExternalCohortsOverride, setScheduleExternalCohortsOverride] =
+    useState<boolean | null>(null);
   const [semesterLabelInput, setSemesterLabelInput] = useState<string>("");
   const [autoDetectedSemester, setAutoDetectedSemester] = useState<string | null>(null);
   const [semesterSource, setSemesterSource] = useState<"auto" | "custom" | "none">("none");
@@ -233,11 +239,48 @@ export function GenerateRoutineTab({
     retry: false,
   });
 
+  const savedMatrixQuery = useQuery({
+    queryKey: ["admin-distribution-board", isDevPreview],
+    queryFn: () => fetchDistributionBoardSnapshot(isDevPreview),
+    retry: false,
+  });
+
+  const savedScheduleExternalCohorts = Boolean(
+    baselineQuery.data?.settings?.schedule_external_cohorts,
+  );
+  const scheduleExternalCohorts =
+    scheduleExternalCohortsOverride ?? savedScheduleExternalCohorts;
+  const isExternalCohortsOverridden =
+    scheduleExternalCohortsOverride !== null &&
+    scheduleExternalCohortsOverride !== savedScheduleExternalCohorts;
+
+  const savedMatrixRows = useMemo(
+    () =>
+      boardRowsToOfferingRows(
+        savedMatrixQuery.data?.rows ?? [],
+        baselineQuery.data?.settings?.weeks_in_term ?? 14,
+      ),
+    [savedMatrixQuery.data?.rows, baselineQuery.data?.settings?.weeks_in_term],
+  );
+
+  const effectiveSheetRows =
+    draftRows.length > 0 ? draftRows : savedMatrixRows;
+  const usingSavedCourseMatrix =
+    draftRows.length === 0 && savedMatrixRows.length > 0;
+  const effectiveSheetLabel =
+    draftRows.length > 0
+      ? draftTermLabel
+      : savedMatrixQuery.data?.sourceName || "Saved Course Matrix";
+
   useEffect(() => {
     if (generateInputMode !== "sheet") return;
-    setScannedWorkbookTeachers(scanTeachersFromDistributionRows(draftRows));
-    setScannedWorkbookCourses(scanCoursesFromDistributionRows(draftRows));
-  }, [generateInputMode, draftRows]);
+    setScannedWorkbookTeachers(
+      scanTeachersFromDistributionRows(effectiveSheetRows),
+    );
+    setScannedWorkbookCourses(
+      scanCoursesFromDistributionRows(effectiveSheetRows),
+    );
+  }, [generateInputMode, effectiveSheetRows]);
 
   useEffect(() => {
     if (generateInputMode !== "upload") return;
@@ -514,14 +557,16 @@ export function GenerateRoutineTab({
     let activeBytes: Uint8Array | null = selectedWorkbookBytes;
 
     if (generateInputMode === "sheet") {
-      if (draftRows.length === 0) {
-        toast.error("Add at least one offering to the Distribution Sheet first.");
+      if (effectiveSheetRows.length === 0) {
+        toast.error(
+          "Save courses in Course Eligibility (Course Matrix) or add rows to the Distribution Sheet first.",
+        );
         return;
       }
       const safeTerm =
-        draftTermLabel.trim().replace(/[^A-Za-z0-9_-]+/g, "_") || "Draft";
-      activeBytes = buildCourseDistributionXlsx(draftRows, {
-        termLabel: draftTermLabel,
+        effectiveSheetLabel.trim().replace(/[^A-Za-z0-9_-]+/g, "_") || "Matrix";
+      activeBytes = buildCourseDistributionXlsx(effectiveSheetRows, {
+        termLabel: effectiveSheetLabel,
       });
       const copy = new Uint8Array(activeBytes.byteLength);
       copy.set(activeBytes);
@@ -562,7 +607,10 @@ export function GenerateRoutineTab({
       } else {
         const assembled =
           baselineQuery.data ?? (await fetchBaselineConfigAndBuild(isDevPreview));
-        configObj = assembled.config as unknown as Record<string, unknown>;
+        const runConfig = structuredClone(assembled.config);
+        runConfig.schedule_external_cohorts = scheduleExternalCohorts;
+        runConfig.settings.schedule_external_cohorts = scheduleExternalCohorts;
+        configObj = runConfig as unknown as Record<string, unknown>;
         semesterLabel =
           explicitSemester ??
           (assembled.config.settings.semester_label || draftTermLabel);
@@ -1032,7 +1080,9 @@ export function GenerateRoutineTab({
                     : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                 )}
               >
-                In-App Distribution Sheet ({draftRows.length})
+                {usingSavedCourseMatrix
+                  ? `Saved Course Matrix (${effectiveSheetRows.length})`
+                  : `In-App Distribution Sheet (${effectiveSheetRows.length})`}
               </button>
               <button
                 type="button"
@@ -1059,7 +1109,7 @@ export function GenerateRoutineTab({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono-tabular text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                  {draftTermLabel} · {draftRows.length} offerings ready
+                  {effectiveSheetLabel} · {effectiveSheetRows.length} offerings ready
                 </span>
                 <Badge tone="lab" mono>
                   In-Memory OOXML .xlsx
@@ -1331,13 +1381,106 @@ export function GenerateRoutineTab({
           </div>
         </div>
 
+        {/* Plain-English Non-Numeric & Retake Cohort Scheduling Toggle */}
+        <div
+          data-testid="generate-external-cohorts-card"
+          className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                  Schedule Non-Numeric &amp; Retake Cohorts
+                </h3>
+                <Badge
+                  tone={scheduleExternalCohorts ? "lab" : "neutral"}
+                  data-testid="generate-external-cohorts-status-badge"
+                  className="text-[11px]"
+                >
+                  {scheduleExternalCohorts
+                    ? "Schedule Classes & Rooms"
+                    : "Only Mark Teacher Busy"}
+                </Badge>
+                {isExternalCohortsOverridden && (
+                  <Badge
+                    tone="joint"
+                    data-testid="generate-external-cohorts-override-badge"
+                    className="text-[11px]"
+                  >
+                    This run only
+                  </Badge>
+                )}
+              </div>
+              <p className="text-[12px] text-[var(--ink-secondary)]">
+                Choose whether the engine schedules class times and rooms for
+                non-numeric or Retake groups taught by CSE faculty (like ARCH,
+                EEE, or Retake), or only marks the teacher busy.
+              </p>
+            </div>
+            <Link
+              to="/admin/settings"
+              className="shrink-0 text-[11.5px] font-medium text-[var(--accent-brand)] hover:underline"
+            >
+              Change saved default
+            </Link>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Schedule Non-Numeric & Retake Cohorts"
+            className="grid gap-2.5 md:grid-cols-2"
+          >
+            {[
+              {
+                value: false,
+                testId: "generate-external-cohorts-busy-only-btn",
+                title: "Only Mark Teacher Busy (Default)",
+                desc: "Blocks the CSE teacher's time for these rows without assigning rooms or class slots for the group.",
+              },
+              {
+                value: true,
+                testId: "generate-external-cohorts-schedule-btn",
+                title: "Schedule Classes & Rooms",
+                desc: "Assigns time slots and rooms for these non-numeric and Retake groups alongside regular classes.",
+              },
+            ].map((opt) => {
+              const selected = scheduleExternalCohorts === opt.value;
+              return (
+                <button
+                  key={String(opt.value)}
+                  type="button"
+                  disabled={isBusy || (generateInputMode === "upload" && loadedProfile !== null)}
+                  data-testid={opt.testId}
+                  aria-pressed={selected}
+                  onClick={() => setScheduleExternalCohortsOverride(opt.value)}
+                  className={cn(
+                    "rounded-[var(--r-control)] border p-3 text-left transition-colors disabled:opacity-60",
+                    selected
+                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
+                  )}
+                >
+                  <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                    {opt.title}
+                  </div>
+                  <p className="mt-0.5 text-[11.5px] leading-[1.4] text-[var(--ink-secondary)]">
+                    {opt.desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
             {generateInputMode === "sheet"
-              ? `Using In-App Distribution Sheet (${draftRows.length} offerings) + live Supabase baseline config`
+              ? usingSavedCourseMatrix
+                ? `Using Saved Course Matrix (${effectiveSheetRows.length} offerings) + live baseline config`
+                : `Using In-App Distribution Sheet (${effectiveSheetRows.length} offerings) + live baseline config`
               : loadedProfile
                 ? `Using rehearsal profile "${loadedProfile.label}" (${loadedProfile.provenance})`
-                : "Using live Supabase baseline rooms, faculty, eligibility & settings"}
+                : "Using live baseline rooms, faculty, eligibility & settings"}
           </div>
           <Button
             type="button"
@@ -1347,7 +1490,7 @@ export function GenerateRoutineTab({
             disabled={
               isBusy ||
               (generateInputMode === "sheet"
-                ? draftRows.length === 0
+                ? effectiveSheetRows.length === 0
                 : !selectedWorkbookFile || Boolean(profileError))
             }
             onClick={() => void handleRunSolver()}
@@ -1505,12 +1648,15 @@ export function GenerateRoutineTab({
                 )}
                 {serviceOnlyOfferingCount > 0 && (
                   <Badge
-                    tone="neutral"
+                    tone={scheduleExternalCohorts ? "lab" : "neutral"}
                     data-testid="service-only-offerings-pill"
                     className="ml-0.5 text-[11px]"
                   >
-                    {serviceOnlyOfferingCount} service-only offering
-                    {serviceOnlyOfferingCount === 1 ? "" : "s"} excluded
+                    {serviceOnlyOfferingCount} non-numeric / Retake{" "}
+                    {serviceOnlyOfferingCount === 1 ? "offering" : "offerings"}{" "}
+                    {scheduleExternalCohorts
+                      ? "scheduled with rooms"
+                      : "teacher-busy only"}
                   </Badge>
                 )}
               </div>

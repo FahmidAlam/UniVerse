@@ -899,6 +899,14 @@ def check_presolve_inputs(
     return conflicts
 
 
+TEACHER_BUSY_ONLY_ROOM = "External"
+
+
+def is_teacher_busy_only_session(session: dict[str, Any], cfg: dict[str, Any]) -> bool:
+    """True when a service/external cohort row only blocks its teacher without allocating a room."""
+    return bool(session.get("is_service")) and not bool(cfg.get("schedule_external_cohorts", False))
+
+
 def session_slot_allowed_by_teachers_and_rooms(
     session: dict[str, Any],
     offering: dict[str, Any],
@@ -925,6 +933,11 @@ def session_slot_allowed_by_teachers_and_rooms(
             avail = prof.get("available_slots") or ()
             if not avail or not any(slot_within_window(w, day_name, period_idx, pm) for w in avail):
                 return False
+
+    # Teacher-busy-only external/service rows only block the CSE teacher's slot
+    # without requiring or consuming a physical departmental room.
+    if is_teacher_busy_only_session(session, cfg):
+        return True
 
     # Enforce room-level window & headcount availability when rooms are configured
     pool, _ = offering_room_pool(offering, cfg, physics_codes)
@@ -999,8 +1012,20 @@ def add_policy_constraints(
                 1 for r in general_lab_rooms if room_is_open_at(r, dname, p, pmeta, cfg)
             )
 
-            lab_terms = [x[(s["sid"], di, p)] for s in sessions if s["is_lab"] and (s["sid"], di, p) in x]
-            th_terms = [x[(s["sid"], di, p)] for s in sessions if not s["is_lab"] and (s["sid"], di, p) in x]
+            lab_terms = [
+                x[(s["sid"], di, p)]
+                for s in sessions
+                if s["is_lab"]
+                and not is_teacher_busy_only_session(s, cfg)
+                and (s["sid"], di, p) in x
+            ]
+            th_terms = [
+                x[(s["sid"], di, p)]
+                for s in sessions
+                if not s["is_lab"]
+                and not is_teacher_busy_only_session(s, cfg)
+                and (s["sid"], di, p) in x
+            ]
             if lab_terms:
                 model.Add(sum(lab_terms) <= open_lab)
             if th_terms:
@@ -1011,7 +1036,11 @@ def add_policy_constraints(
             phy_terms = []
             non_special_lab_terms = []
             for s in sessions:
-                if not s["is_lab"] or (s["sid"], di, p) not in x:
+                if (
+                    not s["is_lab"]
+                    or is_teacher_busy_only_session(s, cfg)
+                    or (s["sid"], di, p) not in x
+                ):
                     continue
                 off = offering_of.get(s["oid"]) or {}
                 kind = classify_lab_kind(

@@ -385,6 +385,69 @@ export async function createFaculty(
   return normalizeFacultyRow(data as unknown as Record<string, unknown>, false);
 }
 
+/**
+ * Idempotent faculty import by unique `acronym` (`onConflict: "acronym"`).
+ * Inserts new faculty or reactivates/updates an existing record instead of
+ * failing with PostgreSQL `23505` duplicate-key violations.
+ */
+export async function upsertFacultyByAcronym(
+  input: FacultyWriteInput,
+  isDevPreview: boolean,
+): Promise<TimetableFacultyRecord> {
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    const extPayload = toExtendedFacultyWritePayload(input);
+    const idx = devPreviewFacultyStore.findIndex(
+      (f) => f.acronym === extPayload.acronym,
+    );
+    if (idx !== -1) {
+      const updated: TimetableFacultyRecord = {
+        ...devPreviewFacultyStore[idx]!,
+        ...extPayload,
+        is_active: true,
+      };
+      devPreviewFacultyStore[idx] = updated;
+      return updated;
+    }
+    const created: TimetableFacultyRecord = {
+      id: `preview-fac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ...extPayload,
+    };
+    devPreviewFacultyStore.push(created);
+    return created;
+  }
+
+  if (cachedFacultyExtendedSupported !== false) {
+    const extPayload = toExtendedFacultyWritePayload(input);
+    const { data, error } = await supabase
+      .from("timetable_faculty")
+      .upsert(extPayload, { onConflict: "acronym" })
+      .select(FACULTY_EXTENDED_SELECT_COLUMNS)
+      .single();
+
+    if (!error) {
+      cachedFacultyExtendedSupported = true;
+      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true);
+    }
+    if (!isMissingColumnError(error)) {
+      throw new Error(error.message);
+    }
+    cachedFacultyExtendedSupported = false;
+  }
+
+  const payload = toFacultyWritePayload(input);
+  const { data, error } = await supabase
+    .from("timetable_faculty")
+    .upsert(payload, { onConflict: "acronym" })
+    .select(FACULTY_SELECT_COLUMNS)
+    .single();
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return normalizeFacultyRow(data as unknown as Record<string, unknown>, false);
+}
+
 export async function updateFaculty(
   id: string,
   input: FacultyWriteInput,

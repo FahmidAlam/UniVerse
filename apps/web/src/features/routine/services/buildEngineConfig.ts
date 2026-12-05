@@ -137,6 +137,7 @@ export function assembleEngineConfigFromRecords({
     break_after_period: periodLayout.breakAfterPeriod,
     break_col: periodLayout.breakCol,
     friday_jummah_period: fridayJummahPeriod,
+    schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
     rooms: activeRooms.map((r) => ({
       name: r.name,
       is_lab: r.is_lab,
@@ -243,6 +244,7 @@ export function assembleEngineConfigFromRecords({
       friday_no_p4: fridayJummahPeriod === 4,
       friday_jummah_period: fridayJummahPeriod,
       service_scope: settings.service_scope,
+      schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
       weights: { ...settings.weights },
     },
   };

@@ -404,12 +404,17 @@ export function PreflightReadinessStage({
             })}
           </section>
         ) : (
-          <div className="ledger-card p-6 text-[13px] text-[var(--ink-secondary)]">
-            No server validation report is persisted for this revision yet. Click{" "}
-            <strong className="text-[var(--ink-primary)]">
-              Run Server Preflight Validation
-            </strong>{" "}
-            above to evaluate live catalogs and save a <code className="font-mono-tabular rounded bg-[var(--bg-surface)] px-1 py-0.5 text-[12px] text-[var(--ink-primary)]">validation_report</code> artifact.
+          <div className="ledger-card space-y-2 p-6 text-[13px] text-[var(--ink-secondary)]">
+            <div className="font-semibold text-[var(--ink-primary)]">
+              Preflight checks have not been run yet
+            </div>
+            <p className="leading-[1.5]">
+              Click{" "}
+              <strong className="text-[var(--ink-primary)]">
+                Run Preflight Checks
+              </strong>{" "}
+              above to verify faculty off-days, lab room availability windows, and course completeness against your active policy settings before generating a schedule.
+            </p>
           </div>
         )}
       </div>

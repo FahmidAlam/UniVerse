@@ -511,16 +511,32 @@ export interface DistributionBoardRow {
   classesPerWeek: number | null;
 }
 
+export function normalizeBatchLabel(raw: unknown): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  if (/^\d+(?:\.0+)?$/.test(trimmed)) {
+    const n = Number.parseInt(trimmed, 10);
+    return Number.isFinite(n) && n > 0 ? String(n) : "";
+  }
+  return trimmed;
+}
+
+export function isPositiveIntegerBatch(raw: unknown): boolean {
+  const norm = normalizeBatchLabel(raw);
+  return /^[1-9]\d*$/.test(norm);
+}
+
 export function normalizeDistributionSectionKey(
   batch: unknown,
   section: unknown,
 ): string | null {
-  const cleanBatch = String(batch ?? "").trim();
+  const cleanBatch = normalizeBatchLabel(batch);
   const cleanSection = String(section ?? "")
     .trim()
     .toUpperCase()
     .replace(/\s*-\s*/g, "-")
-    .replace(/\s*\+\s*/g, "+");
+    .replace(/\s*\+\s*/g, "+")
+    .replace(/^(\d+)\.0+-/, "$1-");
   if (!cleanSection) return null;
   if (!cleanBatch) return cleanSection;
   const upperBatch = cleanBatch.toUpperCase();
@@ -578,7 +594,7 @@ export function parseDistributionBoardRowsFromRowMap(
     if (rowNum <= headerRowNum) continue;
     const rawCode = cells.get(codeCol)?.trim() ?? "";
     const courseCode = normalizeCourseCode(rawCode);
-    const batch = cells.get(batchCol)?.trim() ?? "";
+    const batch = normalizeBatchLabel(cells.get(batchCol));
     if (!courseCode && !batch) continue;
     if (!courseCode) continue;
 
@@ -636,7 +652,7 @@ export function parseDistributionBoardRowsFromText(
     .map((r, idx): DistributionBoardRow | null => {
       const courseCode = normalizeCourseCode(r.courseCode);
       if (!courseCode) return null;
-      const batch = r.batch.trim();
+      const batch = normalizeBatchLabel(r.batch);
       const section = r.section.trim().replace(/\s*\+\s*/g, "+");
       const teacherRaw = r.teacher.trim();
       return {

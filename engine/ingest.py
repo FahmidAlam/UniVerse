@@ -273,30 +273,35 @@ def derive_required_sessions(classes_total: int | None,
 def ingest_bytes(data: bytes, weeks_in_term: int = 14,
                  fixed_sessions_per_week: int | None = None,
                  committee_policy=None,
-                 courses_catalog: dict | None = None) -> dict:
+                 courses_catalog: dict | None = None,
+                 schedule_external_cohorts: bool = False) -> dict:
     return ingest_workbook(
         openpyxl.load_workbook(io.BytesIO(data), data_only=True),
         weeks_in_term=weeks_in_term,
         fixed_sessions_per_week=fixed_sessions_per_week,
         committee_policy=committee_policy,
-        courses_catalog=courses_catalog)
+        courses_catalog=courses_catalog,
+        schedule_external_cohorts=schedule_external_cohorts)
 
 
 def ingest_path(path: str, weeks_in_term: int = 14,
                 fixed_sessions_per_week: int | None = None,
                 committee_policy=None,
-                courses_catalog: dict | None = None) -> dict:
+                courses_catalog: dict | None = None,
+                schedule_external_cohorts: bool = False) -> dict:
     return ingest_workbook(openpyxl.load_workbook(path, data_only=True),
                            weeks_in_term=weeks_in_term,
                            fixed_sessions_per_week=fixed_sessions_per_week,
                            committee_policy=committee_policy,
-                           courses_catalog=courses_catalog)
+                           courses_catalog=courses_catalog,
+                           schedule_external_cohorts=schedule_external_cohorts)
 
 
 def ingest_workbook(wb, weeks_in_term: int = 14,
                     fixed_sessions_per_week: int | None = None,
                     committee_policy=None,
-                    courses_catalog: dict | None = None) -> dict:
+                    courses_catalog: dict | None = None,
+                    schedule_external_cohorts: bool = False) -> dict:
     if SHEET not in wb.sheetnames:
         raise ValueError(f'Workbook has no "{SHEET}" sheet. Got: {wb.sheetnames}')
     ws = wb[SHEET]
@@ -355,10 +360,13 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
             if value not in {'true', 'false', 'yes', 'no', '1', '0'}:
                 raise ValueError(f'Row {r}: Is Service must be an explicit boolean')
             service = value in {'true', 'yes', '1'}
+        elif schedule_external_cohorts:
+            service = False
 
         if not section and not service:
-            excluded.append(_exclusion(r, code, batch, section, EXCLUDE_NO_SECTION))
-            continue
+            if not (schedule_external_cohorts and not batch.isdigit()):
+                excluded.append(_exclusion(r, code, batch, section, EXCLUDE_NO_SECTION))
+                continue
         n_rows += 1
 
         title = ws.cell(row=r, column=cTitle).value if cTitle else None
