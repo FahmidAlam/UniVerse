@@ -1279,14 +1279,97 @@ export function TimetableSettingsPage() {
                 </div>
               </section>
 
+              <section
+                data-testid="schedule-external-cohorts-section"
+                className="ledger-card space-y-3 p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                      Schedule Non-Numeric &amp; Retake Cohorts
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                      Choose whether the engine schedules class times and rooms
+                      for non-numeric or Retake groups taught by CSE faculty
+                      (like ARCH, EEE, or Retake), or only marks the teacher
+                      busy.
+                    </p>
+                  </div>
+                  <Badge
+                    tone={draft.schedule_external_cohorts ? "lab" : "neutral"}
+                    data-testid="schedule-external-cohorts-status-badge"
+                  >
+                    {draft.schedule_external_cohorts
+                      ? "Schedule Classes & Rooms"
+                      : "Only Mark Teacher Busy"}
+                  </Badge>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Schedule Non-Numeric & Retake Cohorts"
+                  className="grid gap-3 md:grid-cols-2"
+                >
+                  {[
+                    {
+                      value: false,
+                      testId: "external-cohorts-busy-only-btn",
+                      title: "Only Mark Teacher Busy (Default)",
+                      desc: "Blocks the CSE teacher's time for these rows without assigning rooms or class slots for the group.",
+                    },
+                    {
+                      value: true,
+                      testId: "external-cohorts-schedule-btn",
+                      title: "Schedule Classes & Rooms",
+                      desc: "Assigns time slots and rooms for these non-numeric and Retake groups alongside regular classes.",
+                    },
+                  ].map((opt) => {
+                    const selected =
+                      Boolean(draft.schedule_external_cohorts) === opt.value;
+                    return (
+                      <button
+                        key={String(opt.value)}
+                        type="button"
+                        data-testid={opt.testId}
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  schedule_external_cohorts: opt.value,
+                                }
+                              : prev,
+                          )
+                        }
+                        className={cn(
+                          "rounded-[var(--r-control)] border p-3.5 text-left transition-colors",
+                          selected
+                            ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
+                        )}
+                      >
+                        <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                          {opt.title}
+                        </div>
+                        <p className="mt-1 text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                          {opt.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
               <section className="ledger-card space-y-3 p-5">
                 <div>
                   <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
                     External Service Course Handling
                   </h2>
                   <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                    Controls how cross-department GED or service-course records
-                    are treated during schedule validation.
+                    Controls how cross-department GED or external service-course
+                    validation records are treated (separate from CSE-taught
+                    non-numeric &amp; Retake cohort scheduling above).
                   </p>
                 </div>
 

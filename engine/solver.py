@@ -423,6 +423,12 @@ def _normalize_config(cfg: dict) -> dict:
         "has_extended_policy_fields": has_extended_policy_fields,
         "semester_label": settings.get("semester_label"),
         "semester_map": settings.get("semester_map", cfg.get("semester_map")) or {},
+        "schedule_external_cohorts": bool(
+            settings.get(
+                "schedule_external_cohorts",
+                cfg.get("schedule_external_cohorts", False),
+            )
+        ),
         "lab_adjacency": cfg.get("lab_adjacency",
                                  settings.get("lab_adjacency", "hard")),
         "allow_same_day_sessions": bool(
@@ -1447,6 +1453,9 @@ def _assign_rooms(dataset, cfg, placed, days, pmeta,
         if sid in assigned_room_by_sid:
             continue
         s, d, p = q["s"], q["day"], q["period"]
+        if policy_constraints.is_teacher_busy_only_session(s, cfg):
+            assigned_room_by_sid[sid] = policy_constraints.TEACHER_BUSY_ONLY_ROOM
+            continue
         off = offering_of.get(s["oid"]) or {"code": s["code"], "is_lab": s["is_lab"]}
         pool, kind = policy_constraints.offering_room_pool(off, cfg, physics_codes)
         room = pick_multi(pool, [(d, p)], s)
@@ -1550,6 +1559,7 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
     blocked_by_course = elig.get("blocked_by_course") or {}
     allowed_by_course = elig.get("allowed_by_course") or {}
     blocked_by_teacher = elig.get("blocked") or {}
+    section_rules = elig.get("section_rules") or {}
 
     def _who(r) -> dict:
         return {"cohort": f"{r['batch']}-{r['section']}" if r["section"]
@@ -1557,10 +1567,17 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
                 "code": r["subject_code"], "teacher": r["teacher_code"],
                 "day": r["day"], "period": r["period"], "room": r["room"]}
 
+    schedule_external_cohorts = bool(cfg.get("schedule_external_cohorts", False))
+
     for r in all_rows:
         cohort = f"{r['batch']}-{r['section']}" if r['section'] else str(r['batch'])
         offering = required.get((cohort, r['subject_code']))
         assigned = r.get('teachers') or ([r['teacher_code']] if r.get('teacher_code') else [])
+        is_busy_only_row = (
+            bool(r.get("is_service"))
+            and not schedule_external_cohorts
+            and r.get("room") == policy_constraints.TEACHER_BUSY_ONLY_ROOM
+        )
         if not r.get('teacher_code'):
             pending_faculty += 1
         if offering is not None and (
@@ -1568,12 +1585,13 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
                 set(assigned) != set(offering['teachers'])):
             assignment_d.append(_who(r))
         physical_room = room_key(r['room'],aliases)
-        if r['room'] != 'TBA' and physical_room not in room_set:
-            unknown_room_d.append(_who(r))
-        students = offering.get('students') if offering else None
-        capacity = room_metadata.get(physical_room,{}).get('capacity')
-        if students is not None and capacity is not None and students > capacity:
-            capacity_d.append(_who(r))
+        if not is_busy_only_row:
+            if r['room'] != 'TBA' and physical_room not in room_set:
+                unknown_room_d.append(_who(r))
+            students = offering.get('students') if offering else None
+            capacity = room_metadata.get(physical_room,{}).get('capacity')
+            if students is not None and capacity is not None and students > capacity:
+                capacity_d.append(_who(r))
         for t in assigned:
             if t not in off_days:
                 unknown_teacher_d.append({**_who(r), 'teacher': t})
@@ -1613,15 +1631,42 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
                     "blocked": is_blocked,
                     "reason": reason,
                 })
+        # Hard required-section enforcement in post-solve validation:
+        # if a teacher is marked `required` for (course_code, cohort), they must be assigned.
+        row_code_u = normalize_course_code(r.get("subject_code"))
+        cohort_key = policy_constraints.normalize_section_label(cohort)
+        assigned_upper = {str(t).strip().upper() for t in assigned if str(t).strip()}
+        for (req_teacher, req_code), rule in section_rules.items():
+            if (
+                req_code == row_code_u
+                and rule.get("mode") == "required"
+                and cohort_key in rule.get("sections", set())
+                and req_teacher not in assigned_upper
+            ):
+                inelig_d.append({
+                    **_who(r),
+                    "teacher": req_teacher,
+                    "course_code": row_code_u,
+                    "section": cohort,
+                    "conflict_kind": "required_section_mismatch",
+                    "eligible_for": sorted(allowed_by_course.get(row_code_u) or ())[:8],
+                    "blocked": False,
+                    "reason": (
+                        f"Teacher {req_teacher} is required to teach {row_code_u} "
+                        f"in section {cohort}, but the routine assigned "
+                        f"{', '.join(sorted(assigned_upper)) or 'TBA'}."
+                    ),
+                })
         for batch, section in _groups(r['batch'], r['section']):
             seen_c[(batch, section, r['day'], r['period'])].append(r)
-        if r["room"] != "TBA":
-            seen_r[(physical_room, r["day"], r["period"])].append(r)
-        else:
-            tba_d.append(_who(r))
+        if not is_busy_only_row:
+            if r["room"] != "TBA":
+                seen_r[(physical_room, r["day"], r["period"])].append(r)
+            else:
+                tba_d.append(_who(r))
         if r["period"] in blocked.get(r["day"], set()):
             blocked_d.append(_who(r))
-        if r["is_lab"] and r["room"] != "TBA":
+        if not is_busy_only_row and r["is_lab"] and r["room"] != "TBA":
             dept = (offering or {}).get("course_dept")
             physics_codes = policy_constraints.effective_physics_codes(cfg)
             lab_kind = classify_lab_kind(

@@ -3,6 +3,12 @@ import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
 import {
+  computeDistributionSessions,
+  isLabCourseCode,
+  type CourseDistributionOfferingRow,
+} from "@/features/routine/services/distributionXlsxBuilder";
+import {
+  normalizeBatchLabel,
   normalizeDistributionSectionKey,
   type DistributionBoardRow,
 } from "@/features/routine/services/workbookCourseScanner";
@@ -81,7 +87,8 @@ function normalizePreferredSections(sections: readonly string[] | undefined): st
             .trim()
             .toUpperCase()
             .replace(/\s*-\s*/g, "-")
-            .replace(/\s*\+\s*/g, "+"),
+            .replace(/\s*\+\s*/g, "+")
+            .replace(/^(\d+)\.0+-/, "$1-"),
         )
         .filter(Boolean),
     ),
@@ -629,6 +636,25 @@ function isMissingDistributionBoardTable(error: {
   );
 }
 
+function normalizeBoardRows(
+  rows: readonly DistributionBoardRow[],
+): DistributionBoardRow[] {
+  return rows.map((row) => {
+    const batch = normalizeBatchLabel(row.batch);
+    const section = String(row.section ?? "")
+      .trim()
+      .replace(/\s*\+\s*/g, "+");
+    const courseCode = normalizeCourseCode(row.courseCode);
+    return {
+      ...row,
+      batch,
+      section,
+      sectionKey: normalizeDistributionSectionKey(batch, section),
+      courseCode,
+    };
+  });
+}
+
 function readBoardFromLocalStorage(): DistributionBoardSnapshot | null {
   if (typeof window === "undefined" || !window.localStorage) return null;
   try {
@@ -636,7 +662,10 @@ function readBoardFromLocalStorage(): DistributionBoardSnapshot | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as DistributionBoardSnapshot;
     if (!parsed || !Array.isArray(parsed.rows)) return null;
-    return parsed;
+    return {
+      ...parsed,
+      rows: normalizeBoardRows(parsed.rows),
+    };
   } catch {
     return null;
   }
@@ -689,7 +718,9 @@ export async function fetchDistributionBoardSnapshot(
     sourceHash: typeof data.source_hash === "string" ? data.source_hash : null,
     sheetName: typeof data.sheet_name === "string" ? data.sheet_name : null,
     rowCount: Number(data.row_count ?? 0),
-    rows: Array.isArray(data.rows) ? (data.rows as DistributionBoardRow[]) : [],
+    rows: Array.isArray(data.rows)
+      ? normalizeBoardRows(data.rows as DistributionBoardRow[])
+      : [],
     resolvedAt: typeof data.resolved_at === "string" ? data.resolved_at : null,
     updatedAt: String(data.updated_at ?? new Date().toISOString()),
   };
@@ -700,13 +731,14 @@ export async function saveDistributionBoardSnapshot(
   isDevPreview: boolean,
 ): Promise<DistributionBoardSnapshot> {
   const now = new Date().toISOString();
+  const normalizedRows = normalizeBoardRows(input.rows);
   const snapshot: DistributionBoardSnapshot = {
     id: input.id?.trim() || `dist-board-${Date.now()}`,
     sourceName: input.sourceName.trim() || "Course Distribution",
     sourceHash: input.sourceHash ?? null,
     sheetName: input.sheetName ?? null,
-    rowCount: input.rows.length,
-    rows: input.rows,
+    rowCount: normalizedRows.length,
+    rows: normalizedRows,
     resolvedAt: input.resolvedAt ?? null,
     updatedAt: now,
   };
@@ -811,6 +843,7 @@ export interface DerivedDistributionPairing {
   courseTitle: string;
   discoveredSections: string[];
   missingSections: string[];
+  hasCoTaughtSection: boolean;
   rowIds: string[];
   status: DistributionPairingResolutionStatus;
   existingRecord: CourseEligibilityRecord | null;
@@ -861,15 +894,38 @@ export function deriveDistributionEligibilityPlan(
       courseCode: string;
       courseTitle: string;
       sections: Set<string>;
+      hasCoTaughtSection: boolean;
       rowIds: string[];
     }
   >();
+
+  // Detect co-taught (courseCode, sectionKey) offerings where >1 distinct teacher is declared.
+  const teachersPerCourseSection = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const courseCode = normalizeCourseCode(row.courseCode);
+    const sectionKey =
+      row.sectionKey ?? normalizeDistributionSectionKey(row.batch, row.section);
+    if (!courseCode || !sectionKey) continue;
+    const csKey = `${courseCode}::${sectionKey}`;
+    let set = teachersPerCourseSection.get(csKey);
+    if (!set) {
+      set = new Set();
+      teachersPerCourseSection.set(csKey, set);
+    }
+    for (const rawAcronym of row.teacherAcronyms) {
+      const ac = rawAcronym.trim().toUpperCase();
+      if (ac) set.add(ac);
+    }
+  }
 
   for (const row of rows) {
     const courseCode = normalizeCourseCode(row.courseCode);
     if (!courseCode) continue;
     const sectionKey =
       row.sectionKey ?? normalizeDistributionSectionKey(row.batch, row.section);
+    const isCoTaught =
+      sectionKey !== null &&
+      (teachersPerCourseSection.get(`${courseCode}::${sectionKey}`)?.size ?? 0) > 1;
     for (const rawAcronym of row.teacherAcronyms) {
       const acronym = rawAcronym.trim().toUpperCase();
       if (!acronym) continue;
@@ -881,12 +937,16 @@ export function deriveDistributionEligibilityPlan(
           courseCode,
           courseTitle: row.courseTitle || courseCode,
           sections: new Set(),
+          hasCoTaughtSection: false,
           rowIds: [],
         };
         pairingMap.set(key, entry);
       }
       if (sectionKey) {
         entry.sections.add(sectionKey);
+      }
+      if (isCoTaught) {
+        entry.hasCoTaughtSection = true;
       }
       entry.rowIds.push(row.id);
     }
@@ -929,6 +989,7 @@ export function deriveDistributionEligibilityPlan(
       courseTitle: entry.courseTitle,
       discoveredSections,
       missingSections,
+      hasCoTaughtSection: entry.hasCoTaughtSection,
       rowIds: entry.rowIds,
       status,
       existingRecord: existing,
@@ -1014,14 +1075,31 @@ export interface ResolveDistributionResult {
 export async function resolveDistributionPairingsToEligibility(
   pairings: readonly DerivedDistributionPairing[],
   isDevPreview: boolean,
-  options?: { includeBlockedOverrides?: boolean },
+  options?: {
+    includeBlockedOverrides?: boolean;
+    sectionRuleMode?: "required" | "preferred";
+  },
 ): Promise<ResolveDistributionResult> {
   const includeBlocked = Boolean(options?.includeBlockedOverrides);
+  const requestedSectionMode: "required" | "preferred" =
+    options?.sectionRuleMode ?? "required";
   const payloads: EligibilityWritePayload[] = [];
   let upsertedCount = 0;
   let mergedCount = 0;
   let skippedBlockedCount = 0;
   let alreadySavedCount = 0;
+
+  const effectiveModeFor = (
+    pairing: DerivedDistributionPairing,
+    existingMode?: SectionConstraintMode,
+  ): SectionConstraintMode => {
+    if (existingMode === "required") return "required";
+    if (pairing.discoveredSections.length === 0) return "none";
+    // Co-taught sections (>1 teacher on the exact same course+section) must use
+    // 'preferred' so they never trigger the single-required-teacher presolve conflict.
+    if (pairing.hasCoTaughtSection) return "preferred";
+    return requestedSectionMode;
+  };
 
   for (const pairing of pairings) {
     if (pairing.status === "already_saved") {
@@ -1041,8 +1119,7 @@ export async function resolveDistributionPairingsToEligibility(
           is_eligible: true,
           priority: pairing.existingRecord?.priority ?? null,
           preferred_sections: pairing.discoveredSections,
-          section_constraint_mode:
-            pairing.discoveredSections.length > 0 ? "preferred" : "none",
+          section_constraint_mode: effectiveModeFor(pairing),
         }),
       );
       upsertedCount += 1;
@@ -1057,8 +1134,7 @@ export async function resolveDistributionPairingsToEligibility(
           is_eligible: true,
           priority: null,
           preferred_sections: pairing.discoveredSections,
-          section_constraint_mode:
-            pairing.discoveredSections.length > 0 ? "preferred" : "none",
+          section_constraint_mode: effectiveModeFor(pairing),
         }),
       );
       upsertedCount += 1;
@@ -1082,7 +1158,7 @@ export async function resolveDistributionPairingsToEligibility(
             existingMode === "required"
               ? "required"
               : mergedSections.length > 0
-                ? "preferred"
+                ? effectiveModeFor(pairing, existingMode)
                 : "none",
         }),
       );
@@ -1162,4 +1238,75 @@ export async function resolveDistributionPairingsToEligibility(
     skippedBlockedCount,
     alreadySavedCount,
   };
+}
+
+/**
+ * Converts persisted Course Matrix rows into canonical `CourseDistributionOfferingRow[]`
+ * so Routine Generation can build an in-memory `.xlsx` directly from the saved
+ * database matrix without re-uploading a spreadsheet.
+ */
+export function boardRowsToOfferingRows(
+  rows: readonly DistributionBoardRow[],
+  weeksInTerm = 14,
+): CourseDistributionOfferingRow[] {
+  return rows
+    .filter((r) => Boolean(normalizeCourseCode(r.courseCode)))
+    .map((r) => {
+      const code = normalizeCourseCode(r.courseCode);
+      const isLab = isLabCourseCode(code, r.courseTitle);
+      const derived = computeDistributionSessions(r.credit, weeksInTerm, isLab);
+      const perWeek =
+        r.classesPerWeek !== null && r.classesPerWeek > 0
+          ? r.classesPerWeek
+          : derived.classesPerWeek;
+      return {
+        id: r.id,
+        batch: r.batch.trim(),
+        section: r.section.trim(),
+        isService: r.isService,
+        courseCode: code,
+        courseTitle: r.courseTitle.trim() || code,
+        credit: r.credit,
+        prerequisite: "",
+        conductingDept: r.conductingDept.trim().toUpperCase() || "CSE",
+        students: r.students,
+        teacher:
+          r.teacherAcronyms.length > 0
+            ? r.teacherAcronyms.join(" / ")
+            : r.teacherRaw.trim(),
+        totalClasses: perWeek * Math.max(1, Math.round(weeksInTerm || 14)),
+        classDuration: 1.5,
+        classesPerWeek: perWeek,
+      };
+    });
+}
+
+/**
+ * One-step persistence: saves the Course Matrix rows to `timetable_distribution_boards`
+ * and syncs all declared `(teacher, course, section)` assignments into
+ * `timetable_course_eligibility` (rigid for sole-teacher sections, co-teacher safe,
+ * preserving explicit Blocked rules).
+ */
+export async function saveMatrixAndSyncEligibility(
+  input: SaveDistributionBoardInput,
+  existingRecords: readonly CourseEligibilityRecord[],
+  isDevPreview: boolean,
+): Promise<{
+  snapshot: DistributionBoardSnapshot;
+  resolution: ResolveDistributionResult;
+}> {
+  const plan = deriveDistributionEligibilityPlan(input.rows, existingRecords);
+  const resolution = await resolveDistributionPairingsToEligibility(
+    plan.pairings,
+    isDevPreview,
+    { sectionRuleMode: "required" },
+  );
+  const snapshot = await saveDistributionBoardSnapshot(
+    {
+      ...input,
+      resolvedAt: new Date().toISOString(),
+    },
+    isDevPreview,
+  );
+  return { snapshot, resolution };
 }

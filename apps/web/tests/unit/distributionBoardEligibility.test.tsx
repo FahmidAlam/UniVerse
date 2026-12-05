@@ -11,6 +11,8 @@ import {
   type DistributionBoardSnapshot,
 } from "@/features/admin/services/eligibilityService";
 import {
+  isPositiveIntegerBatch,
+  normalizeBatchLabel,
   parseDistributionBoardRowsFromText,
   parseDistributionBoardRowsFromXlsxBytes,
 } from "@/features/routine/services/workbookCourseScanner";
@@ -23,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   fetchAvailableSections: vi.fn(),
   fetchDistributionBoardSnapshot: vi.fn(),
   saveDistributionBoardSnapshot: vi.fn(),
+  saveMatrixAndSyncEligibility: vi.fn(),
   clearDistributionBoardSnapshot: vi.fn(),
   resolveDistributionPairingsToEligibility: vi.fn(),
 }));
@@ -38,6 +41,7 @@ vi.mock("@/features/admin/services/eligibilityService", async (importOriginal) =
     fetchAvailableSections: mocks.fetchAvailableSections,
     fetchDistributionBoardSnapshot: mocks.fetchDistributionBoardSnapshot,
     saveDistributionBoardSnapshot: mocks.saveDistributionBoardSnapshot,
+    saveMatrixAndSyncEligibility: mocks.saveMatrixAndSyncEligibility,
     clearDistributionBoardSnapshot: mocks.clearDistributionBoardSnapshot,
     resolveDistributionPairingsToEligibility:
       mocks.resolveDistributionPairingsToEligibility,
@@ -105,6 +109,24 @@ beforeEach(() => {
     resolvedAt: input.resolvedAt ?? null,
     updatedAt: "2026-12-05T12:00:00.000Z",
   }));
+  mocks.saveMatrixAndSyncEligibility.mockImplementation(async (input) => ({
+    snapshot: {
+      id: input.id ?? "board-1",
+      sourceName: input.sourceName,
+      sourceHash: input.sourceHash ?? null,
+      sheetName: input.sheetName ?? "Course Distribution",
+      rowCount: input.rows.length,
+      rows: input.rows,
+      resolvedAt: "2026-12-05T12:00:00.000Z",
+      updatedAt: "2026-12-05T12:00:00.000Z",
+    },
+    resolution: {
+      upsertedCount: 1,
+      mergedCount: 0,
+      skippedBlockedCount: 0,
+      alreadySavedCount: 0,
+    },
+  }));
   mocks.clearDistributionBoardSnapshot.mockResolvedValue(undefined);
   mocks.resolveDistributionPairingsToEligibility.mockResolvedValue({
     upsertedCount: 1,
@@ -120,11 +142,17 @@ afterEach(() => {
 });
 
 describe("distribution board parsing, resolution & UI", () => {
-  it("normalizes course codes and treats TBA/blank teachers as unassigned", async () => {
+  it("normalizes decimal batches (69.0 -> 69), course codes, and treats TBA/blank teachers as unassigned", async () => {
+    expect(normalizeBatchLabel("69.0")).toBe("69");
+    expect(normalizeBatchLabel(66.0)).toBe("66");
+    expect(isPositiveIntegerBatch("69.0")).toBe(true);
+    expect(isPositiveIntegerBatch("ARCH")).toBe(false);
+    expect(isPositiveIntegerBatch("Retake")).toBe(false);
+
     const xlsxBytes = buildCourseDistributionXlsx([
       {
         id: "r1",
-        batch: "66",
+        batch: "66.0",
         section: "A",
         courseCode: "CSE- 3111",
         courseTitle: "Software Engineering",
@@ -272,7 +300,29 @@ describe("distribution board parsing, resolution & UI", () => {
     expect(abmRule?.preferred_sections).toEqual(["66-A", "66-B"]);
     expect(zaaRule?.is_eligible).toBe(false); // Blocked rule preserved
     expect(mraRule?.is_eligible).toBe(true);
+    expect(mraRule?.section_constraint_mode).toBe("required"); // Rigid default for sole teacher
     expect(mraRule?.preferred_sections).toEqual(["67-C"]);
+
+    // Co-taught sections safely fall back to 'preferred' so they never collide on single-required-teacher
+    const coTaughtRows = parseDistributionBoardRowsFromText(
+      [
+        "Batch\tSection\tCourse Code\tCourse Title\tCredit\tPrerequisite\tConducting Dept\tNo. of Students\tTeacher",
+        "68\tA\tCSE-4101\tAI\t3\t\tCSE\t40\tABM / ZAA",
+      ].join("\n"),
+    );
+    const coPlan = deriveDistributionEligibilityPlan(coTaughtRows, []);
+    expect(coPlan.pairings).toHaveLength(2);
+    expect(coPlan.pairings.every((p) => p.hasCoTaughtSection)).toBe(true);
+    await actualEligibility.resolveDistributionPairingsToEligibility(
+      coPlan.pairings,
+      true,
+      { sectionRuleMode: "required" },
+    );
+    const afterCoTaught = await actualEligibility.fetchEligibilityRecords(true);
+    const coAbm = afterCoTaught.find(
+      (r) => r.acronym === "ABM" && r.course_code === "CSE-4101",
+    );
+    expect(coAbm?.section_constraint_mode).toBe("preferred");
 
     // Running plan again is idempotent for ABM and MRA
     const secondPlan = deriveDistributionEligibilityPlan(rows, savedAfter);
@@ -323,15 +373,30 @@ describe("distribution board parsing, resolution & UI", () => {
         },
         {
           id: "row-3",
-          batch: "67",
-          section: "C",
-          sectionKey: "67-C",
+          batch: "ARCH",
+          section: "A",
+          sectionKey: "ARCH-A",
           courseCode: "CSE-1101",
           courseTitle: "Programming",
           credit: 3,
           conductingDept: "CSE",
           teacherRaw: "TBA",
           teacherAcronyms: [],
+          isService: true,
+          students: 40,
+          classesPerWeek: 2,
+        },
+        {
+          id: "row-4",
+          batch: "69.0",
+          section: "A",
+          sectionKey: "69-A",
+          courseCode: "CSE-1102",
+          courseTitle: "Programming Lab",
+          credit: 1.5,
+          conductingDept: "CSE",
+          teacherRaw: "UNKNOWN_T",
+          teacherAcronyms: ["UNKNOWN_T"],
           isService: false,
           students: 40,
           classesPerWeek: 2,
@@ -356,40 +421,61 @@ describe("distribution board parsing, resolution & UI", () => {
 
     const { container } = renderPage();
 
-    // All 3 tabs are present
-    expect(screen.getByRole("button", { name: "All Rules" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "By Teacher" })).toBeTruthy();
-    const boardTab = screen.getByRole("button", { name: "Distribution Board" });
-    expect(boardTab).toBeTruthy();
-
-    fireEvent.click(boardTab);
+    // Redundant tabs and Add Rule modal button are removed
+    expect(screen.queryByRole("button", { name: "By Teacher" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Saved Rules" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add Rule/i })).toBeNull();
 
     await screen.findByTestId("distribution-board-table");
     expect(screen.getByText("Offered_Courses_Fall.xlsx")).toBeTruthy();
-    expect(screen.getByText("CSE-3111")).toBeTruthy();
-    expect(screen.getByText("EEE-2101")).toBeTruthy();
-    expect(screen.getAllByText("Blocked Conflict").length).toBeGreaterThanOrEqual(
-      2,
-    );
+    expect(screen.getByDisplayValue("CSE-3111")).toBeTruthy();
+    expect(screen.getByDisplayValue("EEE-2101")).toBeTruthy();
+    expect(screen.getAllByText("Blocked").length).toBeGreaterThanOrEqual(2);
+
+    // Batch/cohort dropdown shows clean integer batches first (69, 67, 66 — never 69.0),
+    // followed by non-numeric department/retake cohort labels (ARCH)
+    const batchSelect = screen.getByLabelText(
+      "Filter by batch",
+    ) as HTMLSelectElement;
+    const batchOptions = Array.from(batchSelect.options).map((o) => o.text);
+    expect(batchOptions).toEqual([
+      "All batches / cohorts",
+      "Batch 69",
+      "Batch 67",
+      "Batch 66",
+      "ARCH",
+    ]);
+
+    // Unlisted faculty is surfaced clearly without fabricating a record
+    expect(
+      screen.getByText(/Not in Faculty list — reassign or add in Faculty/i),
+    ).toBeTruthy();
 
     // Dynamic department filter
     fireEvent.change(screen.getByLabelText("Filter by department"), {
       target: { value: "EEE" },
     });
-    expect(screen.queryByText("CSE-3111")).toBeNull();
-    expect(screen.getByText("EEE-2101")).toBeTruthy();
+    expect(screen.queryByDisplayValue("CSE-3111")).toBeNull();
+    expect(screen.getByDisplayValue("EEE-2101")).toBeTruthy();
 
-    // Reset filter & test Resolve & Save button
+    // Reset filter, reassign teacher using active faculty selector, and save
     fireEvent.change(screen.getByLabelText("Filter by department"), {
       target: { value: "all" },
     });
+    const teacherSelect = screen.getByLabelText("Teacher for CSE-3111 66-A");
+    fireEvent.change(teacherSelect, { target: { value: "ZAA" } });
     fireEvent.click(screen.getByTestId("resolve-distribution-button"));
 
     await waitFor(() => {
-      expect(mocks.resolveDistributionPairingsToEligibility).toHaveBeenCalledTimes(
-        1,
-      );
+      expect(mocks.saveMatrixAndSyncEligibility).toHaveBeenCalledTimes(1);
     });
+    const savedArg = mocks.saveMatrixAndSyncEligibility.mock.calls[0]?.[0];
+    expect(
+      savedArg.rows.find((r: { id: string }) => r.id === "row-1")?.teacherAcronyms,
+    ).toEqual(["ZAA"]);
+    expect(
+      savedArg.rows.find((r: { id: string }) => r.id === "row-4")?.batch,
+    ).toBe("69");
 
     // Theme v3 safety checks (no filter: blur or in oklch)
     const html = container.innerHTML;

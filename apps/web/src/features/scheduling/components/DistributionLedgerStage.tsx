@@ -1,4 +1,5 @@
 import {
+  ArrowRight,
   ArrowsClockwise,
   CheckCircle,
   GitBranch,
@@ -21,9 +22,9 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
-  LedgerEmptyState,
   LedgerFilterEmpty,
 } from "@/components/ui/AsyncStates";
 import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
@@ -59,6 +60,7 @@ import type {
   GateStatusInfo,
   RevisionContext,
   WorkbenchMode,
+  WorkbenchStageId,
 } from "@/features/scheduling/types";
 import { cn } from "@/lib/utils";
 
@@ -96,6 +98,7 @@ interface DistributionLedgerStageProps {
   onSelectRevision: (id: string) => void;
   onReloadLiveRevision: () => Promise<void>;
   onSwitchToPreview?: () => void;
+  onJumpToStage?: (stage: WorkbenchStageId, row?: number) => void;
   highlightRow?: number | null;
 }
 
@@ -109,6 +112,7 @@ export function DistributionLedgerStage({
   selectedRevisionId,
   onSelectRevision,
   onReloadLiveRevision,
+  onJumpToStage,
   highlightRow,
 }: DistributionLedgerStageProps) {
   const isPreview = mode === "preview";
@@ -1003,9 +1007,11 @@ export function DistributionLedgerStage({
         </div>
       )}
 
-      {/* Filter Toolbar & Live Scope Switcher */}
+      {/* Filter Toolbar & Live Scope Switcher — hidden when empty with no revisions to avoid visual clutter */}
+      {(records.length > 0 || (!isPreview && revisionsList.length > 0)) && (
       <div className="ledger-card space-y-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {records.length > 0 ? (
           <AnimatedTabs
             value={statusFilter}
             onValueChange={setStatusFilter}
@@ -1029,6 +1035,11 @@ export function DistributionLedgerStage({
               },
             ]}
           />
+          ) : (
+            <span className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
+              Select a saved course distribution revision
+            </span>
+          )}
 
           {!isPreview && revisionsList.length > 0 && (
             <div className="flex max-w-full flex-wrap items-center gap-2">
@@ -1062,6 +1073,7 @@ export function DistributionLedgerStage({
           )}
         </div>
 
+        {records.length > 0 && (
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative min-w-[230px] flex-1">
             <MagnifyingGlass
@@ -1112,7 +1124,9 @@ export function DistributionLedgerStage({
             Showing {filteredRecords.length} of {records.length} offerings
           </span>
         </div>
+        )}
       </div>
+      )}
 
       {/* Master Table / Mobile Stack + Closable 380px Provenance Inspector */}
       <div
@@ -1125,11 +1139,61 @@ export function DistributionLedgerStage({
       >
         <div className="min-w-0">
           {records.length === 0 ? (
-            <LedgerEmptyState
-              icon={<GitBranch size={20} aria-hidden="true" />}
-              title="No source rows found for this revision"
-              description="Accepted Course Distribution rows will populate here once uploaded and verified."
-            />
+            <section
+              data-testid="empty-distribution-ledger"
+              className="ledger-card space-y-4 p-6"
+            >
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--accent-brand)]">
+                  <GitBranch size={20} aria-hidden="true" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                    No course distribution revision loaded yet
+                  </h2>
+                  <p className="max-w-[68ch] text-[13px] leading-[1.5] text-[var(--ink-secondary)]">
+                    You can still configure committee rules in Step 2 (Policy Studio), run Preflight in Step 3, or upload a Course Distribution .xlsx directly in Step 4 (Revision Solve). For day-to-day generation from your Saved Course Matrix or an uploaded .xlsx, open Routine Operations.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                {onJumpToStage && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    data-testid="empty-dist-next-policy-btn"
+                    onClick={() => onJumpToStage("policy")}
+                  >
+                    <span>Continue to Step 2: Policy Studio</span>
+                    <ArrowRight size={14} aria-hidden="true" />
+                  </Button>
+                )}
+                {onJumpToStage && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="empty-dist-jump-solve-btn"
+                    onClick={() => onJumpToStage("generate")}
+                  >
+                    <span>Upload .xlsx in Step 4: Solve</span>
+                  </Button>
+                )}
+                <Link
+                  to="/admin/routine?tab=generate"
+                  className="inline-flex h-[34px] items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[12.5px] font-medium text-[var(--ink-primary)] no-underline transition-colors hover:bg-[var(--surface-hover)]"
+                >
+                  <span>Open Routine Operations</span>
+                </Link>
+                <Link
+                  to="/admin/timetable/eligibility"
+                  className="inline-flex h-[34px] items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-transparent px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <span>Edit Course Eligibility Matrix</span>
+                </Link>
+              </div>
+            </section>
           ) : filteredRecords.length === 0 ? (
             <LedgerFilterEmpty
               message="No offerings match the active batch, status, or search filters."

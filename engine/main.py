@@ -88,19 +88,22 @@ def normalize_generation_distribution(file_bytes: bytes, cfg: dict,
     """
     committee_policy = cfg.get("committee_policy")
     courses_catalog = cfg.get("courses_catalog") or None
+    schedule_external_cohorts = bool(cfg.get("schedule_external_cohorts", False))
     if source_contract is not None:
         return distribution.normalize_persisted_revision(
             file_bytes, source_contract,
             weeks_in_term=cfg['weeks_in_term'],
             fixed_sessions_per_week=cfg.get('fixed_sessions_per_week'),
             committee_policy=committee_policy,
-            courses_catalog=courses_catalog)
+            courses_catalog=courses_catalog,
+            schedule_external_cohorts=schedule_external_cohorts)
     draft = distribution.DistributionDraft.create(file_bytes)
     return distribution.normalize(
         draft, weeks_in_term=cfg['weeks_in_term'],
         fixed_sessions_per_week=cfg.get('fixed_sessions_per_week'),
         committee_policy=committee_policy,
-        courses_catalog=courses_catalog)
+        courses_catalog=courses_catalog,
+        schedule_external_cohorts=schedule_external_cohorts)
 
 
 def _run_job(

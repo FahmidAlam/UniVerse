@@ -133,7 +133,8 @@ class DistributionDraft:
 def normalize(draft: DistributionDraft, *, weeks_in_term: int = 14,
               fixed_sessions_per_week: int | None = None,
               committee_policy=None,
-              courses_catalog: dict | None = None) -> dict:
+              courses_catalog: dict | None = None,
+              schedule_external_cohorts: bool = False) -> dict:
     """Validate formula provenance then return legacy-engine compatible input.
 
     The legacy solver still consumes the ingest dictionary.  This adapter keeps
@@ -149,6 +150,7 @@ def normalize(draft: DistributionDraft, *, weeks_in_term: int = 14,
         fixed_sessions_per_week,
         committee_policy=committee_policy,
         courses_catalog=courses_catalog,
+        schedule_external_cohorts=schedule_external_cohorts,
     )
     result['source_contract'] = {
         'source_sha256': draft.source.sha256,
@@ -230,7 +232,8 @@ def normalize_persisted_revision(raw: bytes, contract: Mapping[str, object], *,
                                  weeks_in_term: int = 14,
                                  fixed_sessions_per_week: int | None = None,
                                  committee_policy=None,
-                                 courses_catalog: dict | None = None) -> dict:
+                                 courses_catalog: dict | None = None,
+                                 schedule_external_cohorts: bool = False) -> dict:
     """Normalize an accepted database revision without mutating source bytes."""
     draft = draft_from_persisted_revision(raw, contract)
     result = normalize(
@@ -239,6 +242,7 @@ def normalize_persisted_revision(raw: bytes, contract: Mapping[str, object], *,
         fixed_sessions_per_week=fixed_sessions_per_week,
         committee_policy=committee_policy,
         courses_catalog=courses_catalog,
+        schedule_external_cohorts=schedule_external_cohorts,
     )
     result['source_contract'].update({
         'source_id': str(contract['source_id']),

@@ -1101,31 +1101,48 @@ export function ManageFacultyPage() {
                 )}
 
                 {watchedEmploymentType === "adjunct" && (
-                  <div className="flex flex-col gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                    <label
-                      htmlFor="faculty-is-sust"
-                      className="flex cursor-pointer items-center justify-between gap-3 text-[12.5px]"
+                  <div className="space-y-2">
+                    <div
+                      data-testid="faculty-adjunct-r6-info"
+                      className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-[12px]"
                     >
-                      <div>
-                        <div className="font-medium text-[var(--ink-primary)]">
-                          SUST Adjunct Compactness (R9)
-                        </div>
-                        <div className="text-[11.5px] text-[var(--ink-muted)]">
-                          Prefer single half-day grouping (R6 bands: 2→2d, 3→3–4d, 4+→4–5d)
-                        </div>
+                      <div className="font-medium text-[var(--ink-primary)]">
+                        Adjunct Weekly Day-Spread (R6)
                       </div>
-                      <Controller
-                        name="is_sust_adjunct"
-                        control={control}
-                        render={({ field }) => (
-                          <Switch
-                            id="faculty-is-sust"
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        )}
-                      />
-                    </label>
+                      <div className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                        Applies automatically to all adjunct faculty by distinct assigned
+                        courses: 2 courses → within 2 working days, 3 courses → 3–4 days,
+                        4+ courses → 4–5 days.
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                      <label
+                        htmlFor="faculty-is-sust"
+                        className="flex cursor-pointer items-center justify-between gap-3 text-[12.5px]"
+                      >
+                        <div>
+                          <div className="font-medium text-[var(--ink-primary)]">
+                            SUST Adjunct Compactness (R9)
+                          </div>
+                          <div className="text-[11.5px] text-[var(--ink-muted)]">
+                            Applies only to traveling SUST adjuncts: prefer all daily classes
+                            either before or after the break, with at most 2-slot daily gaps.
+                          </div>
+                        </div>
+                        <Controller
+                          name="is_sust_adjunct"
+                          control={control}
+                          render={({ field }) => (
+                            <Switch
+                              id="faculty-is-sust"
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          )}
+                        />
+                      </label>
+                    </div>
                   </div>
                 )}
 

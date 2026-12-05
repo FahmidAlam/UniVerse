@@ -253,6 +253,7 @@ export function SchedulingWorkbenchPage() {
               onSelectRevision={setLiveSelectedRevisionId}
               onReloadLiveRevision={loadSelectedLiveRevision}
               onSwitchToPreview={() => setMode("preview")}
+              onJumpToStage={selectStage}
               highlightRow={highlightRow}
             />
           )}

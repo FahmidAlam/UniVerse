@@ -330,38 +330,39 @@ export function ReviewDiffPublishStage({
         {/* Freshness & Archiving Publish Gate */}
         <section
           data-testid="live-freshness-publish-card"
-          className="ledger-card flex flex-wrap items-center justify-between gap-3 p-4"
+          className="ledger-card flex flex-wrap items-center justify-between gap-4 p-5"
         >
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={validationCurrent ? "lab" : "conflict"} mono>
-                Validation: {liveArtifactFreshness.validationReportStatus}
+                Preflight:{" "}
+                {validationCurrent ? "Up to date" : "Needs re-run"}
               </Badge>
               <Badge tone={versionMatches && solverOk ? "lab" : "conflict"} mono>
-                Solve Output:{" "}
-                {versionMatches && solverOk ? "current" : "stale / missing"}
+                Schedule Draft:{" "}
+                {versionMatches && solverOk ? "Ready to publish" : "Not generated yet"}
               </Badge>
               <Badge tone={coTeacherStorageLive ? "lab" : "neutral"} mono>
                 Co-Teachers:{" "}
-                {coTeacherStorageLive ? "text[] array live" : "scalar guard"}
+                {coTeacherStorageLive ? "Supported" : "Single-teacher mode"}
               </Badge>
             </div>
-            <p className="text-[12.5px] text-[var(--ink-secondary)]">
+            <p className="text-[12.5px] leading-[1.45] text-[var(--ink-secondary)]">
               {canPublishLive
-                ? `Revision #${revision?.revisionNumber} (v${revision?.revisionVersion}) is verified and ready for atomic archival publication.`
-                : "Run Stage 3 Server Preflight and Stage 4 Revision Solve against the latest revision before publishing."}
+                ? `Revision #${revision?.revisionNumber} (v${revision?.revisionVersion}) is verified and ready to publish. Your previous routine will be archived automatically.`
+                : "Complete Step 3 (Preflight Checks) and Step 4 (Revision Solve) to compare changes and publish the new routine."}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {!canPublishLive && onJumpToStage && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!canPublishLive && liveCandidateAllRows.length > 0 && onJumpToStage && (
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => onJumpToStage("generate")}
+                onClick={() => onJumpToStage("readiness")}
               >
-                <span>Go to Stage 4 Solve</span>
+                <span>Run Step 3 Preflight</span>
               </Button>
             )}
             <Button
@@ -377,6 +378,29 @@ export function ReviewDiffPublishStage({
             </Button>
           </div>
         </section>
+
+        {liveCandidateAllRows.length === 0 && (
+          <section className="ledger-card flex flex-wrap items-center justify-between gap-4 p-6">
+            <div className="space-y-1">
+              <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                No candidate schedule ready to review yet
+              </h2>
+              <p className="text-[13px] text-[var(--ink-secondary)]">
+                Run the schedule generator in Step 4 first. Once complete, you can inspect the full 2D routine matrix and slot-by-slot diff here before publishing.
+              </p>
+            </div>
+            {onJumpToStage && (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => onJumpToStage("generate")}
+              >
+                <span>Go to Step 4: Generate Schedule</span>
+              </Button>
+            )}
+          </section>
+        )}
 
         {livePublishedVersionId && (
           <div
@@ -479,10 +503,8 @@ export function ReviewDiffPublishStage({
                   Archive &amp; Publish Routine Version
                 </DialogTitle>
                 <DialogDescription className="mt-1 text-[13px] text-[var(--ink-secondary)]">
-                  Archives outgoing active rows non-destructively (
-                  <code className="font-mono-tabular">is_active = false</code> +{" "}
-                  <code className="font-mono-tabular">snapshot_rows</code>) and activates{" "}
-                  {liveCandidateAllRows.length} slots for {revision?.semester}.
+                  Archives the current live routine safely for 1-click rollback and publishes{" "}
+                  {liveCandidateAllRows.length} scheduled slots for {revision?.semester}.
                 </DialogDescription>
               </div>
               <button
