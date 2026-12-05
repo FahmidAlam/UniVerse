@@ -168,7 +168,7 @@ export function assembleEngineConfigFromRecords({
         : {}),
     })),
     eligibility: filteredEligibility.map((e) => ({
-      acronym: e.acronym,
+      acronym: e.acronym.trim().toUpperCase(),
       course_code: normalizeCourseCode(e.course_code),
       eligible: e.is_eligible,
       priority: e.priority,
