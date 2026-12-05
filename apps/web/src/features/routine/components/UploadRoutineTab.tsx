@@ -1381,27 +1381,46 @@ export function UploadRoutineTab() {
           setPublishModalOpen(open);
         }}
       >
-        <DialogContent>
-          <DialogTitle>Confirm Atomic Routine Publication</DialogTitle>
-          <DialogDescription>
-            This uploads{" "}
-            <strong className="font-mono-tabular text-[var(--ink-primary)]">
-              {selectedFile?.name}
-            </strong>{" "}
-            to the timetables archive and atomically replaces the active campus
-            routine with{" "}
-            <strong className="font-mono-tabular text-[var(--ink-primary)]">
-              {allParsedRows.length}
-            </strong>{" "}
-            verified slots under{" "}
-            <strong className="text-[var(--ink-primary)]">
-              {semesterLabel.trim() || "Uploaded Routine"}
-            </strong>
-            .
-          </DialogDescription>
+        <DialogContent className="fixed left-1/2 top-1/2 w-[calc(100%-32px)] max-w-[520px] max-h-[85vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <DialogTitle className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+                Confirm Atomic Routine Publication
+              </DialogTitle>
+              <DialogDescription className="mt-1 text-[13px] leading-[1.55] text-[var(--ink-secondary)]">
+                This uploads{" "}
+                <strong className="font-mono-tabular text-[var(--ink-primary)]">
+                  {selectedFile?.name}
+                </strong>{" "}
+                to the timetables archive and atomically replaces the active campus
+                routine with{" "}
+                <strong className="font-mono-tabular text-[var(--ink-primary)]">
+                  {allParsedRows.length}
+                </strong>{" "}
+                verified slots under{" "}
+                <strong className="text-[var(--ink-primary)]">
+                  {semesterLabel.trim() || "Uploaded Routine"}
+                </strong>
+                .
+              </DialogDescription>
+            </div>
+            <button
+              type="button"
+              aria-label="Close publish confirmation"
+              disabled={
+                publishStep === "uploading" ||
+                publishStep === "publishing" ||
+                publishStep === "recording"
+              }
+              onClick={() => setPublishModalOpen(false)}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
 
-          <div className="mt-4 space-y-3">
-            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[var(--ink-primary)]">
+          <div className="mt-4 space-y-3.5 text-[13px]">
+            <label className="flex cursor-pointer items-center gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-[13px] text-[var(--ink-primary)]">
               <input
                 type="checkbox"
                 checked={notifyUsers}
@@ -1424,7 +1443,7 @@ export function UploadRoutineTab() {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
               <Button
                 type="button"
                 variant="secondary"

@@ -12,16 +12,22 @@ const mocks = vi.hoisted(() => ({
   batchSaveFacultyEligibility: vi.fn(),
 }));
 
-vi.mock("@/features/admin/services/eligibilityService", () => ({
-  fetchEligibilityRecords: mocks.fetchEligibilityRecords,
-  fetchFaculty: mocks.fetchFaculty,
-  fetchDynamicCourseOptions: mocks.fetchDynamicCourseOptions,
-  fetchAvailableSections: mocks.fetchAvailableSections,
-  batchSaveFacultyEligibility: mocks.batchSaveFacultyEligibility,
-  bulkSetEligibilityStatus: vi.fn(),
-  deleteEligibilityRecords: vi.fn(),
-  upsertEligibilityRecord: vi.fn(),
-}));
+vi.mock("@/features/admin/services/eligibilityService", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/features/admin/services/eligibilityService")
+  >();
+  return {
+    ...actual,
+    fetchEligibilityRecords: mocks.fetchEligibilityRecords,
+    fetchDynamicCourseOptions: mocks.fetchDynamicCourseOptions,
+    fetchAvailableSections: mocks.fetchAvailableSections,
+    batchSaveFacultyEligibility: mocks.batchSaveFacultyEligibility,
+    bulkSetEligibilityStatus: vi.fn(),
+    deleteEligibilityRecords: vi.fn(),
+    upsertEligibilityRecord: vi.fn(),
+    fetchDistributionBoardSnapshot: vi.fn().mockResolvedValue(null),
+  };
+});
 
 vi.mock("@/features/admin/services/facultyService", () => ({
   fetchFaculty: mocks.fetchFaculty,
@@ -105,7 +111,7 @@ afterEach(() => {
 describe("course eligibility admin controls", () => {
   it("saves Allowed, Blocked, and section-required choices as live batch drafts", async () => {
     renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "Assign by Faculty" }));
+    fireEvent.click(screen.getByRole("button", { name: "By Teacher" }));
     await screen.findByRole("option", { name: "A. B. Member" });
     fireEvent.change(screen.getByLabelText("Choose faculty..."), {
       target: { value: "ABM" },

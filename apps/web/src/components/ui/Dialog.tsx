@@ -24,6 +24,9 @@ export function DialogOverlay({
   );
 }
 
+const HAS_EXPLICIT_POSITION_RE =
+  /(?:^|\s)(?:inset(?:-[xy])?-|top-|bottom-|left-|right-|translate-[xy]-|-translate-[xy]-)/;
+
 export function DialogContent({
   className,
   overlayClassName,
@@ -31,11 +34,18 @@ export function DialogContent({
 }: ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
   overlayClassName?: string;
 }) {
+  const hasExplicitPosition = HAS_EXPLICIT_POSITION_RE.test(className ?? "");
+
   return (
     <DialogPortal>
       <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
-        className={cn("ledger-popover z-[61]", className)}
+        className={cn(
+          "ledger-popover fixed z-[61] opacity-100 focus:outline-none",
+          !hasExplicitPosition &&
+            "left-1/2 top-1/2 w-[calc(100%-32px)] max-w-[520px] max-h-[85vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-5",
+          className,
+        )}
         {...props}
       />
     </DialogPortal>

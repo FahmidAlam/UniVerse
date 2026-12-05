@@ -1,8 +1,12 @@
 import type { CatalogCourseRecord } from "@/features/admin/services/coursesService";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
-import type { CourseDistributionOfferingRow } from "@/features/routine/services/distributionXlsxBuilder";
+import {
+  parseDistributionPaste,
+  type CourseDistributionOfferingRow,
+} from "@/features/routine/services/distributionXlsxBuilder";
 import {
   findCourseDistributionHeaderRow,
+  normalizeTeacherAcronyms,
   parseCourseDistributionXlsxRows,
 } from "@/features/routine/services/workbookFacultyScanner";
 
@@ -489,4 +493,167 @@ export async function scanCoursesFromXlsxBytes(
   } catch {
     return [];
   }
+}
+
+export interface DistributionBoardRow {
+  id: string;
+  batch: string;
+  section: string;
+  sectionKey: string | null;
+  courseCode: string;
+  courseTitle: string;
+  credit: number | null;
+  conductingDept: string;
+  teacherRaw: string;
+  teacherAcronyms: string[];
+  isService: boolean;
+  students: number | null;
+  classesPerWeek: number | null;
+}
+
+export function normalizeDistributionSectionKey(
+  batch: unknown,
+  section: unknown,
+): string | null {
+  const cleanBatch = String(batch ?? "").trim();
+  const cleanSection = String(section ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s*-\s*/g, "-")
+    .replace(/\s*\+\s*/g, "+");
+  if (!cleanSection) return null;
+  if (!cleanBatch) return cleanSection;
+  const upperBatch = cleanBatch.toUpperCase();
+  if (cleanSection.startsWith(`${upperBatch}-`)) {
+    return cleanSection;
+  }
+  return `${upperBatch}-${cleanSection}`;
+}
+
+export function parseDistributionBoardRowsFromRowMap(
+  rowMap: Map<number, Map<number, string>>,
+): DistributionBoardRow[] {
+  const headerRowNum = findCourseDistributionHeaderRow(rowMap);
+  const headerRow = rowMap.get(headerRowNum);
+  let batchCol = 0;
+  let sectionCol = 1;
+  let codeCol = 2;
+  let titleCol = 3;
+  let creditCol = 4;
+  let deptCol = 6;
+  let studentsCol = 7;
+  let teacherCol = 8;
+  let classesPerWeekCol = 11;
+  let serviceCol: number | null = null;
+
+  if (headerRow) {
+    for (const [colIdx, label] of headerRow.entries()) {
+      const lower = label.toLowerCase();
+      if (lower.startsWith("batch")) batchCol = colIdx;
+      else if (lower.startsWith("section")) sectionCol = colIdx;
+      else if (lower.startsWith("course code")) codeCol = colIdx;
+      else if (lower.startsWith("course title")) titleCol = colIdx;
+      else if (lower.startsWith("credit")) creditCol = colIdx;
+      else if (lower.startsWith("conducting") || lower === "dept" || lower.includes("department")) {
+        deptCol = colIdx;
+      } else if (lower.includes("student")) {
+        studentsCol = colIdx;
+      } else if (
+        lower.startsWith("teacher") ||
+        lower.includes("teacher") ||
+        lower.includes("faculty") ||
+        lower.includes("instructor")
+      ) {
+        teacherCol = colIdx;
+      } else if (lower.includes("class/week") || lower.includes("classes/week")) {
+        classesPerWeekCol = colIdx;
+      } else if (lower.includes("service")) {
+        serviceCol = colIdx;
+      }
+    }
+  }
+
+  const rows: DistributionBoardRow[] = [];
+  for (const [rowNum, cells] of rowMap.entries()) {
+    if (rowNum <= headerRowNum) continue;
+    const rawCode = cells.get(codeCol)?.trim() ?? "";
+    const courseCode = normalizeCourseCode(rawCode);
+    const batch = cells.get(batchCol)?.trim() ?? "";
+    if (!courseCode && !batch) continue;
+    if (!courseCode) continue;
+
+    const section = (cells.get(sectionCol)?.trim() ?? "").replace(/\s*\+\s*/g, "+");
+    const explicitService = parseExplicitService(
+      serviceCol === null ? undefined : cells.get(serviceCol),
+    );
+    const isService = explicitService ?? inferServiceOffering(batch, section);
+    const courseTitle = cells.get(titleCol)?.trim() || courseCode;
+    const rawCredit = cells.get(creditCol)?.trim() ?? "";
+    const parsedCredit = rawCredit ? Number.parseFloat(rawCredit) : Number.NaN;
+    const credit = Number.isFinite(parsedCredit) ? parsedCredit : null;
+    const conductingDept = (cells.get(deptCol)?.trim() ?? "").toUpperCase();
+    const rawStudents = cells.get(studentsCol)?.trim() ?? "";
+    const parsedStudents = rawStudents ? Number.parseInt(rawStudents, 10) : Number.NaN;
+    const students = Number.isFinite(parsedStudents) ? parsedStudents : null;
+    const rawPerWeek = cells.get(classesPerWeekCol)?.trim() ?? "";
+    const parsedPerWeek = rawPerWeek ? Number.parseInt(rawPerWeek, 10) : Number.NaN;
+    const classesPerWeek = Number.isFinite(parsedPerWeek) ? parsedPerWeek : null;
+    const teacherRaw = cells.get(teacherCol)?.trim() ?? "";
+    const teacherAcronyms = normalizeTeacherAcronyms(teacherRaw);
+
+    rows.push({
+      id: `dist-row-${rowNum}-${batch || "na"}-${section || "na"}-${courseCode}`,
+      batch,
+      section,
+      sectionKey: normalizeDistributionSectionKey(batch, section),
+      courseCode,
+      courseTitle,
+      credit,
+      conductingDept,
+      teacherRaw,
+      teacherAcronyms,
+      isService,
+      students,
+      classesPerWeek,
+    });
+  }
+
+  return rows;
+}
+
+export async function parseDistributionBoardRowsFromXlsxBytes(
+  bytes: Uint8Array,
+): Promise<DistributionBoardRow[]> {
+  const rowMap = await parseCourseDistributionXlsxRows(bytes);
+  if (!rowMap) return [];
+  return parseDistributionBoardRowsFromRowMap(rowMap);
+}
+
+export function parseDistributionBoardRowsFromText(
+  text: string,
+): DistributionBoardRow[] {
+  return parseDistributionPaste(text)
+    .map((r, idx): DistributionBoardRow | null => {
+      const courseCode = normalizeCourseCode(r.courseCode);
+      if (!courseCode) return null;
+      const batch = r.batch.trim();
+      const section = r.section.trim().replace(/\s*\+\s*/g, "+");
+      const teacherRaw = r.teacher.trim();
+      return {
+        id: r.id || `dist-text-${idx}-${courseCode}`,
+        batch,
+        section,
+        sectionKey: normalizeDistributionSectionKey(batch, section),
+        courseCode,
+        courseTitle: r.courseTitle.trim() || courseCode,
+        credit: r.credit,
+        conductingDept: r.conductingDept.trim().toUpperCase(),
+        teacherRaw,
+        teacherAcronyms: normalizeTeacherAcronyms(teacherRaw),
+        isService: Boolean(r.isService) || inferServiceOffering(batch, section),
+        students: r.students,
+        classesPerWeek: r.classesPerWeek,
+      };
+    })
+    .filter((row): row is DistributionBoardRow => row !== null);
 }

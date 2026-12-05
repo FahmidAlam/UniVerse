@@ -4,7 +4,10 @@ import {
   MagnifyingGlass,
   PencilSimple,
   Plus,
+  Table,
   Trash,
+  UploadSimple,
+  Warning,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -40,18 +43,30 @@ import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   batchSaveFacultyEligibility,
   bulkSetEligibilityStatus,
+  clearDistributionBoardSnapshot,
   deleteEligibilityRecords,
+  deriveDistributionEligibilityPlan,
   fetchAvailableSections,
+  fetchDistributionBoardSnapshot,
   fetchDynamicCourseOptions,
   fetchEligibilityRecords,
+  resolveDistributionPairingsToEligibility,
+  saveDistributionBoardSnapshot,
   upsertEligibilityRecord,
   type CourseEligibilityRecord,
+  type DerivedDistributionPairing,
+  type DistributionRowStatus,
   type FacultyCourseAssignmentDraft,
   type SectionConstraintMode,
 } from "@/features/admin/services/eligibilityService";
 import { fetchFaculty } from "@/features/admin/services/facultyService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
+import {
+  parseDistributionBoardRowsFromText,
+  parseDistributionBoardRowsFromXlsxBytes,
+  type DistributionBoardRow,
+} from "@/features/routine/services/workbookCourseScanner";
 import { cn } from "@/lib/utils";
 
 type EligibilityFilter =
@@ -139,9 +154,16 @@ export function ManageCourseEligibilityPage() {
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<EligibilityFilter>("all");
-  const [viewMode, setViewMode] = useState<"ledger" | "by-faculty">(
-    facultyFromUrl ? "by-faculty" : "ledger",
-  );
+  const [viewMode, setViewMode] = useState<
+    "ledger" | "by-faculty" | "distribution"
+  >(facultyFromUrl ? "by-faculty" : "ledger");
+  const distributionFileInputRef = useRef<HTMLInputElement>(null);
+  const [boardSearch, setBoardSearch] = useState("");
+  const [boardBatchFilter, setBoardBatchFilter] = useState<string>("all");
+  const [boardDeptFilter, setBoardDeptFilter] = useState<string>("all");
+  const [boardStatusFilter, setBoardStatusFilter] = useState<
+    "all" | DistributionRowStatus
+  >("all");
   const [assignFacultyAcronym, setAssignFacultyAcronym] =
     useState(facultyFromUrl);
   const [assignCourseSearch, setAssignCourseSearch] = useState(courseFromUrl);
@@ -181,6 +203,14 @@ export function ManageCourseEligibilityPage() {
     retry: false,
   });
   const availableSections = sectionsQuery.data ?? [];
+
+  const boardQuery = useQuery({
+    queryKey: ["admin-distribution-board", isDevPreview],
+    queryFn: () => fetchDistributionBoardSnapshot(isDevPreview),
+    retry: false,
+  });
+  const boardSnapshot = boardQuery.data ?? null;
+  const boardRows = boardSnapshot?.rows ?? [];
 
   const facultyCoursesUnion = useMemo(() => {
     const all = new Set<string>();
@@ -733,6 +763,261 @@ export function ManageCourseEligibilityPage() {
     },
   });
 
+  const distributionPlan = useMemo(
+    () => deriveDistributionEligibilityPlan(boardRows, records),
+    [boardRows, records],
+  );
+
+  const boardBatches = useMemo(
+    () =>
+      Array.from(
+        new Set(boardRows.map((r) => r.batch.trim()).filter(Boolean)),
+      ).sort((a, b) => {
+        const na = Number(a);
+        const nb = Number(b);
+        return Number.isFinite(na) && Number.isFinite(nb)
+          ? nb - na
+          : a.localeCompare(b);
+      }),
+    [boardRows],
+  );
+
+  const boardDepartments = useMemo(
+    () =>
+      Array.from(
+        new Set(boardRows.map((r) => r.conductingDept.trim()).filter(Boolean)),
+      ).sort((a, b) => a.localeCompare(b)),
+    [boardRows],
+  );
+
+  const boardRowCounts = useMemo(() => {
+    let ready = 0;
+    let saved = 0;
+    let blocked = 0;
+    let unassigned = 0;
+    for (const c of distributionPlan.rowClassifications.values()) {
+      if (c.status === "ready_to_sync") ready += 1;
+      else if (c.status === "already_saved") saved += 1;
+      else if (c.status === "blocked_conflict") blocked += 1;
+      else unassigned += 1;
+    }
+    return {
+      all: boardRows.length,
+      ready_to_sync: ready,
+      already_saved: saved,
+      blocked_conflict: blocked,
+      unassigned,
+    };
+  }, [boardRows.length, distributionPlan.rowClassifications]);
+
+  const filteredBoardRows = useMemo(() => {
+    const q = boardSearch.trim().toLowerCase();
+    return boardRows.filter((row) => {
+      const classification = distributionPlan.rowClassifications.get(row.id);
+      if (
+        boardStatusFilter !== "all" &&
+        classification?.status !== boardStatusFilter
+      ) {
+        return false;
+      }
+      if (boardBatchFilter !== "all" && row.batch.trim() !== boardBatchFilter) {
+        return false;
+      }
+      if (
+        boardDeptFilter !== "all" &&
+        row.conductingDept.trim() !== boardDeptFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        row.courseCode.toLowerCase().includes(q) ||
+        row.courseTitle.toLowerCase().includes(q) ||
+        row.batch.toLowerCase().includes(q) ||
+        row.section.toLowerCase().includes(q) ||
+        row.conductingDept.toLowerCase().includes(q) ||
+        row.teacherRaw.toLowerCase().includes(q) ||
+        row.teacherAcronyms.some((a) => a.toLowerCase().includes(q))
+      );
+    });
+  }, [
+    boardBatchFilter,
+    boardDeptFilter,
+    boardRows,
+    boardSearch,
+    boardStatusFilter,
+    distributionPlan.rowClassifications,
+  ]);
+
+  const uploadBoardMutation = useMutation({
+    mutationFn: async ({
+      fileName,
+      rows,
+      sourceHash,
+    }: {
+      fileName: string;
+      rows: DistributionBoardRow[];
+      sourceHash: string | null;
+    }) =>
+      saveDistributionBoardSnapshot(
+        {
+          id: boardSnapshot?.id ?? null,
+          sourceName: fileName,
+          sourceHash,
+          sheetName: "Course Distribution",
+          rows,
+          resolvedAt: null,
+        },
+        isDevPreview,
+      ),
+    onSuccess: (saved) => {
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-distribution-board"],
+      });
+      setBoardBatchFilter("all");
+      setBoardDeptFilter("all");
+      setBoardStatusFilter("all");
+      toast.success(
+        `Imported ${saved.rowCount} distribution row(s) from ${saved.sourceName}`,
+      );
+    },
+    onError: (err) => {
+      toast.error("Could not save distribution board", {
+        description:
+          err instanceof Error ? err.message : "Database write failed.",
+      });
+    },
+  });
+
+  const resolveBoardMutation = useMutation({
+    mutationFn: async ({
+      pairings,
+      includeBlockedOverrides = false,
+    }: {
+      pairings: readonly DerivedDistributionPairing[];
+      includeBlockedOverrides?: boolean;
+    }) => {
+      const result = await resolveDistributionPairingsToEligibility(
+        pairings,
+        isDevPreview,
+        { includeBlockedOverrides },
+      );
+      if (boardSnapshot && (result.upsertedCount > 0 || result.mergedCount > 0)) {
+        await saveDistributionBoardSnapshot(
+          {
+            id: boardSnapshot.id,
+            sourceName: boardSnapshot.sourceName,
+            sourceHash: boardSnapshot.sourceHash,
+            sheetName: boardSnapshot.sheetName,
+            rows: boardSnapshot.rows,
+            resolvedAt: new Date().toISOString(),
+          },
+          isDevPreview,
+        );
+      }
+      return result;
+    },
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-timetable-eligibility"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-dashboard-counts"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-distribution-board"],
+      });
+      const totalSaved = result.upsertedCount + result.mergedCount;
+      if (totalSaved === 0 && result.skippedBlockedCount > 0) {
+        toast.info(
+          `Skipped ${result.skippedBlockedCount} blocked conflict(s). Unblock individual pairings explicitly if needed.`,
+        );
+      } else {
+        toast.success(
+          `Resolved ${result.upsertedCount} new rule(s) and merged ${result.mergedCount} section rule(s)` +
+            (result.skippedBlockedCount > 0
+              ? ` (${result.skippedBlockedCount} blocked skipped)`
+              : ""),
+        );
+      }
+    },
+    onError: (err) => {
+      toast.error("Could not resolve distribution into eligibility", {
+        description:
+          err instanceof Error ? err.message : "Database write failed.",
+      });
+    },
+  });
+
+  const clearBoardMutation = useMutation({
+    mutationFn: () => clearDistributionBoardSnapshot(isDevPreview),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-distribution-board"],
+      });
+      toast.success(
+        "Cleared distribution board view. Saved eligibility rules were kept.",
+      );
+    },
+    onError: (err) => {
+      toast.error("Could not clear distribution board", {
+        description:
+          err instanceof Error ? err.message : "Database delete failed.",
+      });
+    },
+  });
+
+  const handleDistributionFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    try {
+      const lowerName = file.name.toLowerCase();
+      let parsedRows: DistributionBoardRow[] = [];
+      let sourceHash: string | null = null;
+
+      if (lowerName.endsWith(".csv") || lowerName.endsWith(".tsv") || lowerName.endsWith(".txt")) {
+        const text = await file.text();
+        parsedRows = parseDistributionBoardRowsFromText(text);
+      } else {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        if (typeof crypto !== "undefined" && crypto.subtle) {
+          const digest = await crypto.subtle.digest("SHA-256", bytes);
+          sourceHash = Array.from(new Uint8Array(digest))
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("");
+        }
+        parsedRows = await parseDistributionBoardRowsFromXlsxBytes(bytes);
+      }
+
+      if (parsedRows.length === 0) {
+        toast.error("No course distribution rows found", {
+          description:
+            "Check that the workbook has a Course Distribution sheet with Batch, Section, Course Code, and Teacher columns.",
+        });
+        return;
+      }
+
+      uploadBoardMutation.mutate({
+        fileName: file.name,
+        rows: parsedRows,
+        sourceHash,
+      });
+    } catch (err) {
+      toast.error("Could not read distribution file", {
+        description:
+          err instanceof Error ? err.message : "Unsupported or corrupted file.",
+      });
+    }
+  };
+
   const filterChips: Array<{ id: EligibilityFilter; label: string; count: number }> = [
     { id: "all", label: "All", count: counts.all },
     { id: "eligible", label: "Eligible", count: counts.eligible },
@@ -766,7 +1051,7 @@ export function ManageCourseEligibilityPage() {
                     : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                 )}
               >
-                Flat Ledger
+                All Rules
               </button>
               <button
                 type="button"
@@ -780,12 +1065,26 @@ export function ManageCourseEligibilityPage() {
                     : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                 )}
               >
-                Assign by Faculty
+                By Teacher
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === "distribution"}
+                data-testid="eligibility-distribution-board-tab"
+                onClick={() => setViewMode("distribution")}
+                className={cn(
+                  "h-[30px] cursor-pointer rounded-[5px] border px-3 text-[12.5px] font-medium transition-colors",
+                  viewMode === "distribution"
+                    ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                    : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                )}
+              >
+                Distribution Board
               </button>
             </div>
 
             <Button
-              variant="primary"
+              variant={viewMode === "distribution" ? "secondary" : "primary"}
               size="md"
               onClick={() => {
                 setViewMode("ledger");
@@ -816,7 +1115,384 @@ export function ManageCourseEligibilityPage() {
         </span>
       </div>
 
-      {viewMode === "by-faculty" ? (
+      {viewMode === "distribution" ? (
+        <section
+          data-testid="eligibility-distribution-board-panel"
+          className="space-y-4"
+        >
+          <input
+            ref={distributionFileInputRef}
+            type="file"
+            accept=".xlsx,.csv,.tsv"
+            aria-label="Upload course distribution file"
+            data-testid="distribution-board-file-input"
+            className="sr-only"
+            onChange={(e) => void handleDistributionFileChange(e)}
+          />
+
+          {/* Persisted Board & Upload Header */}
+          <div className="ledger-card flex flex-wrap items-center justify-between gap-3 p-4">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Table size={16} className="text-[var(--ink-secondary)]" aria-hidden="true" />
+                <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                  {boardSnapshot
+                    ? boardSnapshot.sourceName
+                    : "Course Distribution Board"}
+                </span>
+                {boardSnapshot && (
+                  <Badge tone={boardSnapshot.resolvedAt ? "pine" : "neutral"}>
+                    {boardSnapshot.resolvedAt ? "Persisted & Resolved" : "Saved Draft"}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-[12px] text-[var(--ink-secondary)]">
+                {boardSnapshot
+                  ? `${boardSnapshot.rowCount} offering(s) stored in database. Resolved eligibility rules apply automatically to future routine runs without re-uploading.`
+                  : "Upload an offered-courses workbook (.xlsx, .csv, or .tsv) to inspect pairings and resolve them into Course Eligibility once."}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {boardRows.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={clearBoardMutation.isPending}
+                  onClick={() => clearBoardMutation.mutate()}
+                >
+                  <Trash size={14} aria-hidden="true" />
+                  <span>Clear Board</span>
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant={boardRows.length === 0 ? "primary" : "secondary"}
+                size="md"
+                disabled={uploadBoardMutation.isPending}
+                onClick={() => distributionFileInputRef.current?.click()}
+              >
+                <UploadSimple size={15} aria-hidden="true" />
+                <span>
+                  {uploadBoardMutation.isPending
+                    ? "Importing..."
+                    : boardRows.length > 0
+                      ? "Replace File"
+                      : "Upload Distribution"}
+                </span>
+              </Button>
+              {boardRows.length > 0 && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="md"
+                  data-testid="resolve-distribution-button"
+                  disabled={
+                    resolveBoardMutation.isPending ||
+                    distributionPlan.summary.resolvablePairings === 0
+                  }
+                  onClick={() =>
+                    resolveBoardMutation.mutate({
+                      pairings: distributionPlan.pairings,
+                    })
+                  }
+                >
+                  <CheckCircle size={15} aria-hidden="true" />
+                  <span>
+                    {resolveBoardMutation.isPending
+                      ? "Saving..."
+                      : distributionPlan.summary.resolvablePairings > 0
+                        ? `Resolve & Save to Eligibility (${distributionPlan.summary.resolvablePairings})`
+                        : "All Pairings Saved"}
+                  </span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {boardQuery.isLoading ? (
+            <LedgerTableSkeleton label="Loading persisted distribution board" />
+          ) : boardRows.length === 0 ? (
+            <LedgerEmptyState
+              icon={<Table size={20} aria-hidden="true" />}
+              title="No distribution workbook loaded yet"
+              description="Upload your semester course distribution (.xlsx or .csv). Once resolved into Course Eligibility, future sessions and routine runs will use the saved database rules automatically."
+              actionLabel="Upload Distribution"
+              onAction={() => distributionFileInputRef.current?.click()}
+            />
+          ) : (
+            <>
+              {/* Dynamic Resolution Summary Strip */}
+              <div
+                data-testid="distribution-resolution-summary"
+                className="ledger-card flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 text-[12px]"
+              >
+                <span className="font-mono-tabular text-[var(--ink-primary)]">
+                  <strong>Ready to sync:</strong>{" "}
+                  {distributionPlan.summary.resolvablePairings}
+                </span>
+                <span className="font-mono-tabular text-[var(--ink-primary)]">
+                  <strong>Already saved:</strong>{" "}
+                  {distributionPlan.summary.alreadySavedPairings}
+                </span>
+                <span className="font-mono-tabular text-[var(--ink-primary)]">
+                  <strong>Blocked conflicts:</strong>{" "}
+                  {distributionPlan.summary.blockedConflictPairings}
+                </span>
+                <span className="font-mono-tabular text-[var(--ink-muted)]">
+                  <strong>Unassigned (TBA):</strong>{" "}
+                  {distributionPlan.summary.unassignedRows}
+                </span>
+              </div>
+
+              {/* Dynamic Filters & Search */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <AnimatedTabs<"all" | DistributionRowStatus>
+                  value={boardStatusFilter}
+                  onValueChange={setBoardStatusFilter}
+                  ariaLabel="Filter distribution board rows"
+                  idPrefix="distribution-board-status"
+                  variant="pill"
+                  tabs={[
+                    { value: "all", label: "All", badge: boardRowCounts.all },
+                    {
+                      value: "ready_to_sync",
+                      label: "Ready to Sync",
+                      badge: boardRowCounts.ready_to_sync,
+                    },
+                    {
+                      value: "already_saved",
+                      label: "Already Saved",
+                      badge: boardRowCounts.already_saved,
+                    },
+                    {
+                      value: "blocked_conflict",
+                      label: "Blocked Conflict",
+                      badge: boardRowCounts.blocked_conflict,
+                    },
+                    {
+                      value: "unassigned",
+                      label: "Unassigned",
+                      badge: boardRowCounts.unassigned,
+                    },
+                  ]}
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Filter by batch"
+                    value={boardBatchFilter}
+                    onChange={(e) => setBoardBatchFilter(e.target.value)}
+                    className="h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--ink-primary)]"
+                  >
+                    <option value="all">All batches</option>
+                    {boardBatches.map((b) => (
+                      <option key={b} value={b}>
+                        Batch {b}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="Filter by department"
+                    value={boardDeptFilter}
+                    onChange={(e) => setBoardDeptFilter(e.target.value)}
+                    className="h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--ink-primary)]"
+                  >
+                    <option value="all">All departments</option>
+                    {boardDepartments.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="relative w-full sm:w-[240px]">
+                    <MagnifyingGlass
+                      size={15}
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-muted)]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={boardSearch}
+                      onChange={(e) => setBoardSearch(e.target.value)}
+                      placeholder="Search course, teacher, section..."
+                      aria-label="Search distribution board"
+                      className="h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] pl-8 pr-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {filteredBoardRows.length === 0 ? (
+                <LedgerFilterEmpty
+                  message="No distribution rows match your active search or filters."
+                  onReset={() => {
+                    setBoardSearch("");
+                    setBoardBatchFilter("all");
+                    setBoardDeptFilter("all");
+                    setBoardStatusFilter("all");
+                  }}
+                />
+              ) : (
+                <div className="ledger-card overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table
+                      data-testid="distribution-board-table"
+                      className="w-full border-collapse text-left text-[12.5px]"
+                    >
+                      <thead>
+                        <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11.5px] font-semibold text-[var(--ink-secondary)]">
+                          <th className="px-3.5 py-2.5">Batch</th>
+                          <th className="px-3.5 py-2.5">Section</th>
+                          <th className="px-3.5 py-2.5">Course</th>
+                          <th className="px-3.5 py-2.5">Dept / Cr</th>
+                          <th className="px-3.5 py-2.5">Teacher</th>
+                          <th className="px-3.5 py-2.5">Eligibility Status</th>
+                          <th className="px-3.5 py-2.5 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                        {filteredBoardRows.map((row) => {
+                          const classification =
+                            distributionPlan.rowClassifications.get(row.id);
+                          const status = classification?.status ?? "unassigned";
+                          const pairings = classification?.pairings ?? [];
+                          const hasRequired = pairings.some(
+                            (p) =>
+                              p.existingRecord?.section_constraint_mode ===
+                              "required",
+                          );
+
+                          return (
+                            <tr
+                              key={row.id}
+                              className="transition-colors hover:bg-[var(--surface-hover)]"
+                            >
+                              <td className="font-mono-tabular whitespace-nowrap px-3.5 py-2.5 font-medium text-[var(--ink-primary)]">
+                                {row.batch || "—"}
+                              </td>
+                              <td className="font-mono-tabular whitespace-nowrap px-3.5 py-2.5 text-[var(--ink-primary)]">
+                                {row.sectionKey ?? (row.section || "—")}
+                              </td>
+                              <td className="min-w-[200px] px-3.5 py-2.5">
+                                <div className="font-mono-tabular font-semibold text-[var(--ink-primary)]">
+                                  {row.courseCode}
+                                </div>
+                                {row.courseTitle &&
+                                  row.courseTitle !== row.courseCode && (
+                                    <div className="max-w-[260px] truncate text-[11.5px] text-[var(--ink-muted)]">
+                                      {row.courseTitle}
+                                    </div>
+                                  )}
+                              </td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5 text-[var(--ink-secondary)]">
+                                <span className="font-mono-tabular">
+                                  {row.conductingDept || "—"}
+                                  {row.credit !== null ? ` · ${row.credit} cr` : ""}
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5">
+                                {row.teacherAcronyms.length > 0 ? (
+                                  <span className="font-mono-tabular font-semibold text-[var(--ink-primary)]">
+                                    {row.teacherAcronyms.join(" / ")}
+                                  </span>
+                                ) : (
+                                  <Badge tone="neutral">
+                                    {row.teacherRaw || "TBA"}
+                                  </Badge>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5">
+                                {status === "already_saved" && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge tone="pine">Already Saved</Badge>
+                                    {hasRequired && (
+                                      <Badge tone="neutral">Must teach</Badge>
+                                    )}
+                                  </div>
+                                )}
+                                {status === "ready_to_sync" && (
+                                  <Badge tone="neutral">
+                                    {pairings.some(
+                                      (p) => p.status === "needs_section_merge",
+                                    )
+                                      ? "Merge Sections"
+                                      : "Ready to Sync"}
+                                  </Badge>
+                                )}
+                                {status === "blocked_conflict" && (
+                                  <div className="flex items-center gap-1.5">
+                                    <Badge tone="conflict">
+                                      <Warning size={12} aria-hidden="true" />
+                                      <span className="ml-1">Blocked Conflict</span>
+                                    </Badge>
+                                  </div>
+                                )}
+                                {status === "unassigned" && (
+                                  <Badge tone="neutral">Unassigned</Badge>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                                {status === "ready_to_sync" && (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={resolveBoardMutation.isPending}
+                                    onClick={() =>
+                                      resolveBoardMutation.mutate({
+                                        pairings,
+                                      })
+                                    }
+                                  >
+                                    Save
+                                  </Button>
+                                )}
+                                {status === "blocked_conflict" && (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={resolveBoardMutation.isPending}
+                                    onClick={() =>
+                                      resolveBoardMutation.mutate({
+                                        pairings,
+                                        includeBlockedOverrides: true,
+                                      })
+                                    }
+                                  >
+                                    Unblock & Allow
+                                  </Button>
+                                )}
+                                {status === "already_saved" && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => {
+                                      setSearch(row.courseCode);
+                                      setViewMode("ledger");
+                                    }}
+                                  >
+                                    View Rule
+                                  </Button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      ) : viewMode === "by-faculty" ? (
         <section
           data-testid="eligibility-by-faculty-panel"
           className="ledger-card space-y-4 p-5"

@@ -1,7 +1,11 @@
-import { isSupabaseConfigured, supabase } from "@/services/supabase";
+﻿import { isSupabaseConfigured, supabase } from "@/services/supabase";
 import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
+import {
+  normalizeDistributionSectionKey,
+  type DistributionBoardRow,
+} from "@/features/routine/services/workbookCourseScanner";
 
 export type SectionConstraintMode = "none" | "preferred" | "required";
 
@@ -65,12 +69,7 @@ function getDraftStatus(
 }
 
 function normalizeSectionKey(batch: unknown, section: unknown): string | null {
-  const cleanBatch = String(batch ?? "").trim();
-  const cleanSection = String(section ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/\s*\+\s*/g, "+");
-  return cleanBatch && cleanSection ? `${cleanBatch}-${cleanSection}` : null;
+  return normalizeDistributionSectionKey(batch, section);
 }
 
 function normalizePreferredSections(sections: readonly string[] | undefined): string[] {
@@ -446,7 +445,6 @@ export async function bulkSetEligibilityStatus(
     throw new Error(error.message);
   }
 }
-
 export function buildFacultyBatchUpsertPayloads(
   acronym: string,
   drafts: readonly FacultyCourseAssignmentDraft[],
@@ -588,4 +586,580 @@ export async function deleteEligibilityRecords(
   if (error) {
     throw new Error(error.message);
   }
+}
+
+// â”€â”€ Persistent Course Distribution Board & Eligibility Resolution â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+const DISTRIBUTION_BOARD_STORAGE_KEY = "universe_distribution_board_snapshot_v1";
+
+export interface DistributionBoardSnapshot {
+  id: string;
+  sourceName: string;
+  sourceHash: string | null;
+  sheetName: string | null;
+  rowCount: number;
+  rows: DistributionBoardRow[];
+  resolvedAt: string | null;
+  updatedAt: string;
+}
+
+export interface SaveDistributionBoardInput {
+  id?: string | null;
+  sourceName: string;
+  sourceHash?: string | null;
+  sheetName?: string | null;
+  rows: DistributionBoardRow[];
+  resolvedAt?: string | null;
+}
+
+let devPreviewDistributionBoard: DistributionBoardSnapshot | null = null;
+
+function isMissingDistributionBoardTable(error: {
+  code?: string;
+  message?: string;
+} | null): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? "");
+  const message = (error.message ?? "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    message.includes("timetable_distribution_boards") &&
+      (message.includes("does not exist") || message.includes("could not find"))
+  );
+}
+
+function readBoardFromLocalStorage(): DistributionBoardSnapshot | null {
+  if (typeof window === "undefined" || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(DISTRIBUTION_BOARD_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DistributionBoardSnapshot;
+    if (!parsed || !Array.isArray(parsed.rows)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeBoardToLocalStorage(snapshot: DistributionBoardSnapshot | null): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    if (!snapshot) {
+      window.localStorage.removeItem(DISTRIBUTION_BOARD_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        DISTRIBUTION_BOARD_STORAGE_KEY,
+        JSON.stringify(snapshot),
+      );
+    }
+  } catch {
+    // Ignore storage quota errors in restricted browsers
+  }
+}
+
+export async function fetchDistributionBoardSnapshot(
+  isDevPreview: boolean,
+): Promise<DistributionBoardSnapshot | null> {
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    return devPreviewDistributionBoard ?? readBoardFromLocalStorage();
+  }
+
+  const { data, error } = await supabase
+    .from("timetable_distribution_boards")
+    .select("id, source_name, source_hash, sheet_name, row_count, rows, resolved_at, updated_at")
+    .order("updated_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    if (isMissingDistributionBoardTable(error)) {
+      return readBoardFromLocalStorage();
+    }
+    throw new Error(error.message);
+  }
+
+  if (!data) {
+    return readBoardFromLocalStorage();
+  }
+
+  return {
+    id: String(data.id),
+    sourceName: String(data.source_name ?? "Course Distribution"),
+    sourceHash: typeof data.source_hash === "string" ? data.source_hash : null,
+    sheetName: typeof data.sheet_name === "string" ? data.sheet_name : null,
+    rowCount: Number(data.row_count ?? 0),
+    rows: Array.isArray(data.rows) ? (data.rows as DistributionBoardRow[]) : [],
+    resolvedAt: typeof data.resolved_at === "string" ? data.resolved_at : null,
+    updatedAt: String(data.updated_at ?? new Date().toISOString()),
+  };
+}
+
+export async function saveDistributionBoardSnapshot(
+  input: SaveDistributionBoardInput,
+  isDevPreview: boolean,
+): Promise<DistributionBoardSnapshot> {
+  const now = new Date().toISOString();
+  const snapshot: DistributionBoardSnapshot = {
+    id: input.id?.trim() || `dist-board-${Date.now()}`,
+    sourceName: input.sourceName.trim() || "Course Distribution",
+    sourceHash: input.sourceHash ?? null,
+    sheetName: input.sheetName ?? null,
+    rowCount: input.rows.length,
+    rows: input.rows,
+    resolvedAt: input.resolvedAt ?? null,
+    updatedAt: now,
+  };
+
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    devPreviewDistributionBoard = snapshot;
+    writeBoardToLocalStorage(snapshot);
+    return snapshot;
+  }
+
+  const payload = {
+    source_name: snapshot.sourceName,
+    source_hash: snapshot.sourceHash,
+    sheet_name: snapshot.sheetName,
+    row_count: snapshot.rowCount,
+    rows: snapshot.rows,
+    resolved_at: snapshot.resolvedAt,
+    updated_at: now,
+  };
+
+  const { data: existingList, error: listErr } = await supabase
+    .from("timetable_distribution_boards")
+    .select("id")
+    .order("updated_at", { ascending: false })
+    .limit(1);
+
+  if (listErr) {
+    if (isMissingDistributionBoardTable(listErr)) {
+      writeBoardToLocalStorage(snapshot);
+      return snapshot;
+    }
+    throw new Error(listErr.message);
+  }
+
+  const existingId = existingList?.[0]?.id as string | undefined;
+  const query = existingId
+    ? supabase
+        .from("timetable_distribution_boards")
+        .update(payload)
+        .eq("id", existingId)
+        .select("id, source_name, source_hash, sheet_name, row_count, rows, resolved_at, updated_at")
+        .single()
+    : supabase
+        .from("timetable_distribution_boards")
+        .insert(payload)
+        .select("id, source_name, source_hash, sheet_name, row_count, rows, resolved_at, updated_at")
+        .single();
+
+  const { data, error } = await query;
+  if (error) {
+    if (isMissingDistributionBoardTable(error)) {
+      writeBoardToLocalStorage(snapshot);
+      return snapshot;
+    }
+    throw new Error(error.message);
+  }
+
+  const saved: DistributionBoardSnapshot = {
+    id: String(data.id),
+    sourceName: String(data.source_name ?? snapshot.sourceName),
+    sourceHash: typeof data.source_hash === "string" ? data.source_hash : null,
+    sheetName: typeof data.sheet_name === "string" ? data.sheet_name : null,
+    rowCount: Number(data.row_count ?? snapshot.rowCount),
+    rows: Array.isArray(data.rows) ? (data.rows as DistributionBoardRow[]) : snapshot.rows,
+    resolvedAt: typeof data.resolved_at === "string" ? data.resolved_at : null,
+    updatedAt: String(data.updated_at ?? now),
+  };
+  writeBoardToLocalStorage(saved);
+  return saved;
+}
+
+export async function clearDistributionBoardSnapshot(
+  isDevPreview: boolean,
+): Promise<void> {
+  devPreviewDistributionBoard = null;
+  writeBoardToLocalStorage(null);
+
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    return;
+  }
+
+  const { error } = await supabase
+    .from("timetable_distribution_boards")
+    .delete()
+    .not("id", "is", null);
+
+  if (error && !isMissingDistributionBoardTable(error)) {
+    throw new Error(error.message);
+  }
+}
+
+export type DistributionPairingResolutionStatus =
+  | "new"
+  | "needs_section_merge"
+  | "already_saved"
+  | "blocked_conflict";
+
+export interface DerivedDistributionPairing {
+  key: string;
+  acronym: string;
+  courseCode: string;
+  courseTitle: string;
+  discoveredSections: string[];
+  missingSections: string[];
+  rowIds: string[];
+  status: DistributionPairingResolutionStatus;
+  existingRecord: CourseEligibilityRecord | null;
+}
+
+export type DistributionRowStatus =
+  | "ready_to_sync"
+  | "already_saved"
+  | "blocked_conflict"
+  | "unassigned";
+
+export interface DistributionBoardRowClassification {
+  row: DistributionBoardRow;
+  status: DistributionRowStatus;
+  pairingKeys: string[];
+  pairings: DerivedDistributionPairing[];
+}
+
+export interface DistributionEligibilityPlan {
+  pairings: DerivedDistributionPairing[];
+  rowClassifications: Map<string, DistributionBoardRowClassification>;
+  summary: {
+    totalRows: number;
+    unassignedRows: number;
+    totalPairings: number;
+    newPairings: number;
+    mergePairings: number;
+    alreadySavedPairings: number;
+    blockedConflictPairings: number;
+    resolvablePairings: number;
+  };
+}
+
+export function deriveDistributionEligibilityPlan(
+  rows: readonly DistributionBoardRow[],
+  existingRecords: readonly CourseEligibilityRecord[],
+): DistributionEligibilityPlan {
+  const existingByKey = new Map<string, CourseEligibilityRecord>();
+  for (const record of existingRecords) {
+    const key = `${record.acronym.trim().toUpperCase()}::${normalizeCourseCode(record.course_code)}`;
+    existingByKey.set(key, record);
+  }
+
+  const pairingMap = new Map<
+    string,
+    {
+      acronym: string;
+      courseCode: string;
+      courseTitle: string;
+      sections: Set<string>;
+      rowIds: string[];
+    }
+  >();
+
+  for (const row of rows) {
+    const courseCode = normalizeCourseCode(row.courseCode);
+    if (!courseCode) continue;
+    const sectionKey =
+      row.sectionKey ?? normalizeDistributionSectionKey(row.batch, row.section);
+    for (const rawAcronym of row.teacherAcronyms) {
+      const acronym = rawAcronym.trim().toUpperCase();
+      if (!acronym) continue;
+      const key = `${acronym}::${courseCode}`;
+      let entry = pairingMap.get(key);
+      if (!entry) {
+        entry = {
+          acronym,
+          courseCode,
+          courseTitle: row.courseTitle || courseCode,
+          sections: new Set(),
+          rowIds: [],
+        };
+        pairingMap.set(key, entry);
+      }
+      if (sectionKey) {
+        entry.sections.add(sectionKey);
+      }
+      entry.rowIds.push(row.id);
+    }
+  }
+
+  const pairingsByKey = new Map<string, DerivedDistributionPairing>();
+  for (const [key, entry] of pairingMap.entries()) {
+    const existing = existingByKey.get(key) ?? null;
+    const discoveredSections = normalizePreferredSections(
+      Array.from(entry.sections),
+    );
+
+    let status: DistributionPairingResolutionStatus;
+    let missingSections: string[] = [];
+
+    if (!existing) {
+      status = "new";
+      missingSections = discoveredSections;
+    } else if (!existing.is_eligible) {
+      status = "blocked_conflict";
+      missingSections = [];
+    } else if (existing.section_constraint_mode === "none") {
+      status = "already_saved";
+      missingSections = [];
+    } else {
+      const existingSections = new Set(
+        normalizePreferredSections(existing.preferred_sections),
+      );
+      missingSections = discoveredSections.filter(
+        (sec) => !existingSections.has(sec),
+      );
+      status =
+        missingSections.length > 0 ? "needs_section_merge" : "already_saved";
+    }
+
+    pairingsByKey.set(key, {
+      key,
+      acronym: entry.acronym,
+      courseCode: entry.courseCode,
+      courseTitle: entry.courseTitle,
+      discoveredSections,
+      missingSections,
+      rowIds: entry.rowIds,
+      status,
+      existingRecord: existing,
+    });
+  }
+
+  const rowClassifications = new Map<
+    string,
+    DistributionBoardRowClassification
+  >();
+  let unassignedRows = 0;
+
+  for (const row of rows) {
+    const courseCode = normalizeCourseCode(row.courseCode);
+    const pairingKeys = row.teacherAcronyms
+      .map((a) => `${a.trim().toUpperCase()}::${courseCode}`)
+      .filter((k) => pairingsByKey.has(k));
+    const rowPairings = pairingKeys.map((k) => pairingsByKey.get(k)!);
+
+    let rowStatus: DistributionRowStatus;
+    if (rowPairings.length === 0) {
+      rowStatus = "unassigned";
+      unassignedRows += 1;
+    } else if (rowPairings.some((p) => p.status === "blocked_conflict")) {
+      rowStatus = "blocked_conflict";
+    } else if (
+      rowPairings.some(
+        (p) => p.status === "new" || p.status === "needs_section_merge",
+      )
+    ) {
+      rowStatus = "ready_to_sync";
+    } else {
+      rowStatus = "already_saved";
+    }
+
+    rowClassifications.set(row.id, {
+      row,
+      status: rowStatus,
+      pairingKeys,
+      pairings: rowPairings,
+    });
+  }
+
+  const pairings = Array.from(pairingsByKey.values()).sort(
+    (a, b) =>
+      a.acronym.localeCompare(b.acronym) ||
+      a.courseCode.localeCompare(b.courseCode),
+  );
+  const newPairings = pairings.filter((p) => p.status === "new").length;
+  const mergePairings = pairings.filter(
+    (p) => p.status === "needs_section_merge",
+  ).length;
+  const alreadySavedPairings = pairings.filter(
+    (p) => p.status === "already_saved",
+  ).length;
+  const blockedConflictPairings = pairings.filter(
+    (p) => p.status === "blocked_conflict",
+  ).length;
+
+  return {
+    pairings,
+    rowClassifications,
+    summary: {
+      totalRows: rows.length,
+      unassignedRows,
+      totalPairings: pairings.length,
+      newPairings,
+      mergePairings,
+      alreadySavedPairings,
+      blockedConflictPairings,
+      resolvablePairings: newPairings + mergePairings,
+    },
+  };
+}
+
+export interface ResolveDistributionResult {
+  upsertedCount: number;
+  mergedCount: number;
+  skippedBlockedCount: number;
+  alreadySavedCount: number;
+}
+
+export async function resolveDistributionPairingsToEligibility(
+  pairings: readonly DerivedDistributionPairing[],
+  isDevPreview: boolean,
+  options?: { includeBlockedOverrides?: boolean },
+): Promise<ResolveDistributionResult> {
+  const includeBlocked = Boolean(options?.includeBlockedOverrides);
+  const payloads: EligibilityWritePayload[] = [];
+  let upsertedCount = 0;
+  let mergedCount = 0;
+  let skippedBlockedCount = 0;
+  let alreadySavedCount = 0;
+
+  for (const pairing of pairings) {
+    if (pairing.status === "already_saved") {
+      alreadySavedCount += 1;
+      continue;
+    }
+
+    if (pairing.status === "blocked_conflict") {
+      if (!includeBlocked) {
+        skippedBlockedCount += 1;
+        continue;
+      }
+      payloads.push(
+        toEligibilityWritePayload({
+          acronym: pairing.acronym,
+          course_code: pairing.courseCode,
+          is_eligible: true,
+          priority: pairing.existingRecord?.priority ?? null,
+          preferred_sections: pairing.discoveredSections,
+          section_constraint_mode:
+            pairing.discoveredSections.length > 0 ? "preferred" : "none",
+        }),
+      );
+      upsertedCount += 1;
+      continue;
+    }
+
+    if (pairing.status === "new") {
+      payloads.push(
+        toEligibilityWritePayload({
+          acronym: pairing.acronym,
+          course_code: pairing.courseCode,
+          is_eligible: true,
+          priority: null,
+          preferred_sections: pairing.discoveredSections,
+          section_constraint_mode:
+            pairing.discoveredSections.length > 0 ? "preferred" : "none",
+        }),
+      );
+      upsertedCount += 1;
+      continue;
+    }
+
+    if (pairing.status === "needs_section_merge" && pairing.existingRecord) {
+      const existingMode = pairing.existingRecord.section_constraint_mode;
+      const mergedSections = normalizePreferredSections([
+        ...pairing.existingRecord.preferred_sections,
+        ...pairing.discoveredSections,
+      ]);
+      payloads.push(
+        toEligibilityWritePayload({
+          acronym: pairing.acronym,
+          course_code: pairing.courseCode,
+          is_eligible: true,
+          priority: pairing.existingRecord.priority,
+          preferred_sections: mergedSections,
+          section_constraint_mode:
+            existingMode === "required"
+              ? "required"
+              : mergedSections.length > 0
+                ? "preferred"
+                : "none",
+        }),
+      );
+      mergedCount += 1;
+    }
+  }
+
+  if (payloads.length === 0) {
+    return {
+      upsertedCount,
+      mergedCount,
+      skippedBlockedCount,
+      alreadySavedCount,
+    };
+  }
+
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    const now = new Date().toISOString();
+    for (const payload of payloads) {
+      const idx = devPreviewEligibilityStore.findIndex(
+        (r) =>
+          r.acronym === payload.acronym && r.course_code === payload.course_code,
+      );
+      if (idx !== -1) {
+        devPreviewEligibilityStore[idx] = {
+          ...devPreviewEligibilityStore[idx]!,
+          ...payload,
+          updated_at: now,
+        };
+      } else {
+        devPreviewEligibilityStore.push({
+          id: `preview-elig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          ...payload,
+          created_at: now,
+          updated_at: now,
+        });
+      }
+    }
+    return {
+      upsertedCount,
+      mergedCount,
+      skippedBlockedCount,
+      alreadySavedCount,
+    };
+  }
+
+  let { error: upsertError } = await supabase
+    .from("timetable_course_eligibility")
+    .upsert(payloads, { onConflict: "acronym,course_code" });
+
+  if (
+    upsertError &&
+    isMissingSectionRulesColumns(upsertError) &&
+    payloads.every((payload) => !hasSectionRules(payload))
+  ) {
+    const legacyResult = await supabase
+      .from("timetable_course_eligibility")
+      .upsert(payloads.map(legacyEligibilityPayload), {
+        onConflict: "acronym,course_code",
+      });
+    upsertError = legacyResult.error;
+  } else if (
+    upsertError &&
+    isMissingSectionRulesColumns(upsertError) &&
+    payloads.some(hasSectionRules)
+  ) {
+    throw new Error(SECTION_RULES_MIGRATION_NOTICE);
+  }
+
+  if (upsertError) {
+    throw new Error(upsertError.message);
+  }
+
+  return {
+    upsertedCount,
+    mergedCount,
+    skippedBlockedCount,
+    alreadySavedCount,
+  };
 }
