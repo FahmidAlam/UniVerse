@@ -32,7 +32,7 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="fixed left-1/2 top-1/2 w-[calc(100%-32px)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 p-5">
+      <DialogContent className="fixed left-1/2 top-1/2 w-[calc(100%-32px)] max-w-[440px] max-h-[85vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
             {tone === "destructive" && (
