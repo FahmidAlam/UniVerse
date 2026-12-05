@@ -119,6 +119,29 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     }
   });
 
+  it("always emits baseline Committee Policy Snapshot (R1/R2/R3) when Gate C schema is live even before a snapshot is saved", () => {
+    const settings = setRegularSlotCount(getDefaultSettings(), 6);
+    const { config } = assembleEngineConfigFromRecords({
+      rooms: sampleRooms,
+      faculty: sampleFaculty,
+      eligibility: sampleEligibility,
+      settings,
+      hasSettings: true,
+      includeGateCFields: true,
+      policySnapshot: null,
+    });
+
+    expect(config.policy_snapshot).toBeDefined();
+    expect(config.policy_snapshot?.batch_max_off_day_spread).toBe(1);
+    expect(config.policy_snapshot?.max_section_internal_gap).toBe(1);
+    expect(config.policy_snapshot?.default_section_weekend).toEqual([
+      "Friday",
+      "Saturday",
+    ]);
+    expect(config.policy_snapshot?.daily_slot_count).toBe(6);
+    expect(config.policy_snapshot?.auto_resolve_undeclared_off_days).toBe(true);
+  });
+
   it("forwards section-required eligibility rules to the engine contract", () => {
     const config = assembleEngineConfigFromRecords({
       rooms: sampleRooms,

@@ -230,7 +230,8 @@ def _run_job(
         xlsx_bytes = render.render_bytes(
             result["rows"], dataset["cohorts"], cfg,
             source_contract=dataset["source_contract"],
-            semester_label=semester_label)
+            semester_label=semester_label,
+            service_rows=result.get("service_rows"))
         storage_path = job_store.save_workbook(
             job_id,
             xlsx_bytes,

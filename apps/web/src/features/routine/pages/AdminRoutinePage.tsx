@@ -12,12 +12,11 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import { lazy, Suspense } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { LedgerTableSkeleton } from "@/components/ui/AsyncStates";
 import { Badge } from "@/components/ui/Badge";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import { useAuth } from "@/features/auth/AuthProvider";
-import { AcademicTimetableMatrix } from "@/features/routine/components/AcademicTimetableMatrix";
 import { DistributionStudioTab } from "@/features/routine/components/DistributionStudioTab";
 import { GenerateRoutineTab } from "@/features/routine/components/GenerateRoutineTab";
 import { ManagePublishedTab } from "@/features/routine/components/ManagePublishedTab";
@@ -49,17 +48,16 @@ const ROUTINE_TABS: readonly {
   Icon: typeof GridFour;
   badge?: string;
 }[] = [
-  { id: "distribution", label: "Distribution Sheet", Icon: Table },
-  { id: "grid", label: "2D Grid", Icon: GridFour },
-  { id: "manage", label: "Manage Published", Icon: ListChecks },
   { id: "generate", label: "Generate Routine", Icon: Play },
-  { id: "archive", label: "Archive", Icon: ClockCounterClockwise },
   { id: "upload", label: "Upload Routine", Icon: UploadSimple },
+  { id: "manage", label: "Manage Published", Icon: ListChecks },
+  { id: "archive", label: "Archive", Icon: ClockCounterClockwise },
 ];
 
 function resolveRoutineTab(raw: string | null): RoutineTabId {
   if (
     raw === "distribution" ||
+    raw === "grid" ||
     raw === "manage" ||
     raw === "generate" ||
     raw === "archive" ||
@@ -67,11 +65,12 @@ function resolveRoutineTab(raw: string | null): RoutineTabId {
   ) {
     return raw;
   }
-  return "grid";
+  return "generate";
 }
 
 export function AdminRoutinePage() {
   const { isDevPreview } = useAuth();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = resolveRoutineTab(searchParams.get("tab"));
   const { solverPhase, setActiveSource, setGenerateInputMode } =
@@ -102,11 +101,16 @@ export function AdminRoutinePage() {
     setSearchParams({ tab }, { replace: false });
   };
 
+  // Backward-compatible redirect: 2D Grid now lives exclusively in Routine Matrix (/admin/timetable/grid)
+  if (activeTab === "grid") {
+    return <Navigate to="/admin/timetable/grid" replace />;
+  }
+
   return (
     <div className="space-y-4">
       <AdminPageHeader
         title="Routine Operations"
-        subtitle="Inspect the weekly timetable grid, manage published class slots, upload rendered workbooks, and generate semester schedules."
+        subtitle="Generate semester routines, upload rendered workbooks, manage live class slots, and restore archived versions."
         noPrint
         actions={
           <Link
@@ -198,15 +202,23 @@ export function AdminRoutinePage() {
             })}
           </nav>
 
-          {activeTab === "grid" && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/admin/timetable/eligibility"
+              className="btn-secondary !h-[34px] !px-3 !text-[12px] no-underline"
+            >
+              <Table size={14} aria-hidden="true" />
+              <span>Course Matrix</span>
+            </Link>
             <Link
               to="/admin/timetable/grid"
               className="btn-secondary !h-[34px] !px-3 !text-[12px] no-underline"
             >
-              <span>Full-Screen Matrix</span>
-              <ArrowUpRight size={14} aria-hidden="true" />
+              <GridFour size={14} aria-hidden="true" />
+              <span>Routine Matrix</span>
+              <ArrowUpRight size={13} aria-hidden="true" />
             </Link>
-          )}
+          </div>
         </div>
       </AdminPageHeader>
 
@@ -229,15 +241,14 @@ export function AdminRoutinePage() {
             }}
           />
         )}
-        {activeTab === "grid" && <AcademicTimetableMatrix />}
         {activeTab === "manage" && <ManagePublishedTab />}
         {activeTab === "generate" && (
           <GenerateRoutineTab
             onInspectInGrid={() => {
               setActiveSource("candidate");
-              selectTab("grid");
+              navigate("/admin/timetable/grid?from=generate");
             }}
-            onOpenDistributionSheet={() => selectTab("distribution")}
+            onOpenDistributionSheet={() => navigate("/admin/timetable/eligibility")}
           />
         )}
         {activeTab === "archive" && (

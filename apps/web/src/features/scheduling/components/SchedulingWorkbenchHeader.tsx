@@ -1,11 +1,14 @@
 import {
+  ArrowUpRight,
   Eye,
   GitBranch,
+  GridFour,
   LockSimple,
   Table,
   WarningCircle,
 } from "@phosphor-icons/react";
 import { motion, useReducedMotion } from "motion/react";
+import { Link, useInRouterContext } from "react-router-dom";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import type {
   ArtifactFreshnessSummary,
@@ -88,6 +91,7 @@ export function SchedulingWorkbenchHeader({
   criticalReadinessCount,
 }: SchedulingWorkbenchHeaderProps) {
   const isPreview = mode === "preview";
+  const inRouter = useInRouterContext();
   const prefersReducedMotion = useReducedMotion() ?? false;
   const hasUnavailableServices =
     !isPreview &&
@@ -121,9 +125,32 @@ export function SchedulingWorkbenchHeader({
     <div className="space-y-4">
       <AdminPageHeader
         title="Committee Scheduling Workbench"
-        subtitle="Review course distributions, configure departmental scheduling rules, run preflight checks, and publish semester routines."
+        subtitle="Committee governance console: manage audited course revisions, configure R1–R16 scheduling policies, run preflight checks, and compare candidate diffs before publishing."
         tone={hasUnavailableServices ? "warning" : "healthy"}
-        actions={revisionMeta}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {revisionMeta}
+            {inRouter ? (
+              <Link
+                to="/admin/timetable/grid"
+                className="btn-secondary !h-[32px] !px-2.5 !text-[12px] no-underline"
+              >
+                <GridFour size={13} aria-hidden="true" />
+                <span>Routine Matrix</span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </Link>
+            ) : (
+              <a
+                href="/admin/timetable/grid"
+                className="btn-secondary !h-[32px] !px-2.5 !text-[12px] no-underline"
+              >
+                <GridFour size={13} aria-hidden="true" />
+                <span>Routine Matrix</span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </a>
+            )}
+          </div>
+        }
       >
         {/* 5-Stage URL-Synced Stepper */}
         <div className="space-y-2.5">

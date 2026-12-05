@@ -226,7 +226,8 @@ def _batch_cell(batch: str):
 def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
                  template_path: Path | None = None,
                  source_contract: dict | None = None,
-                 semester_label: str | None = None) -> bytes:
+                 semester_label: str | None = None,
+                 service_rows: list[dict] | None = None) -> bytes:
     tpl = template_path or TEMPLATE
     if not Path(tpl).exists():
         raise FileNotFoundError(
@@ -355,7 +356,12 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
             cell.alignment = Alignment(vertical="center", horizontal="left")
 
     _rebuild_student_day_off_sheet(wb, cohorts, rows, config, resolved_semester)
-    _rebuild_teacher_day_off_sheet(wb, rows, config, resolved_semester)
+    _rebuild_teacher_day_off_sheet(
+        wb,
+        [*rows, *(service_rows or [])],
+        config,
+        resolved_semester,
+    )
     _restyle_room_acronym_sheet(wb)
     _strip_legacy_scaffolding(wb)
     if source_contract is not None:
@@ -997,8 +1003,16 @@ def _rebuild_student_day_off_sheet(
 
     days_by_cohort: dict[str, set[str]] = {}
     for r in rows:
-        key = f"{r['batch']}-{r['section']}" if r.get("section") else str(r["batch"])
+        batch_str = str(r["batch"]).strip()
+        sec_str = str(r.get("section") or "").strip()
+        key = f"{batch_str}-{sec_str}" if sec_str else batch_str
         days_by_cohort.setdefault(key, set()).add(r["day"])
+        # Propagate joint-section (e.g. "B+C") active days onto constituent atomic sections ("B", "C")
+        if "+" in sec_str:
+            for part in sec_str.split("+"):
+                atom = part.strip()
+                if atom:
+                    days_by_cohort.setdefault(f"{batch_str}-{atom}", set()).add(r["day"])
 
     policy = config.get("committee_policy") if isinstance(config, dict) else None
     if isinstance(policy, dict):
@@ -1111,7 +1125,7 @@ def _rebuild_teacher_day_off_sheet(
 
     for r in rows:
         day = r["day"]
-        for raw_codes in (r.get("teacher_codes"), r.get("teacher_code")):
+        for raw_codes in (r.get("teacher_codes"), r.get("teachers"), r.get("teacher_code")):
             for code in teacher_codes(raw_codes):
                 teaching_days.setdefault(code, set()).add(day)
 

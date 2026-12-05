@@ -16,7 +16,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { motion, useReducedMotion } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -220,6 +220,8 @@ const BACK_LINK_BY_ORIGIN: Record<string, { label: string; to: string }> = {
   courses: { label: "Back to Courses", to: "/admin/timetable/courses" },
   batches: { label: "Back to Batches & Sections", to: "/admin/timetable/batches" },
   dashboard: { label: "Back to Dashboard", to: "/admin/dashboard" },
+  generate: { label: "Back to Generate Routine", to: "/admin/routine?tab=generate" },
+  workbench: { label: "Back to Workbench", to: "/admin/scheduling" },
 };
 
 export function AcademicTimetableMatrix({
@@ -271,6 +273,7 @@ export function AcademicTimetableMatrix({
   } = useRoutineOperationsStore();
 
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [entityFilter, setEntityFilter] = useState("");
   const [hoveredTeacherCode, setHoveredTeacherCode] = useState<string | null>(
     null,
@@ -410,7 +413,7 @@ export function AcademicTimetableMatrix({
 
   // Day counts computed before day filter so tabs show upfront counts
   const rowsAfterServiceAndSearch = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return activeSourceRows.filter((row) => {
       if (!includeServiceCourses && row.is_service) return false;
       if (entityFilter) {
@@ -444,7 +447,7 @@ export function AcademicTimetableMatrix({
         `${row.batch}-${row.section}`.toLowerCase().includes(q)
       );
     });
-  }, [activeSourceRows, entityFilter, includeServiceCourses, lens, searchQuery]);
+  }, [activeSourceRows, deferredSearchQuery, entityFilter, includeServiceCourses, lens]);
 
   const dayCounts = useMemo(() => {
     const map = new Map<string, number>();
