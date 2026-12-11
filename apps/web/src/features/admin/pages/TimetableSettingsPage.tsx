@@ -68,7 +68,7 @@ const COMMITTEE_POLICY_LEDGER: ReadonlyArray<{
   },
   {
     code: "R3",
-    rule: "Compact section schedules — no gaps of 2 consecutive periods between classes (1-slot gap acceptable).",
+    rule: "Compact section schedules — no more than 2 consecutive empty slots (Committee R3 default: max 1 empty slot).",
     pillar: "Batch & Section Structure",
   },
   {
@@ -83,7 +83,7 @@ const COMMITTEE_POLICY_LEDGER: ReadonlyArray<{
   },
   {
     code: "R6",
-    rule: "Category-based workload spread (Permanent: 4–5 working days; Adjunct: 2 crs <=2d, 3 crs 3–4d, 4+ crs 4–5d).",
+    rule: "Category-based workload spread (Permanent: 4–5 working days; Adjunct: 2 crs <=2d, 3 crs 3–4d, 4+ crs 4–5d) and max 5 classes/day per faculty.",
     pillar: "Faculty Availability & Workload",
   },
   {
@@ -137,7 +137,20 @@ const WEIGHT_LABELS: ReadonlyArray<{
   key: keyof SolverWeights;
   title: string;
   hint: string;
+  max?: number;
+  step?: number;
+  majorEvery?: number;
+  fallback?: number;
 }> = [
+  {
+    key: "friday_penalty",
+    title: "Minimize Friday Classes",
+    hint: "Strongly avoids placing classes on Friday whenever feasible, while keeping hard feasibility intact.",
+    max: 100,
+    step: 5,
+    majorEvery: 25,
+    fallback: 45,
+  },
   {
     key: "different_days",
     title: "Spread Across Different Days",
@@ -1361,6 +1374,88 @@ export function TimetableSettingsPage() {
                 </div>
               </section>
 
+              <section
+                data-testid="allow-theory-in-cse-labs-section"
+                className="ledger-card space-y-3 p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                      CSE Theory Overflow in CSE Labs
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                      Allow CSE theory courses to use remaining free slots in
+                      CSE computer labs strictly after all sessional/lab
+                      requirements are placed. Sessional/lab courses always get
+                      first priority and are never displaced.
+                    </p>
+                  </div>
+                  <Badge
+                    tone={draft.allow_theory_in_cse_labs ? "lab" : "neutral"}
+                    data-testid="allow-theory-in-cse-labs-status-badge"
+                  >
+                    {draft.allow_theory_in_cse_labs
+                      ? "Overflow Enabled"
+                      : "Classrooms Only"}
+                  </Badge>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="CSE Theory Overflow in CSE Labs"
+                  className="grid gap-3 md:grid-cols-2"
+                >
+                  {[
+                    {
+                      value: false,
+                      testId: "cse-lab-overflow-off-btn",
+                      title: "Classrooms Only (Default)",
+                      desc: "Keep all CSE theory classes strictly in general classrooms and gallery halls; reserve CSE labs exclusively for sessionals.",
+                    },
+                    {
+                      value: true,
+                      testId: "cse-lab-overflow-on-btn",
+                      title: "Allow Overflow into Free CSE Labs",
+                      desc: "Place all sessional/lab courses first, then allow CSE theory courses to use leftover free CSE lab slots when classrooms fill up.",
+                    },
+                  ].map((opt) => {
+                    const selected =
+                      Boolean(draft.allow_theory_in_cse_labs) === opt.value;
+                    return (
+                      <button
+                        key={String(opt.value)}
+                        type="button"
+                        data-testid={opt.testId}
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  allow_theory_in_cse_labs: opt.value,
+                                }
+                              : prev,
+                          )
+                        }
+                        className={cn(
+                          "rounded-[var(--r-control)] border p-3.5 text-left transition-colors",
+                          selected
+                            ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
+                        )}
+                      >
+                        <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                          {opt.title}
+                        </div>
+                        <p className="mt-1 text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                          {opt.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
               <section className="ledger-card space-y-3 p-5">
                 <div>
                   <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
@@ -1492,7 +1587,10 @@ export function TimetableSettingsPage() {
 
               <div className="grid gap-4 md:grid-cols-2">
                 {WEIGHT_LABELS.map((item) => {
-                  const val = draft.weights[item.key];
+                  const maxVal = item.max ?? 20;
+                  const stepVal = item.step ?? 1;
+                  const majorVal = item.majorEvery ?? 5;
+                  const val = draft.weights[item.key] ?? item.fallback ?? 0;
                   return (
                     <div
                       key={item.key}
@@ -1517,7 +1615,7 @@ export function TimetableSettingsPage() {
                         <div
                           className="h-full bg-[var(--accent-brand)] transition-[width] duration-150"
                           style={{
-                            width: `${Math.min(100, Math.round((val / 20) * 100))}%`,
+                            width: `${Math.min(100, Math.round((val / maxVal) * 100))}%`,
                           }}
                         />
                       </div>
@@ -1525,9 +1623,9 @@ export function TimetableSettingsPage() {
                         id={`weight-${item.key}`}
                         label={`${item.title} weight`}
                         min={0}
-                        max={20}
-                        step={1}
-                        majorEvery={5}
+                        max={maxVal}
+                        step={stepVal}
+                        majorEvery={majorVal}
                         value={val}
                         onChange={(next) => {
                           setDraft((prev) =>

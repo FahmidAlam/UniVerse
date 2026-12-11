@@ -12,6 +12,11 @@ import {
   createFall2026SampleRows,
   mapPublishedRoutinesToDistribution,
 } from "@/features/routine/store/distributionDraftStore";
+import { boardRowsToOfferingRows } from "@/features/admin/services/eligibilityService";
+import {
+  inferServiceOffering,
+  resolveBoardRowIsService,
+} from "@/features/routine/services/workbookCourseScanner";
 import type { RoutineRow } from "@/features/routine/types";
 
 function findZipEntryText(zipBytes: Uint8Array, entryName: string): string | null {
@@ -155,5 +160,64 @@ describe("OOXML Course Distribution .xlsx Synthesizer & Paste Parser", () => {
     expect(mapped[0]!.classesPerWeek).toBe(2);
     expect(mapped[0]!.totalClasses).toBe(28);
     expect(mapped[0]!.teacher).toBe("EBH");
+  });
+
+  it("self-heals poisoned isService=true on numeric CSE batches (including legacy 69.0) while preserving real external service rows", () => {
+    expect(inferServiceOffering("69.0", "A")).toBe(false);
+    expect(inferServiceOffering("69", "F+G")).toBe(false);
+    expect(inferServiceOffering("EEE", "A")).toBe(true);
+    expect(inferServiceOffering("5", "WD")).toBe(true);
+
+    // Self-heal poisoned legacy snapshot rows where numeric CSE batches had isService: true
+    expect(resolveBoardRowIsService("69", "A", true)).toBe(false);
+    expect(resolveBoardRowIsService("69.0", "A", true)).toBe(false);
+    expect(resolveBoardRowIsService("67", "F+G", true)).toBe(false);
+    // Preserve genuine service offerings
+    expect(resolveBoardRowIsService("EEE", "A", true)).toBe(true);
+    expect(resolveBoardRowIsService("5", "WD", true)).toBe(true);
+
+    const offeringRows = boardRowsToOfferingRows([
+      {
+        id: "dist-row-6-69.0-A-CSE-1101",
+        batch: "69.0",
+        section: "A",
+        sectionKey: "69-A",
+        courseCode: "CSE-1101",
+        courseTitle: "Introduction to Computing",
+        credit: 2,
+        conductingDept: "",
+        teacherRaw: "TNA",
+        teacherAcronyms: ["TNA"],
+        isService: true, // Poisoned legacy flag
+        students: null,
+        classesPerWeek: 1,
+      },
+      {
+        id: "dist-row-400-EEE-A-CSE-1101",
+        batch: "EEE",
+        section: "A",
+        sectionKey: "EEE-A",
+        courseCode: "CSE-1101",
+        courseTitle: "Introduction to Computing",
+        credit: 3,
+        conductingDept: "CSE",
+        teacherRaw: "TNA",
+        teacherAcronyms: ["TNA"],
+        isService: true, // Real external department service offering
+        students: 40,
+        classesPerWeek: 2,
+      },
+    ]);
+
+    expect(offeringRows[0]!.batch).toBe("69");
+    expect(offeringRows[0]!.isService).toBe(false);
+    expect(offeringRows[1]!.batch).toBe("EEE");
+    expect(offeringRows[1]!.isService).toBe(true);
+
+    const bytes = buildCourseDistributionXlsx(offeringRows, { termLabel: "Fall 2026" });
+    const sheetXml = findZipEntryText(bytes, "xl/worksheets/sheet1.xml") ?? "";
+    // Row 6 (CSE Batch 69 A) must emit Is Service = No, while Row 7 (EEE A) emits Yes
+    expect(sheetXml).toContain('<c r="M6" t="inlineStr"><is><t xml:space="preserve">No</t></is></c>');
+    expect(sheetXml).toContain('<c r="M7" t="inlineStr"><is><t xml:space="preserve">Yes</t></is></c>');
   });
 });

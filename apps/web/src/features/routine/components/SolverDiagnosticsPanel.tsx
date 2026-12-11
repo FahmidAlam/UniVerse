@@ -611,6 +611,48 @@ export function SolverDiagnosticsPanel({
             </div>
           </div>
 
+          {(soft.friday_classes ||
+            soft.max_faculty_daily_classes ||
+            soft.cse_lab_theory_overflow) && (
+            <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+              {soft.friday_classes && (
+                <div className="px-3.5 py-2.5">
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    Friday Load Minimization
+                  </div>
+                  <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+                    {soft.friday_classes.count} class(es) ({soft.friday_classes.pct}%)
+                  </div>
+                </div>
+              )}
+              {soft.max_faculty_daily_classes && (
+                <div className="px-3.5 py-2.5">
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    Peak Faculty Daily Load
+                  </div>
+                  <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+                    {soft.max_faculty_daily_classes.max_observed}
+                    {soft.max_faculty_daily_classes.cap !== null
+                      ? ` / ${soft.max_faculty_daily_classes.cap} max`
+                      : " classes/day"}
+                  </div>
+                </div>
+              )}
+              {soft.cse_lab_theory_overflow && (
+                <div className="px-3.5 py-2.5">
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    CSE Lab Theory Overflow
+                  </div>
+                  <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+                    {soft.cse_lab_theory_overflow.enabled
+                      ? `${soft.cse_lab_theory_overflow.overflow_classes} overflow class(es)`
+                      : "Disabled"}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {soft.r6_adjunct_workload && soft.r6_adjunct_workload.length > 0 && (
             <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5">
               <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">

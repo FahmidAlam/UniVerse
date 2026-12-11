@@ -20,6 +20,7 @@ import {
 } from "@/features/admin/services/facultyService";
 import {
   fetchRooms,
+  inferRoomPoolRole,
   isRoomExtendedSchemaLive,
   type TimetableRoomRecord,
 } from "@/features/admin/services/roomsService";
@@ -151,6 +152,7 @@ export function assembleEngineConfigFromRecords({
         physics_lab_course_codes: mergedPhysicsCodes,
         friday_jummah_period: fridayJummahPeriod,
         friday_no_p4: fridayJummahPeriod === 4,
+        allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
       }
     : {
         ...DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload,
@@ -170,6 +172,7 @@ export function assembleEngineConfigFromRecords({
         physics_lab_course_codes: mergedPhysicsCodes,
         friday_jummah_period: fridayJummahPeriod,
         friday_no_p4: fridayJummahPeriod === 4,
+        allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
       };
 
   const config: EngineConfigPayload = {
@@ -177,6 +180,7 @@ export function assembleEngineConfigFromRecords({
     break_col: periodLayout.breakCol,
     friday_jummah_period: fridayJummahPeriod,
     schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
+    allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
     rooms: activeRooms.map((r) => ({
       name: r.name,
       is_lab: r.is_lab,
@@ -186,7 +190,7 @@ export function assembleEngineConfigFromRecords({
         : {}),
       ...(includeGateCFields
         ? {
-            room_pool_role: r.room_pool_role ?? "general",
+            room_pool_role: inferRoomPoolRole(r),
             available_slots: [...(r.available_slots ?? [])],
           }
         : {}),
@@ -272,6 +276,7 @@ export function assembleEngineConfigFromRecords({
       friday_jummah_period: fridayJummahPeriod,
       service_scope: settings.service_scope,
       schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
+      allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
       weights: { ...settings.weights },
     },
   };

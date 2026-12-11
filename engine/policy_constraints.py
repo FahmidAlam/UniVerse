@@ -19,9 +19,12 @@ import domain
 from ingest import normalize_course_code
 from room_policy import (
     classify_lab_kind,
+    classify_room_pool_role,
     is_cse_course,
+    is_cse_theory_overflow_eligible,
     is_ecl_room,
     is_eee_course,
+    is_gallery_room,
     is_physics_lab_course,
     is_physics_lab_room,
     parse_room_pool_override,
@@ -68,6 +71,7 @@ class GridTopology:
     online_pidx: list[int]
     break_after_period: int | None
     day_teachable_pidx: dict[int, list[int]]
+    day_grid_pidx: dict[int, list[int]]
     pre_break_pidx: dict[int, list[int]]
     post_break_pidx: dict[int, list[int]]
     non_break_adj_pairs: dict[int, list[tuple[int, int]]]
@@ -126,6 +130,7 @@ def build_grid_topology(
     )
 
     day_teachable_pidx: dict[int, list[int]] = {}
+    day_grid_pidx: dict[int, list[int]] = {}
     pre_break_pidx: dict[int, list[int]] = {}
     post_break_pidx: dict[int, list[int]] = {}
     non_break_adj_pairs: dict[int, list[tuple[int, int]]] = {}
@@ -137,6 +142,7 @@ def build_grid_topology(
         base_seq = regular_pidx if regular_pidx else online_pidx
         seq = [p for p in base_seq if p not in day_blocked]
         day_teachable_pidx[di] = seq
+        day_grid_pidx[di] = list(base_seq)
 
         if break_pos is not None and regular_pidx:
             pre_set = set(regular_pidx[: break_pos + 1])
@@ -168,6 +174,7 @@ def build_grid_topology(
         online_pidx=online_pidx,
         break_after_period=resolved_break,
         day_teachable_pidx=day_teachable_pidx,
+        day_grid_pidx=day_grid_pidx,
         pre_break_pidx=pre_break_pidx,
         post_break_pidx=post_break_pidx,
         non_break_adj_pairs=non_break_adj_pairs,
@@ -245,8 +252,68 @@ def room_fits_students(room_name: str, students: int | None, cfg: dict[str, Any]
     return cap is None or int(students) <= int(cap)
 
 
-def resolved_room_pools(cfg: dict[str, Any]) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
-    """Return `(lab_rooms, ecl_rooms, phy_rooms, cse_rooms, theory_rooms)` with raw-config fallback."""
+DEFAULT_MAX_FACULTY_CLASSES_PER_DAY = 5
+DEFAULT_MAX_SECTION_INTERNAL_GAP = 2
+DEFAULT_FRIDAY_LOAD_PENALTY_WEIGHT = 45
+CSE_LAB_OVERFLOW_SOFT_PENALTY = 12
+
+
+def effective_max_faculty_classes_per_day(cfg: dict[str, Any]) -> int | None:
+    """Resolve hard per-faculty daily class cap (default 5; None/0 only if explicitly disabled)."""
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if "max_faculty_classes_per_day" in cfg:
+        raw = cfg.get("max_faculty_classes_per_day")
+        if raw is None:
+            return None
+        val = int(raw)
+        return val if val > 0 else None
+    if policy is not None:
+        val = int(getattr(policy, "max_faculty_classes_per_day", DEFAULT_MAX_FACULTY_CLASSES_PER_DAY))
+        return val if val > 0 else None
+    return DEFAULT_MAX_FACULTY_CLASSES_PER_DAY
+
+
+def effective_max_section_internal_gap(cfg: dict[str, Any]) -> int:
+    """Resolve hard section internal gap cap (always <= 2 consecutive empty slots)."""
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if policy is not None:
+        return min(DEFAULT_MAX_SECTION_INTERNAL_GAP, max(0, int(policy.max_section_internal_gap)))
+    raw = cfg.get("max_section_internal_gap")
+    if raw is None:
+        return DEFAULT_MAX_SECTION_INTERNAL_GAP
+    return min(DEFAULT_MAX_SECTION_INTERNAL_GAP, max(0, int(raw)))
+
+
+def effective_friday_penalty_weight(cfg: dict[str, Any]) -> int:
+    """Resolve soft per-class penalty for Friday placements (default 45; 0 disables)."""
+    if "friday_penalty_weight" in cfg and cfg["friday_penalty_weight"] is not None:
+        return max(0, int(cfg["friday_penalty_weight"]))
+    weights = cfg.get("weights") or {}
+    if isinstance(weights, dict) and "friday_penalty" in weights and weights["friday_penalty"] is not None:
+        return max(0, int(weights["friday_penalty"]))
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if policy is not None:
+        return max(0, int(getattr(policy, "friday_load_penalty_weight", DEFAULT_FRIDAY_LOAD_PENALTY_WEIGHT)))
+    return DEFAULT_FRIDAY_LOAD_PENALTY_WEIGHT
+
+
+def effective_allow_theory_in_cse_labs(cfg: dict[str, Any]) -> bool:
+    """True when CSE theory courses may overflow into remaining free CSE lab slots."""
+    if "allow_theory_in_cse_labs" in cfg:
+        return bool(cfg["allow_theory_in_cse_labs"])
+    if "pool_cse_labs_for_theory" in cfg:
+        return bool(cfg["pool_cse_labs_for_theory"])
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if policy is not None:
+        return bool(getattr(policy, "allow_theory_in_cse_labs", False))
+    return False
+
+
+def resolved_room_pools_detailed(cfg: dict[str, Any]) -> dict[str, list[str]]:
+    """Return unified room pools across all 5 room types + combined theory/lab pools.
+
+    Keys: 'general', 'gallery', 'cse_lab', 'ecl_lab', 'physics_lab', 'theory', 'lab'.
+    """
     aliases = cfg.get("room_aliases") or {}
     lab_rooms = list(cfg.get("lab_rooms") or [])
     theory_rooms = list(cfg.get("theory_rooms") or [])
@@ -257,8 +324,10 @@ def resolved_room_pools(cfg: dict[str, Any]) -> tuple[list[str], list[str], list
     else:
         ecl_rooms = [
             r for r in lab_rooms
-            if (str(room_meta.get(r, {}).get("room_pool_role") or "").lower() == "ecl_lab")
-            or (str(room_meta.get(r, {}).get("room_pool_role") or "general").lower() == "general" and is_ecl_room(r, aliases))
+            if classify_room_pool_role(
+                {**room_meta.get(r, {}), "name": r, "is_lab": room_meta.get(r, {}).get("is_lab", True)},
+                aliases,
+            ) == "ecl_lab"
         ]
     ecl_set = set(ecl_rooms)
 
@@ -267,7 +336,11 @@ def resolved_room_pools(cfg: dict[str, Any]) -> tuple[list[str], list[str], list
     else:
         phy_rooms = [
             r for r in lab_rooms
-            if r not in ecl_set and is_physics_lab_room(room_meta.get(r, r), aliases)
+            if r not in ecl_set
+            and classify_room_pool_role(
+                {**room_meta.get(r, {}), "name": r, "is_lab": room_meta.get(r, {}).get("is_lab", True)},
+                aliases,
+            ) == "physics_lab"
         ]
     phy_set = set(phy_rooms)
 
@@ -276,19 +349,63 @@ def resolved_room_pools(cfg: dict[str, Any]) -> tuple[list[str], list[str], list
     else:
         cse_rooms = [r for r in lab_rooms if r not in ecl_set and r not in phy_set]
 
-    return lab_rooms, ecl_rooms, phy_rooms, cse_rooms, theory_rooms
+    if cfg.get("gallery_rooms") is not None:
+        gallery_rooms = list(cfg["gallery_rooms"])
+    else:
+        gallery_rooms = [
+            r for r in theory_rooms
+            if classify_room_pool_role(
+                {**room_meta.get(r, {}), "name": r, "is_lab": False},
+                aliases,
+            ) == "gallery"
+        ]
+    gal_set = set(gallery_rooms)
+
+    if cfg.get("general_rooms") is not None:
+        general_rooms = list(cfg["general_rooms"])
+    else:
+        general_rooms = [r for r in theory_rooms if r not in gal_set]
+
+    # Ensure combined theory and lab lists stay complete & deduplicated in stable order
+    combined_theory = list(dict.fromkeys([*general_rooms, *gallery_rooms, *theory_rooms]))
+    combined_lab = list(dict.fromkeys([*cse_rooms, *ecl_rooms, *phy_rooms, *lab_rooms]))
+
+    return {
+        "general": general_rooms,
+        "gallery": gallery_rooms,
+        "cse_lab": cse_rooms,
+        "ecl_lab": ecl_rooms,
+        "physics_lab": phy_rooms,
+        "theory": combined_theory,
+        "lab": combined_lab,
+    }
+
+
+def resolved_room_pools(cfg: dict[str, Any]) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+    """Return `(lab_rooms, ecl_rooms, phy_rooms, cse_rooms, theory_rooms)` with unified pool fallback."""
+    pools = resolved_room_pools_detailed(cfg)
+    return (
+        pools["lab"],
+        pools["ecl_lab"],
+        pools["physics_lab"],
+        pools["cse_lab"],
+        pools["theory"],
+    )
 
 
 def offering_room_pool(
     offering: dict[str, Any],
     cfg: dict[str, Any],
     physics_codes: set[str],
+    *,
+    include_cse_lab_overflow: bool = False,
 ) -> tuple[list[str], str]:
     """Return `(eligible_room_names, pool_kind_label)` for an offering."""
     is_lab = bool(offering.get("is_lab"))
     code = str(offering.get("code") or "").strip().upper()
     dept = offering.get("course_dept")
-    lab_rooms, ecl_rooms, physics_rooms, cse_rooms, theory_rooms = resolved_room_pools(cfg)
+    override = parse_room_pool_override(offering.get("room_pool_override"))
+    pools = resolved_room_pools_detailed(cfg)
 
     if is_lab:
         lab_kind = classify_lab_kind(
@@ -296,14 +413,25 @@ def offering_room_pool(
             dept,
             physics_lab_course_codes=physics_codes,
             is_physics_lab=bool(offering.get("is_physics_lab")),
-            room_pool_override=offering.get("room_pool_override"),
+            room_pool_override=override,
         )
         if lab_kind == "physics":
-            return list(physics_rooms), "Physics lab"
+            return list(pools["physics_lab"]), "Physics lab"
         if lab_kind == "ecl":
-            return list(ecl_rooms), "ECL lab"
-        return (list(cse_rooms) if cse_rooms else list(lab_rooms)), "CSE lab"
-    return list(theory_rooms), "theory"
+            return list(pools["ecl_lab"]), "ECL lab"
+        return list(pools["cse_lab"]), "CSE lab"
+
+    if override == "gallery":
+        return list(pools["gallery"]), "Gallery"
+
+    base_theory = list(pools["theory"])
+    if (
+        include_cse_lab_overflow
+        and effective_allow_theory_in_cse_labs(cfg)
+        and is_cse_theory_overflow_eligible(code, dept, is_lab=False, room_pool_override=override)
+    ):
+        return base_theory + list(pools["cse_lab"]), "theory (+CSE lab overflow)"
+    return base_theory, "theory"
 
 
 def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
@@ -348,7 +476,7 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
 
         if explicit_pool is not None:
             o["room_pool_override"] = explicit_pool
-            if explicit_pool == "theory":
+            if explicit_pool in ("theory", "gallery"):
                 o["is_lab"] = False
                 o["is_physics_lab"] = False
             elif explicit_pool == "physics_lab":
@@ -370,7 +498,7 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                 changed = True
 
         if (
-            o.get("room_pool_override") not in ("theory", "cse_lab", "ecl_lab")
+            o.get("room_pool_override") not in ("theory", "gallery", "cse_lab", "ecl_lab")
             and is_physics_lab_course(code, physics_codes)
         ):
             o["is_physics_lab"] = True
@@ -940,7 +1068,12 @@ def session_slot_allowed_by_teachers_and_rooms(
         return True
 
     # Enforce room-level window & headcount availability when rooms are configured
-    pool, _ = offering_room_pool(offering, cfg, physics_codes)
+    pool, _ = offering_room_pool(
+        offering,
+        cfg,
+        physics_codes,
+        include_cse_lab_overflow=True,
+    )
     if pool:
         students = offering.get("students")
         if not any(
@@ -995,80 +1128,133 @@ def add_policy_constraints(
     r13_pair_vars: dict[tuple[int, int, int, int], cp_model.IntVar] = {}
     early_conflicts: list[dict[str, Any]] = []
 
-    # Build room-pool open count per (di, p) for physics/theory/lab capacity
-    lab_rooms, ecl_rooms, physics_rooms, cse_rooms, theory_rooms = resolved_room_pools(cfg)
-    ecl_set = set(ecl_rooms)
-    phy_set = set(physics_rooms)
-    general_lab_rooms = [r for r in lab_rooms if r not in ecl_set and r not in phy_set]
+    # Build unified room-pool open counts per (di, p) across all 5 room types
+    pools = resolved_room_pools_detailed(cfg)
+    lab_rooms = pools["lab"]
+    ecl_rooms = pools["ecl_lab"]
+    physics_rooms = pools["physics_lab"]
+    cse_rooms = pools["cse_lab"]
+    general_rooms = pools["general"]
+    gallery_rooms = pools["gallery"]
+    theory_rooms = pools["theory"]
+    allow_cse_lab_overflow = effective_allow_theory_in_cse_labs(cfg)
 
     for di, dname in enumerate(days):
         for p in pidx:
             open_lab = sum(1 for r in lab_rooms if room_is_open_at(r, dname, p, pmeta, cfg))
             open_th = sum(1 for r in theory_rooms if room_is_open_at(r, dname, p, pmeta, cfg))
+            open_gallery = sum(1 for r in gallery_rooms if room_is_open_at(r, dname, p, pmeta, cfg))
             open_ecl = sum(1 for r in ecl_rooms if room_is_open_at(r, dname, p, pmeta, cfg))
-            open_cse = sum(1 for r in cse_rooms if room_is_open_at(r, dname, p, pmeta, cfg))
+            open_cse_rooms = [r for r in cse_rooms if room_is_open_at(r, dname, p, pmeta, cfg)]
+            open_cse = len(open_cse_rooms)
             open_phy = sum(1 for r in physics_rooms if room_is_open_at(r, dname, p, pmeta, cfg))
-            open_general_lab = sum(
-                1 for r in general_lab_rooms if room_is_open_at(r, dname, p, pmeta, cfg)
-            )
 
-            lab_terms = [
-                x[(s["sid"], di, p)]
-                for s in sessions
-                if s["is_lab"]
-                and not is_teacher_busy_only_session(s, cfg)
-                and (s["sid"], di, p) in x
-            ]
-            th_terms = [
-                x[(s["sid"], di, p)]
-                for s in sessions
-                if not s["is_lab"]
-                and not is_teacher_busy_only_session(s, cfg)
-                and (s["sid"], di, p) in x
-            ]
-            if lab_terms:
-                model.Add(sum(lab_terms) <= open_lab)
-            if th_terms:
-                model.Add(sum(th_terms) <= open_th)
-
+            lab_terms = []
             eee_terms = []
             cse_terms = []
             phy_terms = []
-            non_special_lab_terms = []
+            gallery_only_terms = []
+            strict_theory_terms = []
+            cse_theory_overflow_terms = []
+
             for s in sessions:
-                if (
-                    not s["is_lab"]
-                    or is_teacher_busy_only_session(s, cfg)
-                    or (s["sid"], di, p) not in x
-                ):
+                if is_teacher_busy_only_session(s, cfg) or (s["sid"], di, p) not in x:
                     continue
                 off = offering_of.get(s["oid"]) or {}
-                kind = classify_lab_kind(
-                    s["code"],
-                    off.get("course_dept"),
-                    physics_lab_course_codes=physics_codes,
-                    is_physics_lab=bool(off.get("is_physics_lab")),
-                    room_pool_override=off.get("room_pool_override"),
-                )
                 var = x[(s["sid"], di, p)]
-                if kind == "physics":
-                    phy_terms.append(var)
-                elif kind == "ecl":
-                    eee_terms.append(var)
-                elif kind == "cse":
-                    cse_terms.append(var)
-                    non_special_lab_terms.append(var)
+                if s["is_lab"]:
+                    lab_terms.append(var)
+                    kind = classify_lab_kind(
+                        s["code"],
+                        off.get("course_dept"),
+                        physics_lab_course_codes=physics_codes,
+                        is_physics_lab=bool(off.get("is_physics_lab")),
+                        room_pool_override=off.get("room_pool_override"),
+                    )
+                    if kind == "physics":
+                        phy_terms.append(var)
+                    elif kind == "ecl":
+                        eee_terms.append(var)
+                    else:
+                        cse_terms.append(var)
                 else:
-                    non_special_lab_terms.append(var)
+                    override = parse_room_pool_override(off.get("room_pool_override"))
+                    if override == "gallery":
+                        gallery_only_terms.append(var)
+                        strict_theory_terms.append(var)
+                    elif (
+                        allow_cse_lab_overflow
+                        and open_cse > 0
+                        and is_cse_theory_overflow_eligible(
+                            s["code"],
+                            off.get("course_dept"),
+                            is_lab=False,
+                            room_pool_override=override,
+                        )
+                        and any(
+                            room_fits_students(r, off.get("students"), cfg)
+                            for r in open_cse_rooms
+                        )
+                    ):
+                        cse_theory_overflow_terms.append(var)
+                    else:
+                        strict_theory_terms.append(var)
 
+            if lab_terms:
+                model.Add(sum(lab_terms) <= open_lab)
             if eee_terms:
                 model.Add(sum(eee_terms) <= open_ecl)
             if cse_terms:
                 model.Add(sum(cse_terms) <= open_cse)
             if phy_terms:
                 model.Add(sum(phy_terms) <= open_phy)
-            if non_special_lab_terms and general_lab_rooms:
-                model.Add(sum(non_special_lab_terms) <= open_general_lab)
+            if gallery_only_terms:
+                model.Add(sum(gallery_only_terms) <= open_gallery)
+
+            all_theory_terms = strict_theory_terms + cse_theory_overflow_terms
+            if allow_cse_lab_overflow:
+                # Non-CSE theory, gallery-only, and oversized CSE theory never enter CSE labs.
+                if strict_theory_terms:
+                    model.Add(sum(strict_theory_terms) <= open_th)
+                # Strict sessional priority: cse_terms <= open_cse AND combined <= open_cse + open_th,
+                # so CSE theory only occupies remaining free CSE lab slots after all CSE labs are placed.
+                combined_cse_and_theory = cse_terms + all_theory_terms
+                if combined_cse_and_theory:
+                    model.Add(sum(combined_cse_and_theory) <= open_cse + open_th)
+                # Soft penalty on theory spillover into CSE labs so normal/gallery rooms fill first.
+                if cse_theory_overflow_terms and open_cse > 0:
+                    ov = model.NewIntVar(0, open_cse, f"cse_lab_ov_{di}_{p}")
+                    model.Add(ov >= sum(all_theory_terms) - open_th)
+                    penalties.append(CSE_LAB_OVERFLOW_SOFT_PENALTY * ov)
+            else:
+                if all_theory_terms:
+                    model.Add(sum(all_theory_terms) <= open_th)
+
+    # ── Minimize Friday Classes (strong soft penalty; never breaks feasibility)
+    friday_penalty = effective_friday_penalty_weight(cfg)
+    if friday_penalty > 0:
+        for di, dname in enumerate(days):
+            if str(dname).strip().casefold() != "friday":
+                continue
+            for s in sessions:
+                for p in pidx:
+                    slot_var = x.get((s["sid"], di, p))
+                    if slot_var is not None:
+                        penalties.append(friday_penalty * slot_var)
+
+    # ── Per-Faculty Daily Class Cap (hard <= 5 classes/day across all sessions)
+    max_faculty_daily = effective_max_faculty_classes_per_day(cfg)
+    if max_faculty_daily is not None:
+        for t, t_sessions in by_teacher.items():
+            for di in range(len(days)):
+                day_terms = [
+                    teacher_slot_var(s, t, di, p)
+                    for s in t_sessions
+                    for p in pidx
+                    if teacher_slot_var(s, t, di, p) is not None
+                ]
+                if len(day_terms) > max_faculty_daily:
+                    model.Add(sum(day_terms) <= max_faculty_daily)
 
     # ── R8: Individual faculty preferred slots (Tiered soft objective) ───────
     elig = cfg.get("eligibility") or {}
@@ -1121,7 +1307,7 @@ def add_policy_constraints(
             continue
         gap_forbid = sust_max_gap + 1
         for di in range(len(days)):
-            seq = topology.day_teachable_pidx.get(di, [])
+            seq = topology.day_grid_pidx.get(di, [])
             if len(seq) >= gap_forbid + 2:
                 occ = []
                 for p in seq:
@@ -1202,7 +1388,10 @@ def add_policy_constraints(
                     for p in pidx
                     if teacher_slot_var(s, t, di, p) is not None
                 }
-                per_day_slot_caps.append(len(distinct_periods))
+                day_cap = len(distinct_periods)
+                if max_faculty_daily is not None:
+                    day_cap = min(day_cap, max_faculty_daily)
+                per_day_slot_caps.append(day_cap)
             per_day_slot_caps.sort(reverse=True)
             max_5day_cap = sum(per_day_slot_caps[:max_teach_days])
             is_dynamic_candidate = any(
@@ -1246,6 +1435,65 @@ def add_policy_constraints(
                 day_off_map[di] = t_off
             model.Add(sum(day_off_map.values()) == 2)
             hybrid_off_day_vars[tu] = day_off_map
+
+    # ── Section Gap Integrity (ALWAYS active; never > 2 consecutive empty slots)
+    # Uses full chronologically ordered daily grid (`day_grid_pidx`) so blocked
+    # slots (such as Friday Jummah) count honestly as elapsed empty class periods.
+    gap_cohorts: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for s in sessions:
+        if s.get("is_service"):
+            continue
+        for grp in atomic_groups(s["batch"], s["section"]):
+            gap_cohorts[grp].append(s)
+
+    max_sec_gap = effective_max_section_internal_gap(cfg)
+    gap_forbid_sec = max_sec_gap + 1
+    for sec, sec_sessions in gap_cohorts.items():
+        for di in range(len(days)):
+            seq = topology.day_grid_pidx.get(di, [])
+            if len(seq) < 3:
+                continue
+            occ = []
+            for p in seq:
+                terms = [x[(s["sid"], di, p)] for s in sec_sessions if (s["sid"], di, p) in x]
+                if terms:
+                    v = model.NewBoolVar(f"s_occ_{sec[0]}_{sec[1]}_{di}_{p}")
+                    model.Add(v == sum(terms))
+                    occ.append(v)
+                else:
+                    occ.append(None)
+
+            for i in range(len(seq)):
+                if occ[i] is None:
+                    continue
+                for j in range(i + gap_forbid_sec + 1, len(seq)):
+                    if occ[j] is None:
+                        continue
+                    for k in range(i + 1, j - gap_forbid_sec + 1):
+                        window = [occ[idx] for idx in range(k, k + gap_forbid_sec) if occ[idx] is not None]
+                        model.Add(occ[i] + occ[j] - sum(window) <= 1)
+
+            # Soft penalty for 1-slot internal hole when 1-slot holes are permitted
+            if max_sec_gap >= 1:
+                for i in range(len(seq) - 2):
+                    if occ[i] is None or occ[i + 2] is None:
+                        continue
+                    hole = model.NewBoolVar(f"hole1_{sec[0]}_{sec[1]}_{di}_{i}")
+                    mid = occ[i + 1] if occ[i + 1] is not None else 0
+                    model.Add(hole >= occ[i] + occ[i + 2] - mid - 1)
+                    penalties.append(2 * hole)
+
+            # Soft penalty for 2-slot internal hole when max_sec_gap == 2 (baseline mode)
+            if max_sec_gap >= 2 and len(seq) >= 4:
+                for i in range(len(seq) - 3):
+                    if occ[i] is None or occ[i + 3] is None:
+                        continue
+                    hole2 = model.NewBoolVar(f"hole2_{sec[0]}_{sec[1]}_{di}_{i}")
+                    mid_sum = (occ[i + 1] if occ[i + 1] is not None else 0) + (
+                        occ[i + 2] if occ[i + 2] is not None else 0
+                    )
+                    model.Add(hole2 >= occ[i] + occ[i + 3] - mid_sum - 1)
+                    penalties.append(4 * hole2)
 
     if policy is None:
         return {
@@ -1327,42 +1575,7 @@ def add_policy_constraints(
             model.AddMinEquality(mn, off_vars)
             model.Add(mx - mn <= policy.batch_max_off_day_spread)
 
-    # ── R3: Section compactness (forbid >= max_section_internal_gap + 1 consecutive holes)
-    gap_forbid_sec = policy.max_section_internal_gap + 1
-    for sec, sec_sessions in non_service_by_cohort.items():
-        for di in range(len(days)):
-            seq = topology.day_teachable_pidx.get(di, [])
-            if len(seq) < 3:
-                continue
-            occ = []
-            for p in seq:
-                terms = [x[(s["sid"], di, p)] for s in sec_sessions if (s["sid"], di, p) in x]
-                if terms:
-                    v = model.NewBoolVar(f"s_occ_{sec[0]}_{sec[1]}_{di}_{p}")
-                    model.Add(v == sum(terms))
-                    occ.append(v)
-                else:
-                    occ.append(None)
-
-            for i in range(len(seq)):
-                if occ[i] is None:
-                    continue
-                for j in range(i + gap_forbid_sec + 1, len(seq)):
-                    if occ[j] is None:
-                        continue
-                    for k in range(i + 1, j - gap_forbid_sec + 1):
-                        window = [occ[idx] for idx in range(k, k + gap_forbid_sec) if occ[idx] is not None]
-                        model.Add(occ[i] + occ[j] - sum(window) <= 1)
-
-            # Soft penalty for 1-slot internal hole when 1-slot holes are permitted
-            if policy.max_section_internal_gap >= 1:
-                for i in range(len(seq) - 2):
-                    if occ[i] is None or occ[i + 2] is None:
-                        continue
-                    hole = model.NewBoolVar(f"hole1_{sec[0]}_{sec[1]}_{di}_{i}")
-                    mid = occ[i + 1] if occ[i + 1] is not None else 0
-                    model.Add(hole >= occ[i] + occ[i + 2] - mid - 1)
-                    penalties.append(2 * hole)
+    # (R3 section gap integrity is enforced universally above via `gap_cohorts` & `day_grid_pidx`)
 
     # ── R6 (D4): Adjunct distinct-course workload span ─────────────────────
     adjunct_info: dict[str, dict[str, Any]] = {}
@@ -1496,11 +1709,22 @@ def add_policy_constraints(
                 for p_a, p_b in topology.non_break_adj_pairs.get(di, []):
                     if (di, p_a) not in s0_slots or (di, p_b) not in s1_slots:
                         continue
+                    r13_rooms = (
+                        list(theory_rooms) + list(cse_rooms)
+                        if allow_cse_lab_overflow
+                        and is_cse_theory_overflow_eligible(
+                            code,
+                            dept,
+                            is_lab=False,
+                            room_pool_override=o.get("room_pool_override"),
+                        )
+                        else list(theory_rooms)
+                    )
                     has_common_room = any(
                         room_is_open_at(r, dname, p_a, pmeta, cfg)
                         and room_is_open_at(r, dname, p_b, pmeta, cfg)
                         and room_fits_students(r, students, cfg)
-                        for r in theory_rooms
+                        for r in r13_rooms
                     )
                     if not has_common_room:
                         continue
@@ -1609,7 +1833,7 @@ def diagnose_infeasibility(
     def _teachers_of(s: dict[str, Any]) -> list[str]:
         return s.get("teachers") or ([s["teacher"]] if s.get("teacher") else [])
 
-    # 1. Proven teacher pigeonhole deficit
+    # 1. Proven teacher pigeonhole deficit & max-5/day faculty daily cap deficit
     t_load: dict[str, int] = defaultdict(int)
     t_cap: dict[str, set[tuple[int, int]]] = defaultdict(set)
     for s in sessions:
@@ -1622,6 +1846,7 @@ def diagnose_infeasibility(
         key=lambda r: r[1] - r[2],
         reverse=True,
     )
+    over_teacher_set = {t for t, _, _ in over_teachers}
     for t, need, cap in over_teachers[:5]:
         prof = (cfg.get("teacher_profiles") or {}).get(str(t).strip().upper()) or {}
         rule = "R5" if prof.get("employment_type") == "guest" else "R7"
@@ -1635,6 +1860,49 @@ def diagnose_infeasibility(
                 proven=True,
             )
         )
+
+    max_faculty_daily = effective_max_faculty_classes_per_day(cfg)
+    policy_obj: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if max_faculty_daily is not None:
+        daily_cap_over: list[tuple[str, int, int, int]] = []
+        for t, need in sorted(t_load.items()):
+            if t in over_teacher_set:
+                continue
+            per_day_counts: dict[int, int] = defaultdict(int)
+            for di, _p in t_cap[t]:
+                per_day_counts[di] += 1
+            active_days = len(per_day_counts)
+            day_caps = sorted(
+                (min(cnt, max_faculty_daily) for cnt in per_day_counts.values()),
+                reverse=True,
+            )
+            prof = (cfg.get("teacher_profiles") or {}).get(str(t).strip().upper()) or {}
+            emp = str(prof.get("employment_type") or "permanent").strip().lower()
+            declared_off = [d for d in (prof.get("off_days") or ()) if d in days]
+            max_teach_days = active_days
+            if emp == "permanent" and len(days) >= 5 and (policy_obj is not None or prof.get("explicit_employment_type")):
+                req_off = 3 if (len(declared_off) == 3 and prof.get("allow_three_off_days")) else 2
+                max_teach_days = min(active_days, max(0, len(days) - req_off))
+            effective_cap = sum(day_caps[:max_teach_days])
+            if need > effective_cap:
+                daily_cap_over.append((t, need, effective_cap, max_teach_days))
+
+        daily_cap_over.sort(key=lambda item: item[1] - item[2], reverse=True)
+        for t, need, eff_cap, eff_days in daily_cap_over[:5]:
+            conflicts.append(
+                make_conflict(
+                    rule="FACULTY_DAILY_CAP",
+                    code="faculty_daily_cap_exceeded",
+                    entity_type="faculty",
+                    entity_id=t,
+                    message=(
+                        f"Teacher {t} has {need} weekly session(s), which exceeds the max "
+                        f"{max_faculty_daily} classes/day cap across {eff_days} available teaching "
+                        f"day(s) (maximum capacity: {eff_cap} sessions). Reduce load or open another day."
+                    ),
+                    proven=True,
+                )
+            )
 
     # 2. Proven atomic section pigeonhole deficit
     sec_load: dict[tuple[str, str], int] = defaultdict(int)
@@ -1658,8 +1926,14 @@ def diagnose_infeasibility(
                 )
             )
 
-    # 3. Proven room pool deficit (R10/R11/R14)
-    lab_rooms, ecl_rooms, phy_rooms, cse_rooms, theory_rooms = resolved_room_pools(cfg)
+    # 3. Proven room pool deficit across all 5 room types (R10/R11/R14)
+    pools = resolved_room_pools_detailed(cfg)
+    ecl_rooms = pools["ecl_lab"]
+    phy_rooms = pools["physics_lab"]
+    cse_rooms = pools["cse_lab"]
+    gallery_rooms = pools["gallery"]
+    theory_rooms = pools["theory"]
+    allow_overflow = effective_allow_theory_in_cse_labs(cfg)
 
     def _pool_cap(pool: list[str]) -> int:
         return sum(
@@ -1671,20 +1945,33 @@ def diagnose_infeasibility(
             and room_is_open_at(r, dname, p, pmeta, cfg)
         )
 
-    eee_labs = [
-        s for s in sessions
-        if s["is_lab"]
-        and not is_physics_lab_course(s["code"], physics_codes)
-        and is_eee_course(s["code"], (offering_of.get(s["oid"]) or {}).get("course_dept"))
-    ]
-    cse_labs = [
-        s for s in sessions
-        if s["is_lab"]
-        and not is_physics_lab_course(s["code"], physics_codes)
-        and is_cse_course(s["code"], (offering_of.get(s["oid"]) or {}).get("course_dept"))
-    ]
-    phy_labs = [s for s in sessions if s["is_lab"] and is_physics_lab_course(s["code"], physics_codes)]
-    th_sess = [s for s in sessions if not s["is_lab"]]
+    eee_labs = []
+    cse_labs = []
+    phy_labs = []
+    gallery_only = []
+    th_sess = []
+    for s in sessions:
+        if is_teacher_busy_only_session(s, cfg):
+            continue
+        off = offering_of.get(s["oid"]) or {}
+        if s["is_lab"]:
+            kind = classify_lab_kind(
+                s["code"],
+                off.get("course_dept"),
+                physics_lab_course_codes=physics_codes,
+                is_physics_lab=bool(off.get("is_physics_lab")),
+                room_pool_override=off.get("room_pool_override"),
+            )
+            if kind == "physics":
+                phy_labs.append(s)
+            elif kind == "ecl":
+                eee_labs.append(s)
+            else:
+                cse_labs.append(s)
+        else:
+            if parse_room_pool_override(off.get("room_pool_override")) == "gallery":
+                gallery_only.append(s)
+            th_sess.append(s)
 
     if eee_labs and (not ecl_rooms or len(eee_labs) > _pool_cap(ecl_rooms)):
         conflicts.append(
@@ -1729,7 +2016,28 @@ def diagnose_infeasibility(
                 proven=True,
             )
         )
-    if th_sess and (not theory_rooms or len(th_sess) > _pool_cap(theory_rooms)):
+    if gallery_only and (not gallery_rooms or len(gallery_only) > _pool_cap(gallery_rooms)):
+        conflicts.append(
+            make_conflict(
+                rule="R14",
+                code="gallery_room_capacity_deficit",
+                entity_type="room",
+                entity_id=", ".join(gallery_rooms) or "GALLERY",
+                message=(
+                    "No gallery rooms are configured or available for gallery-assigned courses."
+                    if not gallery_rooms
+                    else f"Gallery-assigned courses need {len(gallery_only)} weekly slot(s), exceeding gallery room capacity ({_pool_cap(gallery_rooms)})."
+                ),
+                proven=True,
+            )
+        )
+    effective_th_cap = _pool_cap(theory_rooms) + (
+        max(0, _pool_cap(cse_rooms) - len(cse_labs)) if allow_overflow else 0
+    )
+    if th_sess and (
+        (not theory_rooms and not (allow_overflow and cse_rooms))
+        or len(th_sess) > effective_th_cap
+    ):
         conflicts.append(
             make_conflict(
                 rule="R14",
@@ -1738,8 +2046,8 @@ def diagnose_infeasibility(
                 entity_id=", ".join(theory_rooms[:4]) or "THEORY",
                 message=(
                     "No theory rooms are configured or available for scheduled theory courses."
-                    if not theory_rooms
-                    else f"Theory courses need {len(th_sess)} weekly slot(s), exceeding theory room capacity ({_pool_cap(theory_rooms)})."
+                    if not theory_rooms and not (allow_overflow and cse_rooms)
+                    else f"Theory courses need {len(th_sess)} weekly slot(s), exceeding available theory room capacity ({effective_th_cap})."
                 ),
                 proven=True,
             )
@@ -1856,34 +2164,61 @@ def validate_policy_compliance(
                 {},
             )
             avail = meta.get("available_slots") or ()
+            room_role = classify_room_pool_role(meta or room, aliases)
             if pidx_val is not None and avail:
                 if not any(slot_within_window(w, dname, pidx_val, pm) for w in avail):
-                    rule_key = (
-                        "r11_physics_lab_violations"
-                        if is_physics_lab_room(meta or room, aliases)
-                        else "r10_ecl_window_violations"
-                    )
+                    if room_role == "physics_lab":
+                        rule_key = "r11_physics_lab_violations"
+                    elif room_role == "ecl_lab":
+                        rule_key = "r10_ecl_window_violations"
+                    else:
+                        rule_key = "r14_room_window_violations"
                     _record_violation(
                         rule_key,
-                        {"room": room, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
+                        {"room": room, "room_pool_role": room_role, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
                     )
             if r.get("is_lab") and (
                 is_physics_lab_course(r["subject_code"], physics_codes) or offering.get("is_physics_lab")
             ):
-                if not is_physics_lab_room(meta or room, aliases):
+                if room_role != "physics_lab":
                     _record_violation(
                         "r11_physics_lab_violations",
                         {"room": room, "code": r["subject_code"], "cohort": cohort, "reason": "Must use physics_lab room"},
                     )
 
-    # ── R9 SUST Adjunct hard max gap check ─────────────────────────────────
+    # ── Per-Faculty Daily Class Cap (hard <= 5 classes/day) & R9 SUST gap ──
+    max_faculty_daily = effective_max_faculty_classes_per_day(cfg)
     sust_max_gap = policy.sust_adjunct_max_gap if policy is not None else 2
     by_teacher_day: dict[tuple[str, str], set[int]] = defaultdict(set)
+    teacher_day_row_count: dict[tuple[str, str], int] = defaultdict(int)
     for r in all_rows:
         if r.get("period") is None:
             continue
         for t in (r.get("teachers") or ([r["teacher_code"]] if r.get("teacher_code") else [])):
-            by_teacher_day[(str(t).strip().upper(), str(r["day"]))].add(int(r["period"]))
+            tu = str(t).strip().upper()
+            if not tu:
+                continue
+            by_teacher_day[(tu, str(r["day"]))].add(int(r["period"]))
+            teacher_day_row_count[(tu, str(r["day"]))] += 1
+
+    max_faculty_daily_observed = 0
+    teachers_at_cap: set[str] = set()
+    for (tu, dname), cnt in sorted(teacher_day_row_count.items()):
+        if cnt > max_faculty_daily_observed:
+            max_faculty_daily_observed = cnt
+        if max_faculty_daily is not None:
+            if cnt == max_faculty_daily:
+                teachers_at_cap.add(tu)
+            elif cnt > max_faculty_daily:
+                _record_violation(
+                    "faculty_daily_cap_violations",
+                    {
+                        "teacher": tu,
+                        "day": dname,
+                        "classes": cnt,
+                        "max_allowed": max_faculty_daily,
+                    },
+                )
 
     day_idx_map = {d: i for i, d in enumerate(days)}
     sust_split_days = 0
@@ -1896,7 +2231,7 @@ def validate_policy_compliance(
             used = by_teacher_day.get((tu, dname), set())
             if len(used) < 2:
                 continue
-            seq = topology.day_teachable_pidx.get(di, [])
+            seq = topology.day_grid_pidx.get(di, [])
             positions = [seq.index(p) for p in used if p in seq]
             if len(positions) >= 2:
                 lo, hi = min(positions), max(positions)
@@ -1978,11 +2313,48 @@ def validate_policy_compliance(
             }
         )
 
-    # ── Committee Policy Mode hard checks (R1, R2, R3, R12, R13) ───────────
+    # ── Universal Section Gap Integrity Check (ALWAYS active; <= 2 empty slots)
     r12_paired = 0
     r12_total = 0
     r3_single_holes = 0
+    section_max_gap_observed = 0
+    max_sec_gap_allowed = effective_max_section_internal_gap(cfg)
 
+    all_sec_day_periods: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    for r in all_rows:
+        if r.get("is_service") or r.get("period") is None:
+            continue
+        for grp in atomic_groups(r["batch"], r["section"]):
+            all_sec_day_periods[grp][str(r["day"])].append(int(r["period"]))
+
+    for sec, day_map in sorted(all_sec_day_periods.items()):
+        sec_label = f"{sec[0]}-{sec[1]}" if sec[1] else sec[0]
+        for dname, plist in day_map.items():
+            di = day_idx_map.get(dname)
+            if di is None or len(plist) < 2:
+                continue
+            seq = topology.day_grid_pidx.get(di, [])
+            used = set(plist)
+            positions = [seq.index(p) for p in used if p in seq]
+            if len(positions) >= 2:
+                lo, hi = min(positions), max(positions)
+                run = 0
+                for pos in range(lo, hi + 1):
+                    if seq[pos] not in used:
+                        run += 1
+                    else:
+                        if run > section_max_gap_observed:
+                            section_max_gap_observed = run
+                        if run == 1:
+                            r3_single_holes += 1
+                        if run > max_sec_gap_allowed:
+                            _record_violation(
+                                "r3_section_gap_violations",
+                                {"section": sec_label, "day": dname, "gap_slots": run, "max_allowed": max_sec_gap_allowed},
+                            )
+                        run = 0
+
+    # ── Committee Policy Mode hard checks (R1, R2, R12, R13) ───────────────
     if policy is not None:
         # Build atomic section day->periods & active days
         sec_day_periods: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
@@ -2026,30 +2398,6 @@ def validate_policy_compliance(
                         "r1_section_weekend_violations",
                         {"section": f"{sec[0]}-{sec[1]}", "expected_override": sorted(ov), "free_days": free_days},
                     )
-
-            # R3: internal gap <= max_section_internal_gap
-            for dname, plist in day_map.items():
-                di = day_idx_map.get(dname)
-                if di is None or len(plist) < 2:
-                    continue
-                seq = topology.day_teachable_pidx.get(di, [])
-                used = set(plist)
-                positions = [seq.index(p) for p in used if p in seq]
-                if len(positions) >= 2:
-                    lo, hi = min(positions), max(positions)
-                    run = 0
-                    for pos in range(lo, hi + 1):
-                        if seq[pos] not in used:
-                            run += 1
-                        else:
-                            if run == 1:
-                                r3_single_holes += 1
-                            if run > policy.max_section_internal_gap:
-                                _record_violation(
-                                    "r3_section_gap_violations",
-                                    {"section": f"{sec[0]}-{sec[1]}", "day": dname, "gap_slots": run, "max_allowed": policy.max_section_internal_gap},
-                                )
-                            run = 0
 
         if len(days) == 7:
             batch_secs: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -2220,6 +2568,19 @@ def validate_policy_compliance(
             }
         )
 
+    # ── Friday load & CSE lab theory overflow soft metrics ───────────────────
+    friday_count = sum(1 for r in all_rows if str(r.get("day") or "").strip().casefold() == "friday")
+    total_classes_count = len(all_rows)
+    pools_detailed = resolved_room_pools_detailed(cfg)
+    cse_lab_keys = {room_key(rn, aliases) for rn in pools_detailed["cse_lab"]}
+    overflow_rows = [
+        r for r in all_rows
+        if not r.get("is_lab")
+        and r.get("room")
+        and r["room"] not in ("TBA", TEACHER_BUSY_ONLY_ROOM)
+        and room_key(r["room"], aliases) in cse_lab_keys
+    ]
+
     total_policy_violations = sum(violations.values())
     soft_metrics = {
         "r8_faculty_preferences": {
@@ -2238,6 +2599,25 @@ def validate_policy_compliance(
         },
         "r6_adjunct_workload": adjunct_metrics,
         "r3_single_slot_holes": r3_single_holes,
+        "section_max_internal_gap": {
+            "max_observed": section_max_gap_observed,
+            "cap": max_sec_gap_allowed,
+        },
+        "friday_classes": {
+            "count": friday_count,
+            "total_classes": total_classes_count,
+            "pct": round((friday_count / total_classes_count) * 100.0, 1) if total_classes_count else 0.0,
+        },
+        "max_faculty_daily_classes": {
+            "max_observed": max_faculty_daily_observed,
+            "cap": max_faculty_daily,
+            "teachers_at_cap": sorted(teachers_at_cap),
+        },
+        "cse_lab_theory_overflow": {
+            "enabled": effective_allow_theory_in_cse_labs(cfg),
+            "overflow_classes": len(overflow_rows),
+            "rooms_used": sorted({str(r["room"]) for r in overflow_rows}),
+        },
         "resolved_faculty_off_days": resolved_faculty_off_days,
     }
 

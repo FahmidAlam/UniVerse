@@ -10,6 +10,7 @@ export const SETTINGS_SELECT_COLUMNS =
   "id, semester_label, working_days, periods, weeks_in_term, fixed_sessions_per_week, friday_no_p4, blocked_periods, online_periods, allow_online_periods, excluded_periods, semester_map, service_scope, weights";
 export const SETTINGS_JUMMAH_SELECT_COLUMNS = `${SETTINGS_SELECT_COLUMNS}, friday_jummah_period`;
 export const SETTINGS_EXTENDED_SELECT_COLUMNS = `${SETTINGS_JUMMAH_SELECT_COLUMNS}, schedule_external_cohorts`;
+export const SETTINGS_FULL_SELECT_COLUMNS = `${SETTINGS_EXTENDED_SELECT_COLUMNS}, allow_theory_in_cse_labs`;
 
 export const REGULAR_PERIOD_COLS = ["D", "E", "F", "H", "I", "J", "K"] as const;
 export const ONLINE_SLOT_IDX = 8;
@@ -20,20 +21,39 @@ export const WEIGHT_DEFAULTS = {
   compactness: 3,
   spread: 2,
   late_slot: 1,
+  friday_penalty: 45,
 } as const;
 
 export const WEIGHT_PRESETS = {
   strict: {
     label: "Strict Off-Day & Spread",
-    weights: { different_days: 10, compactness: 6, spread: 4, late_slot: 2 },
+    weights: {
+      different_days: 10,
+      compactness: 6,
+      spread: 4,
+      late_slot: 2,
+      friday_penalty: 60,
+    },
   },
   balanced: {
     label: "Balanced Departmental",
-    weights: { different_days: 8, compactness: 3, spread: 2, late_slot: 1 },
+    weights: {
+      different_days: 8,
+      compactness: 3,
+      spread: 2,
+      late_slot: 1,
+      friday_penalty: 45,
+    },
   },
   relaxed: {
     label: "Relaxed Packing",
-    weights: { different_days: 5, compactness: 2, spread: 1, late_slot: 0 },
+    weights: {
+      different_days: 5,
+      compactness: 2,
+      spread: 1,
+      late_slot: 0,
+      friday_penalty: 25,
+    },
   },
 } as const;
 
@@ -50,6 +70,7 @@ export interface SolverWeights {
   compactness: number;
   spread: number;
   late_slot: number;
+  friday_penalty?: number;
 }
 
 export interface TimetableSettingsRecord {
@@ -68,6 +89,7 @@ export interface TimetableSettingsRecord {
   semester_map: Record<string, number>;
   service_scope: "resource_only" | "ignore";
   schedule_external_cohorts: boolean;
+  allow_theory_in_cse_labs: boolean;
   weights: SolverWeights;
 }
 
@@ -121,6 +143,7 @@ export function getDefaultSettings(): TimetableSettingsRecord {
     semester_map: {},
     service_scope: "resource_only",
     schedule_external_cohorts: false,
+    allow_theory_in_cse_labs: false,
     weights: { ...WEIGHT_DEFAULTS },
   };
 }
@@ -481,6 +504,9 @@ function normalizeFetchedSettings(
     compactness: Number(rawWeights.compactness ?? WEIGHT_DEFAULTS.compactness),
     spread: Number(rawWeights.spread ?? WEIGHT_DEFAULTS.spread),
     late_slot: Number(rawWeights.late_slot ?? WEIGHT_DEFAULTS.late_slot),
+    friday_penalty: Number(
+      rawWeights.friday_penalty ?? WEIGHT_DEFAULTS.friday_penalty,
+    ),
   };
 
   return {
@@ -506,6 +532,7 @@ function normalizeFetchedSettings(
     semester_map: semesterMap,
     service_scope: raw.service_scope === "ignore" ? "ignore" : "resource_only",
     schedule_external_cohorts: Boolean(raw.schedule_external_cohorts),
+    allow_theory_in_cse_labs: Boolean(raw.allow_theory_in_cse_labs),
     weights,
   };
 }
@@ -637,7 +664,13 @@ export function toSettingsUpsertPayload(
     semester_map: settings.semester_map,
     service_scope: settings.service_scope === "ignore" ? "ignore" : "resource_only",
     schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
-    weights: { ...settings.weights },
+    allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
+    weights: {
+      ...settings.weights,
+      friday_penalty: Number(
+        settings.weights.friday_penalty ?? WEIGHT_DEFAULTS.friday_penalty,
+      ),
+    },
   };
 }
 
@@ -668,6 +701,30 @@ export function isMissingScheduleExternalCohortsColumnError(err: {
   return isMissingOptionalSettingsColumnError(err, "schedule_external_cohorts");
 }
 
+export function isMissingAllowTheoryInCseLabsColumnError(err: {
+  code?: string | null;
+  message?: string | null;
+} | null | undefined): boolean {
+  return isMissingOptionalSettingsColumnError(err, "allow_theory_in_cse_labs");
+}
+
+type OptionalSettingsCol =
+  | "friday_jummah_period"
+  | "schedule_external_cohorts"
+  | "allow_theory_in_cse_labs";
+
+const OPTIONAL_SETTINGS_COLS: readonly OptionalSettingsCol[] = [
+  "friday_jummah_period",
+  "schedule_external_cohorts",
+  "allow_theory_in_cse_labs",
+];
+
+function selectColumnsFor(optionalCols: readonly OptionalSettingsCol[]): string {
+  return optionalCols.length > 0
+    ? `${SETTINGS_SELECT_COLUMNS}, ${optionalCols.join(", ")}`
+    : SETTINGS_SELECT_COLUMNS;
+}
+
 let devPreviewSettingsStore: TimetableSettingsRecord = getDefaultSettings();
 
 export async function fetchTimetableSettings(
@@ -677,51 +734,41 @@ export async function fetchTimetableSettings(
     return structuredClone(devPreviewSettingsStore);
   }
 
-  const extended = await supabase
-    .from("timetable_settings")
-    .select(SETTINGS_EXTENDED_SELECT_COLUMNS)
-    .eq("id", 1)
-    .maybeSingle();
-
-  if (!extended.error) {
-    return normalizeFetchedSettings(
-      (extended.data as Record<string, unknown> | null) ?? null,
-    );
-  }
-
-  if (isMissingScheduleExternalCohortsColumnError(extended.error)) {
-    const jummahOnly = await supabase
+  let activeOptional: OptionalSettingsCol[] = [...OPTIONAL_SETTINGS_COLS];
+  while (true) {
+    const res = await supabase
       .from("timetable_settings")
-      .select(SETTINGS_JUMMAH_SELECT_COLUMNS)
+      .select(selectColumnsFor(activeOptional))
       .eq("id", 1)
       .maybeSingle();
 
-    if (!jummahOnly.error) {
+    if (!res.error) {
       return normalizeFetchedSettings(
-        (jummahOnly.data as Record<string, unknown> | null) ?? null,
+        (res.data as unknown as Record<string, unknown> | null) ?? null,
       );
     }
 
-    if (!isMissingJummahColumnError(jummahOnly.error)) {
-      throw new Error(jummahOnly.error.message);
+    if (activeOptional.length === 0) {
+      throw new Error(res.error.message);
     }
-  } else if (!isMissingJummahColumnError(extended.error)) {
-    throw new Error(extended.error.message);
+
+    if (
+      activeOptional.includes("friday_jummah_period") &&
+      isMissingJummahColumnError(res.error)
+    ) {
+      // Oldest optional migration missing -> fall back directly to baseline columns
+      activeOptional = [];
+      continue;
+    }
+
+    const nextOptional = activeOptional.filter(
+      (col) => !isMissingOptionalSettingsColumnError(res.error, col),
+    );
+    if (nextOptional.length === activeOptional.length) {
+      throw new Error(res.error.message);
+    }
+    activeOptional = nextOptional;
   }
-
-  const fallback = await supabase
-    .from("timetable_settings")
-    .select(SETTINGS_SELECT_COLUMNS)
-    .eq("id", 1)
-    .maybeSingle();
-
-  if (fallback.error) {
-    throw new Error(fallback.error.message);
-  }
-
-  return normalizeFetchedSettings(
-    (fallback.data as Record<string, unknown> | null) ?? null,
-  );
 }
 
 export async function saveTimetableSettings(
@@ -735,52 +782,45 @@ export async function saveTimetableSettings(
     return structuredClone(devPreviewSettingsStore);
   }
 
-  const extended = await supabase
-    .from("timetable_settings")
-    .upsert(payload, { onConflict: "id" })
-    .select(SETTINGS_EXTENDED_SELECT_COLUMNS)
-    .single();
+  let activeOptional: OptionalSettingsCol[] = [...OPTIONAL_SETTINGS_COLS];
+  while (true) {
+    const writePayload: Partial<TimetableSettingsRecord> = { ...payload };
+    for (const col of OPTIONAL_SETTINGS_COLS) {
+      if (!activeOptional.includes(col)) {
+        delete writePayload[col];
+      }
+    }
 
-  if (!extended.error) {
-    return normalizeFetchedSettings(extended.data as Record<string, unknown>);
-  }
-
-  if (isMissingScheduleExternalCohortsColumnError(extended.error)) {
-    const withoutExternalCohorts: Partial<TimetableSettingsRecord> = {
-      ...payload,
-    };
-    delete withoutExternalCohorts.schedule_external_cohorts;
-
-    const jummahOnly = await supabase
+    const res = await supabase
       .from("timetable_settings")
-      .upsert(withoutExternalCohorts, { onConflict: "id" })
-      .select(SETTINGS_JUMMAH_SELECT_COLUMNS)
+      .upsert(writePayload, { onConflict: "id" })
+      .select(selectColumnsFor(activeOptional))
       .single();
 
-    if (!jummahOnly.error) {
-      return normalizeFetchedSettings(jummahOnly.data as Record<string, unknown>);
+    if (!res.error) {
+      return normalizeFetchedSettings(
+        res.data as unknown as Record<string, unknown>,
+      );
     }
 
-    if (!isMissingJummahColumnError(jummahOnly.error)) {
-      throw new Error(jummahOnly.error.message);
+    if (activeOptional.length === 0) {
+      throw new Error(res.error.message);
     }
-  } else if (!isMissingJummahColumnError(extended.error)) {
-    throw new Error(extended.error.message);
+
+    if (
+      activeOptional.includes("friday_jummah_period") &&
+      isMissingJummahColumnError(res.error)
+    ) {
+      activeOptional = [];
+      continue;
+    }
+
+    const nextOptional = activeOptional.filter(
+      (col) => !isMissingOptionalSettingsColumnError(res.error, col),
+    );
+    if (nextOptional.length === activeOptional.length) {
+      throw new Error(res.error.message);
+    }
+    activeOptional = nextOptional;
   }
-
-  const legacyPayload: Partial<TimetableSettingsRecord> = { ...payload };
-  delete legacyPayload.friday_jummah_period;
-  delete legacyPayload.schedule_external_cohorts;
-
-  const fallback = await supabase
-    .from("timetable_settings")
-    .upsert(legacyPayload, { onConflict: "id" })
-    .select(SETTINGS_SELECT_COLUMNS)
-    .single();
-
-  if (fallback.error) {
-    throw new Error(fallback.error.message);
-  }
-
-  return normalizeFetchedSettings(fallback.data as Record<string, unknown>);
 }
