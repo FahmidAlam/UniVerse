@@ -439,13 +439,29 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
                 affected_entities=non_digit_general,
             ))
         else:
+            pool_counts = {"general": 0, "gallery": 0, "cse_lab": 0, "ecl_lab": 0, "physics_lab": 0, "other": 0}
+            for r in active_rooms:
+                role = room_policy.classify_room_pool_role(
+                    {
+                        "name": r.name,
+                        "room_pool_role": r.room_pool_role,
+                        "is_lab": r.is_lab,
+                        "is_gallery": r.is_gallery,
+                    }
+                )
+                pool_counts[role] = pool_counts.get(role, 0) + 1
             record(_make_check(
                 check_id="r14-baseline-pools",
                 rule_id="R14",
                 category="Resource Pools (R14)",
                 status="passed",
-                title="Active Room & Faculty Pools Ready",
-                description=f"{len(active_rooms)} active room(s) and {len(active_faculty)} active faculty available.",
+                title="Unified Room & Faculty Pools Ready",
+                description=(
+                    f"{len(active_rooms)} active room(s) "
+                    f"({pool_counts['general']} general, {pool_counts['gallery']} gallery, "
+                    f"{pool_counts['cse_lab']} CSE lab, {pool_counts['ecl_lab']} ECL lab, "
+                    f"{pool_counts['physics_lab']} Physics lab) and {len(active_faculty)} active faculty available."
+                ),
             ))
 
     # ── R15: Daily period grid integrity ───────────────────────────────────

@@ -140,11 +140,16 @@ export function toExtendedRoomWritePayload(
     is_gallery: base.is_gallery,
     room_pool_role: input.room_pool_role,
   });
-  const requiresSlots = role === "ecl_lab" || role === "physics_lab";
+  const isLabRole =
+    role === "cse_lab" || role === "ecl_lab" || role === "physics_lab";
+  const isGalleryRole = role === "gallery";
   return {
     ...base,
+    is_lab: isLabRole,
+    is_gallery: isGalleryRole,
     room_pool_role: role,
-    available_slots: requiresSlots ? normalizeSlotList(input.available_slots) : [],
+    // Preserve optional or required availability slot windows across ALL 5 room types
+    available_slots: normalizeSlotList(input.available_slots),
   };
 }
 

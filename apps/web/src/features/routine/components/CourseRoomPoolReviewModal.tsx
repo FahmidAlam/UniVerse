@@ -39,6 +39,7 @@ export interface CourseRoomPoolReviewModalProps {
 
 const POOL_OPTIONS: readonly { value: CourseRoomPool; label: string }[] = [
   { value: "theory", label: COURSE_ROOM_POOL_LABELS.theory },
+  { value: "gallery", label: COURSE_ROOM_POOL_LABELS.gallery },
   { value: "cse_lab", label: COURSE_ROOM_POOL_LABELS.cse_lab },
   { value: "ecl_lab", label: COURSE_ROOM_POOL_LABELS.ecl_lab },
   { value: "physics_lab", label: COURSE_ROOM_POOL_LABELS.physics_lab },
@@ -157,7 +158,8 @@ export function CourseRoomPoolReviewModal({
     try {
       for (const course of modifiedCourses) {
         const nextPool = effectivePoolOf(course);
-        const classType = nextPool === "theory" ? "theory" : "lab";
+        const classType =
+          nextPool === "theory" || nextPool === "gallery" ? "theory" : "lab";
         const isPhysicsLab = nextPool === "physics_lab";
         const existing = course.catalogRecord;
         const notes = encodeRoomPoolOverrideNote(
@@ -234,8 +236,9 @@ export function CourseRoomPoolReviewModal({
             </div>
             <DialogDescription className="text-[12.5px] text-[var(--ink-secondary)]">
               Inspect auto-classified courses and override any room pool (Theory
-              Room, CSE Lab, ECL Lab, or Physics Lab) before running CP-SAT.
-              Saved overrides persist in the Course Catalog for future semesters.
+              Room, Gallery Hall, CSE Lab, ECL Lab, or Physics Lab) before
+              running CP-SAT. Saved overrides persist in the Course Catalog for
+              future semesters.
             </DialogDescription>
           </div>
           <Button

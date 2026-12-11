@@ -10,10 +10,16 @@ import {
   parseCourseDistributionXlsxRows,
 } from "@/features/routine/services/workbookFacultyScanner";
 
-export type CourseRoomPool = "theory" | "cse_lab" | "ecl_lab" | "physics_lab";
+export type CourseRoomPool =
+  | "theory"
+  | "gallery"
+  | "cse_lab"
+  | "ecl_lab"
+  | "physics_lab";
 
 export const COURSE_ROOM_POOL_LABELS: Record<CourseRoomPool, string> = {
   theory: "Theory Room",
+  gallery: "Gallery Hall",
   cse_lab: "CSE Lab",
   ecl_lab: "ECL Lab",
   physics_lab: "Physics Lab",
@@ -48,6 +54,7 @@ export interface ClassifiedWorkbookCourse extends ScannedWorkbookCourse {
 export interface CourseRoomPoolSummary {
   total: number;
   theory: number;
+  gallery: number;
   cseLab: number;
   eclLab: number;
   physicsLab: number;
@@ -64,10 +71,11 @@ const UNSCHEDULED_REFERENCE_BATCH_RE =
   /^(?:retake|improvement|m\.?\s*sc|msc)\b/i;
 
 const ROOM_POOL_TAG_RE =
-  /\[pool:(theory|cse_lab|ecl_lab|physics_lab)\]/i;
+  /\[pool:(theory|gallery|cse_lab|ecl_lab|physics_lab)\]/i;
 
 const VALID_POOLS = new Set<CourseRoomPool>([
   "theory",
+  "gallery",
   "cse_lab",
   "ecl_lab",
   "physics_lab",
@@ -93,7 +101,7 @@ export function encodeRoomPoolOverrideNote(
   pool: CourseRoomPool | null,
 ): string | null {
   const stripped = (existingNotes ?? "")
-    .replace(/\s*\[pool:(?:theory|cse_lab|ecl_lab|physics_lab)\]\s*/gi, " ")
+    .replace(/\s*\[pool:(?:theory|gallery|cse_lab|ecl_lab|physics_lab)\]\s*/gi, " ")
     .trim();
   if (!pool) return stripped || null;
   return stripped ? `${stripped} [pool:${pool}]` : `[pool:${pool}]`;
@@ -140,15 +148,39 @@ function inferIsLabDynamic(
   return { isLab: false, reason: "Odd digit theory" };
 }
 
-function inferServiceOffering(batch: string, section: string): boolean {
-  const cleanBatch = batch.trim();
+export function inferServiceOffering(batch: string, section: string): boolean {
+  const cleanBatch = normalizeBatchLabel(batch);
+  const cleanSection = section.trim();
   const batchKey = cleanBatch.toLowerCase();
   return (
     (!/^\d+$/.test(cleanBatch) &&
       !NON_SERVICE_BATCHES.has(batchKey) &&
-      !(section.trim() === "" && UNSCHEDULED_REFERENCE_BATCH_RE.test(cleanBatch))) ||
-    SERVICE_SECTION_RE.test(section.trim())
+      !(cleanSection === "" && UNSCHEDULED_REFERENCE_BATCH_RE.test(cleanBatch))) ||
+    SERVICE_SECTION_RE.test(cleanSection)
   );
+}
+
+/**
+ * Resolves the canonical `isService` flag for a persisted or imported Course
+ * Matrix row. Regular numeric CSE batches (e.g. `61`..`69`, or legacy `"69.0"`)
+ * with standard sections (`A`, `B`, `F+G`, etc.) are NEVER service-only
+ * external offerings—this automatically self-heals legacy snapshots where
+ * `"69.0"` was misclassified as `isService: true`.
+ */
+export function resolveBoardRowIsService(
+  batch: string,
+  section: string,
+  storedIsService?: boolean | null,
+): boolean {
+  const cleanBatch = normalizeBatchLabel(batch);
+  const cleanSection = section.trim();
+  if (/^[1-9]\d*$/.test(cleanBatch) && !SERVICE_SECTION_RE.test(cleanSection)) {
+    return false;
+  }
+  if (typeof storedIsService === "boolean") {
+    return storedIsService;
+  }
+  return inferServiceOffering(cleanBatch, cleanSection);
 }
 
 function parseExplicitService(value: string | undefined): boolean | null {
@@ -286,6 +318,7 @@ export function summarizeCourseRoomPools(
   courses: readonly ClassifiedWorkbookCourse[],
 ): CourseRoomPoolSummary {
   let theory = 0;
+  let gallery = 0;
   let cseLab = 0;
   let eclLab = 0;
   let physicsLab = 0;
@@ -294,6 +327,7 @@ export function summarizeCourseRoomPools(
 
   for (const c of courses) {
     if (c.roomPool === "theory") theory += 1;
+    else if (c.roomPool === "gallery") gallery += 1;
     else if (c.roomPool === "cse_lab") cseLab += 1;
     else if (c.roomPool === "ecl_lab") eclLab += 1;
     else if (c.roomPool === "physics_lab") physicsLab += 1;
@@ -304,6 +338,7 @@ export function summarizeCourseRoomPools(
   return {
     total: courses.length,
     theory,
+    gallery,
     cseLab,
     eclLab,
     physicsLab,

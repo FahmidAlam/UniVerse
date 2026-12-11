@@ -10,6 +10,7 @@ import {
 import {
   normalizeBatchLabel,
   normalizeDistributionSectionKey,
+  resolveBoardRowIsService,
   type DistributionBoardRow,
 } from "@/features/routine/services/workbookCourseScanner";
 
@@ -645,12 +646,14 @@ function normalizeBoardRows(
       .trim()
       .replace(/\s*\+\s*/g, "+");
     const courseCode = normalizeCourseCode(row.courseCode);
+    const isService = resolveBoardRowIsService(batch, section, row.isService);
     return {
       ...row,
       batch,
       section,
       sectionKey: normalizeDistributionSectionKey(batch, section),
       courseCode,
+      isService,
     };
   });
 }
@@ -1259,11 +1262,14 @@ export function boardRowsToOfferingRows(
         r.classesPerWeek !== null && r.classesPerWeek > 0
           ? r.classesPerWeek
           : derived.classesPerWeek;
+      const batch = normalizeBatchLabel(r.batch);
+      const section = r.section.trim();
+      const isService = resolveBoardRowIsService(batch, section, r.isService);
       return {
         id: r.id,
-        batch: r.batch.trim(),
-        section: r.section.trim(),
-        isService: r.isService,
+        batch,
+        section,
+        isService,
         courseCode: code,
         courseTitle: r.courseTitle.trim() || code,
         credit: r.credit,

@@ -177,6 +177,8 @@ export const POLICY_VIOLATION_LABELS: Record<string, string> = {
   r11_physics_lab_violations: "R11 Physics Lab Exclusivity Violations",
   r12_sessional_pattern_violations: "R12 Sessional Break/Pattern Violations",
   r13_low_credit_theory_violations: "R13 Low-Credit Theory Block Violations",
+  r14_room_window_violations: "R14 Room Availability Window Violations",
+  faculty_daily_cap_violations: "Faculty Daily Cap (>5 Classes/Day) Violations",
 };
 
 export interface PolicyViolationInspection {

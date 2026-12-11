@@ -196,6 +196,8 @@ export function GenerateRoutineTab({
   const [timeLimitS, setTimeLimitS] = useState<number>(DEFAULT_SOLVE_TIME_LIMIT_S);
   const [scheduleExternalCohortsOverride, setScheduleExternalCohortsOverride] =
     useState<boolean | null>(null);
+  const [allowTheoryInCseLabsOverride, setAllowTheoryInCseLabsOverride] =
+    useState<boolean | null>(null);
   const [semesterLabelInput, setSemesterLabelInput] = useState<string>("");
   const [autoDetectedSemester, setAutoDetectedSemester] = useState<string | null>(null);
   const [semesterSource, setSemesterSource] = useState<"auto" | "custom" | "none">("none");
@@ -253,6 +255,15 @@ export function GenerateRoutineTab({
   const isExternalCohortsOverridden =
     scheduleExternalCohortsOverride !== null &&
     scheduleExternalCohortsOverride !== savedScheduleExternalCohorts;
+
+  const savedAllowTheoryInCseLabs = Boolean(
+    baselineQuery.data?.settings?.allow_theory_in_cse_labs,
+  );
+  const allowTheoryInCseLabs =
+    allowTheoryInCseLabsOverride ?? savedAllowTheoryInCseLabs;
+  const isCseLabOverflowOverridden =
+    allowTheoryInCseLabsOverride !== null &&
+    allowTheoryInCseLabsOverride !== savedAllowTheoryInCseLabs;
 
   const savedMatrixRows = useMemo(
     () =>
@@ -626,6 +637,11 @@ export function GenerateRoutineTab({
         const runConfig = structuredClone(assembled.config);
         runConfig.schedule_external_cohorts = scheduleExternalCohorts;
         runConfig.settings.schedule_external_cohorts = scheduleExternalCohorts;
+        runConfig.allow_theory_in_cse_labs = allowTheoryInCseLabs;
+        runConfig.settings.allow_theory_in_cse_labs = allowTheoryInCseLabs;
+        if (runConfig.policy_snapshot) {
+          runConfig.policy_snapshot.allow_theory_in_cse_labs = allowTheoryInCseLabs;
+        }
         configObj = runConfig as unknown as Record<string, unknown>;
         semesterLabel =
           explicitSemester ??
@@ -1473,6 +1489,97 @@ export function GenerateRoutineTab({
                   data-testid={opt.testId}
                   aria-pressed={selected}
                   onClick={() => setScheduleExternalCohortsOverride(opt.value)}
+                  className={cn(
+                    "rounded-[var(--r-control)] border p-3 text-left transition-colors disabled:opacity-60",
+                    selected
+                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
+                  )}
+                >
+                  <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                    {opt.title}
+                  </div>
+                  <p className="mt-0.5 text-[11.5px] leading-[1.4] text-[var(--ink-secondary)]">
+                    {opt.desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Plain-English CSE Theory Overflow in CSE Labs Toggle */}
+        <div
+          data-testid="generate-cse-lab-overflow-card"
+          className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                  CSE Theory Overflow in CSE Labs
+                </h3>
+                <Badge
+                  tone={allowTheoryInCseLabs ? "lab" : "neutral"}
+                  data-testid="generate-cse-lab-overflow-status-badge"
+                  className="text-[11px]"
+                >
+                  {allowTheoryInCseLabs ? "Overflow Enabled" : "Classrooms Only"}
+                </Badge>
+                {isCseLabOverflowOverridden && (
+                  <Badge
+                    tone="joint"
+                    data-testid="generate-cse-lab-overflow-override-badge"
+                    className="text-[11px]"
+                  >
+                    This run only
+                  </Badge>
+                )}
+              </div>
+              <p className="text-[12px] text-[var(--ink-secondary)]">
+                Optionally let CSE theory courses use leftover free slots in CSE
+                labs strictly after all sessional/lab demands are placed.
+              </p>
+            </div>
+            <Link
+              to="/admin/timetable/settings"
+              className="shrink-0 text-[11.5px] font-medium text-[var(--accent-brand)] hover:underline"
+            >
+              Change saved default
+            </Link>
+          </div>
+
+          <div
+            role="group"
+            aria-label="CSE Theory Overflow in CSE Labs"
+            className="grid gap-2.5 md:grid-cols-2"
+          >
+            {[
+              {
+                value: false,
+                testId: "generate-cse-lab-overflow-off-btn",
+                title: "Classrooms Only (Default)",
+                desc: "Keep CSE theory strictly in general classrooms and gallery halls.",
+              },
+              {
+                value: true,
+                testId: "generate-cse-lab-overflow-on-btn",
+                title: "Allow Overflow into Free CSE Labs",
+                desc: "Reserve CSE labs for sessionals first; place CSE theory in remaining free slots only.",
+              },
+            ].map((opt) => {
+              const selected = allowTheoryInCseLabs === opt.value;
+              return (
+                <button
+                  key={String(opt.value)}
+                  type="button"
+                  disabled={
+                    isBusy ||
+                    (generateInputMode === "upload" && loadedProfile !== null)
+                  }
+                  data-testid={opt.testId}
+                  aria-pressed={selected}
+                  onClick={() => setAllowTheoryInCseLabsOverride(opt.value)}
                   className={cn(
                     "rounded-[var(--r-control)] border p-3 text-left transition-colors disabled:opacity-60",
                     selected

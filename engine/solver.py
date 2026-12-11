@@ -26,9 +26,12 @@ from ingest import normalize_course_code
 import policy_constraints
 from room_policy import (
     classify_lab_kind,
+    classify_room_pool_role,
     is_cse_course,
+    is_cse_theory_overflow_eligible,
     is_ecl_room,
     is_eee_course,
+    is_gallery_room,
     is_physics_lab_course,
     is_physics_lab_room,
     parse_room_pool_override,
@@ -247,15 +250,25 @@ def _normalize_config(cfg: dict) -> dict:
         physical[key] = raw
         rooms.append(raw)
 
-    lab_rooms, theory_rooms = [], []
+    general_rooms, gallery_rooms = [], []
+    cse_lab_rooms, ecl_lab_rooms, physics_lab_rooms = [], [], []
     for r in rooms:
         name = r["name"]
-        role = str(r.get("room_pool_role") or "").strip().lower()
-        if r.get("is_lab") or role in ("cse_lab", "ecl_lab", "physics_lab"):
-            lab_rooms.append(name)
+        role = classify_room_pool_role(r, aliases)
+        if role == "ecl_lab":
+            ecl_lab_rooms.append(name)
+        elif role == "physics_lab":
+            physics_lab_rooms.append(name)
+        elif role == "cse_lab":
+            cse_lab_rooms.append(name)
+        elif role == "gallery":
+            gallery_rooms.append(name)
         else:
             # R14: Never drop named general classrooms (e.g. "Seminar Hall") via digit heuristic
-            theory_rooms.append(name)
+            general_rooms.append(name)
+
+    lab_rooms = [*cse_lab_rooms, *ecl_lab_rooms, *physics_lab_rooms]
+    theory_rooms = [*general_rooms, *gallery_rooms]
 
     if 'rooms' not in cfg:
         def unique_rooms(values):
@@ -267,22 +280,29 @@ def _normalize_config(cfg: dict) -> dict:
             return list(by_key.values())
         lab_rooms = unique_rooms(cfg.get('lab_rooms', []))
         theory_rooms = unique_rooms(cfg.get('theory_rooms', []))
+        explicit_galleries = {room_key(g, aliases) for g in (cfg.get('galleries') or [])}
         if {room_key(r, aliases) for r in lab_rooms} & {room_key(r, aliases) for r in theory_rooms}:
             raise ValueError('Conflicting room kinds for physical aliases')
+        ecl_lab_rooms = [r for r in lab_rooms if is_ecl_room(r, aliases)]
+        ecl_set = set(ecl_lab_rooms)
+        physics_lab_rooms = [r for r in lab_rooms if r not in ecl_set and is_physics_lab_room(r, aliases)]
+        phy_set = set(physics_lab_rooms)
+        cse_lab_rooms = [r for r in lab_rooms if r not in ecl_set and r not in phy_set]
+        gallery_rooms = [
+            r for r in theory_rooms
+            if room_key(r, aliases) in explicit_galleries or is_gallery_room(r, aliases)
+        ]
+        gal_set = set(gallery_rooms)
+        general_rooms = [r for r in theory_rooms if r not in gal_set]
 
     room_meta_map = {r['name']: r for r in rooms}
-    ecl_lab_rooms = [
-        r for r in lab_rooms
-        if (str(room_meta_map.get(r, {}).get("room_pool_role") or "").lower() == "ecl_lab")
-        or (str(room_meta_map.get(r, {}).get("room_pool_role") or "general").lower() == "general" and is_ecl_room(r, aliases))
-    ]
-    ecl_set = set(ecl_lab_rooms)
-    physics_lab_rooms = [
-        r for r in lab_rooms
-        if r not in ecl_set and is_physics_lab_room(room_meta_map.get(r, r), aliases)
-    ]
-    phy_set = set(physics_lab_rooms)
-    cse_lab_rooms = [r for r in lab_rooms if r not in ecl_set and r not in phy_set]
+    room_pools = {
+        "general": list(general_rooms),
+        "gallery": list(gallery_rooms),
+        "cse_lab": list(cse_lab_rooms),
+        "ecl_lab": list(ecl_lab_rooms),
+        "physics_lab": list(physics_lab_rooms),
+    }
 
     teachers = cfg.get("teachers") or cfg.get("faculty") or {}
     off_days: dict[str, set[str]] = {}
@@ -387,6 +407,62 @@ def _normalize_config(cfg: dict) -> dict:
         or raw_courses
     )
 
+    allow_theory_in_cse_labs = bool(
+        settings.get(
+            "allow_theory_in_cse_labs",
+            cfg.get(
+                "allow_theory_in_cse_labs",
+                settings.get(
+                    "pool_cse_labs_for_theory",
+                    cfg.get(
+                        "pool_cse_labs_for_theory",
+                        committee_policy.allow_theory_in_cse_labs if committee_policy else False,
+                    ),
+                ),
+            ),
+        )
+    )
+
+    raw_max_faculty_daily = settings.get(
+        "max_faculty_classes_per_day",
+        cfg.get(
+            "max_faculty_classes_per_day",
+            committee_policy.max_faculty_classes_per_day
+            if committee_policy is not None
+            else policy_constraints.DEFAULT_MAX_FACULTY_CLASSES_PER_DAY,
+        ),
+    )
+    max_faculty_classes_per_day = (
+        int(raw_max_faculty_daily)
+        if raw_max_faculty_daily is not None and int(raw_max_faculty_daily) > 0
+        else None
+    )
+
+    raw_max_sec_gap = settings.get(
+        "max_section_internal_gap",
+        cfg.get(
+            "max_section_internal_gap",
+            committee_policy.max_section_internal_gap
+            if committee_policy is not None
+            else policy_constraints.DEFAULT_MAX_SECTION_INTERNAL_GAP,
+        ),
+    )
+    max_section_internal_gap = min(
+        policy_constraints.DEFAULT_MAX_SECTION_INTERNAL_GAP,
+        max(0, int(raw_max_sec_gap)),
+    )
+
+    if "friday_penalty_weight" in settings and settings["friday_penalty_weight"] is not None:
+        friday_penalty_weight = max(0, int(settings["friday_penalty_weight"]))
+    elif "friday_penalty_weight" in cfg and cfg["friday_penalty_weight"] is not None:
+        friday_penalty_weight = max(0, int(cfg["friday_penalty_weight"]))
+    elif isinstance(weights, dict) and "friday_penalty" in weights and weights["friday_penalty"] is not None:
+        friday_penalty_weight = max(0, int(weights["friday_penalty"]))
+    elif committee_policy is not None:
+        friday_penalty_weight = max(0, int(committee_policy.friday_load_penalty_weight))
+    else:
+        friday_penalty_weight = policy_constraints.DEFAULT_FRIDAY_LOAD_PENALTY_WEIGHT
+
     return {
         "days": days,
         "periods": periods,
@@ -404,7 +480,14 @@ def _normalize_config(cfg: dict) -> dict:
         "ecl_lab_rooms": ecl_lab_rooms,
         "physics_lab_rooms": physics_lab_rooms,
         "cse_lab_rooms": cse_lab_rooms,
+        "general_rooms": general_rooms,
+        "gallery_rooms": gallery_rooms,
         "theory_rooms": theory_rooms,
+        "room_pools": room_pools,
+        "allow_theory_in_cse_labs": allow_theory_in_cse_labs,
+        "max_faculty_classes_per_day": max_faculty_classes_per_day,
+        "max_section_internal_gap": max_section_internal_gap,
+        "friday_penalty_weight": friday_penalty_weight,
         "room_metadata": room_meta_map,
         "room_aliases": aliases,
         "unavailable_rooms": unavailable,
@@ -1376,39 +1459,99 @@ def _assign_rooms(dataset, cfg, placed, days, pmeta,
         off = offering_of.get(s["oid"]) or {}
         dept = off.get("course_dept")
         students = off.get("students") or 0
+        override = parse_room_pool_override(off.get("room_pool_override"))
         if s["is_lab"]:
-            if policy_constraints.is_physics_lab_course(code, physics_codes) or off.get("is_physics_lab"):
+            lab_kind = classify_lab_kind(
+                code,
+                dept,
+                physics_lab_course_codes=physics_codes,
+                is_physics_lab=bool(off.get("is_physics_lab")),
+                room_pool_override=override,
+            )
+            if lab_kind == "physics":
                 category_rank = 0
-            elif is_eee_course(code, dept):
+            elif lab_kind == "ecl":
                 category_rank = 1
-            elif is_cse_course(code, dept):
-                category_rank = 2
             else:
-                category_rank = 3
-        else:
+                category_rank = 2
+        elif override == "gallery":
+            category_rank = 3
+        elif not is_cse_theory_overflow_eligible(
+            code, dept, is_lab=False, room_pool_override=override
+        ):
+            # Non-CSE theory cannot overflow into CSE labs, so place before CSE theory
             category_rank = 4
+        else:
+            # CSE theory placed last so sessional/lab rooms and strict theory rooms allocate first
+            category_rank = 5
         return (category_rank, -students, q["day"], q["period"])
 
-    # Identify coupled pairs (R13 consecutive CSE theory blocks & R12 2-cr sessional pairs)
+    pools_detailed = policy_constraints.resolved_room_pools_detailed(cfg)
+    allow_cse_lab_overflow = policy_constraints.effective_allow_theory_in_cse_labs(cfg)
+
+    def _ordered_theory_primary_pool(session, off) -> list[str]:
+        """Prefer general classrooms for standard sections and gallery halls for joint sections."""
+        is_joint = "+" in str(session.get("section") or "")
+        general_cands = sorted_candidates(pools_detailed["general"], session)
+        gallery_cands = sorted_candidates(pools_detailed["gallery"], session)
+        if is_joint:
+            return gallery_cands + general_cands
+        return general_cands + gallery_cands
+
+    def _pick_room_for_offering(off, slots_dp: list[tuple[int, int]], session) -> tuple[str | None, str, list[str]]:
+        override = parse_room_pool_override(off.get("room_pool_override"))
+        if session["is_lab"] or override == "gallery":
+            pool, kind = policy_constraints.offering_room_pool(off, cfg, physics_codes)
+            return pick_multi(pool, slots_dp, session), kind, pool
+
+        primary_pool = _ordered_theory_primary_pool(session, off)
+        room = pick_multi(primary_pool, slots_dp, session)
+        if room is not None:
+            return room, "theory", primary_pool
+
+        if (
+            allow_cse_lab_overflow
+            and is_cse_theory_overflow_eligible(
+                session["code"],
+                off.get("course_dept"),
+                is_lab=False,
+                room_pool_override=override,
+            )
+        ):
+            cse_pool = pools_detailed["cse_lab"]
+            room = pick_multi(cse_pool, slots_dp, session)
+            if room is not None:
+                return room, "CSE lab (theory overflow)", cse_pool
+            return None, "theory (+CSE lab overflow)", primary_pool + cse_pool
+
+        return None, "theory", primary_pool
+
+    # Identify coupled pairs: separate R12 lab pairs (Pass 1) from R13 CSE theory pairs (Pass 3)
+    # so sessional/lab courses ALWAYS claim CSE lab slots before any theory course!
     assigned_room_by_sid: dict[int, str] = {}
-    coupled_pairs: list[tuple[dict, dict]] = []
+    lab_coupled_pairs: list[tuple[dict, dict]] = []
+    theory_coupled_pairs: list[tuple[dict, dict]] = []
     coupled_sids: set[int] = set()
 
     if policy_meta is not None and solver is not None:
         placed_by_oid_dp: dict[tuple[int, int, int], dict] = {
             (q["s"]["oid"], q["day"], q["period"]): q for q in placed
         }
-        for pair_map in (policy_meta.get("r13_pair_vars") or {}, policy_meta.get("r12_pair_vars") or {}):
+        for pair_map, bucket in (
+            (policy_meta.get("r12_pair_vars") or {}, lab_coupled_pairs),
+            (policy_meta.get("r13_pair_vars") or {}, theory_coupled_pairs),
+        ):
             for (oid, di, p_a, p_b), pvar in pair_map.items():
                 if solver.Value(pvar) == 1:
                     qa = placed_by_oid_dp.get((oid, di, p_a))
                     qb = placed_by_oid_dp.get((oid, di, p_b))
                     if qa and qb and qa["s"]["sid"] not in coupled_sids and qb["s"]["sid"] not in coupled_sids:
-                        coupled_pairs.append((qa, qb))
+                        bucket.append((qa, qb))
                         coupled_sids.add(qa["s"]["sid"])
                         coupled_sids.add(qb["s"]["sid"])
 
-    coupled_pairs.sort(key=lambda pair: _placement_priority(pair[0]))
+    lab_coupled_pairs.sort(key=lambda pair: _placement_priority(pair[0]))
+    theory_coupled_pairs.sort(key=lambda pair: _placement_priority(pair[0]))
     room_failures: list[dict] = []
 
     def _record_failure(q, kind, pool):
@@ -1426,44 +1569,64 @@ def _assign_rooms(dataset, cfg, placed, days, pmeta,
                     f"moving another class out of {days[d]} P{p}."),
         })
 
-    for qa, qb in coupled_pairs:
-        s_a = qa["s"]
-        off = offering_of.get(s_a["oid"]) or {"code": s_a["code"], "is_lab": s_a["is_lab"]}
-        pool, kind = policy_constraints.offering_room_pool(off, cfg, physics_codes)
-        slots_dp = [(qa["day"], qa["period"]), (qb["day"], qb["period"])]
-        room = pick_multi(pool, slots_dp, s_a)
-        if room is not None:
-            for d, p in slots_dp:
-                busy.setdefault((d, p), set()).add(room)
-            assigned_room_by_sid[qa["s"]["sid"]] = room
-            assigned_room_by_sid[qb["s"]["sid"]] = room
-        else:
-            # Fallback individually if coupled allocation fails (validator will flag R13/R12 violation cleanly)
-            for q in (qa, qb):
-                r_single = pick_multi(pool, [(q["day"], q["period"])], q["s"])
-                if r_single is None:
-                    r_single = "TBA"
-                    _record_failure(q, kind, pool)
-                busy.setdefault((q["day"], q["period"]), set()).add(r_single)
-                assigned_room_by_sid[q["s"]["sid"]] = r_single
+    def _assign_coupled_pairs(pairs: list[tuple[dict, dict]]) -> None:
+        for qa, qb in pairs:
+            s_a = qa["s"]
+            off = offering_of.get(s_a["oid"]) or {"code": s_a["code"], "is_lab": s_a["is_lab"]}
+            slots_dp = [(qa["day"], qa["period"]), (qb["day"], qb["period"])]
+            room, kind, pool = _pick_room_for_offering(off, slots_dp, s_a)
+            if room is not None:
+                for d, p in slots_dp:
+                    busy.setdefault((d, p), set()).add(room)
+                assigned_room_by_sid[qa["s"]["sid"]] = room
+                assigned_room_by_sid[qb["s"]["sid"]] = room
+            else:
+                for q in (qa, qb):
+                    r_single, kind_s, pool_s = _pick_room_for_offering(
+                        off, [(q["day"], q["period"])], q["s"]
+                    )
+                    if r_single is None:
+                        r_single = "TBA"
+                        _record_failure(q, kind_s, pool_s)
+                    busy.setdefault((q["day"], q["period"]), set()).add(r_single)
+                    assigned_room_by_sid[q["s"]["sid"]] = r_single
+
+    def _assign_singles(items: list[dict]) -> None:
+        for q in items:
+            sid = q["s"]["sid"]
+            if sid in assigned_room_by_sid:
+                continue
+            s, d, p = q["s"], q["day"], q["period"]
+            if policy_constraints.is_teacher_busy_only_session(s, cfg):
+                assigned_room_by_sid[sid] = policy_constraints.TEACHER_BUSY_ONLY_ROOM
+                continue
+            off = offering_of.get(s["oid"]) or {"code": s["code"], "is_lab": s["is_lab"]}
+            room, kind, pool = _pick_room_for_offering(off, [(d, p)], s)
+            if room is None:
+                room = "TBA"
+                _record_failure(q, kind, pool)
+            busy.setdefault((d, p), set()).add(room)
+            assigned_room_by_sid[sid] = room
 
     placed_sorted = sorted(placed, key=_placement_priority)
-    for q in placed_sorted:
-        sid = q["s"]["sid"]
-        if sid in assigned_room_by_sid:
-            continue
-        s, d, p = q["s"], q["day"], q["period"]
-        if policy_constraints.is_teacher_busy_only_session(s, cfg):
-            assigned_room_by_sid[sid] = policy_constraints.TEACHER_BUSY_ONLY_ROOM
-            continue
-        off = offering_of.get(s["oid"]) or {"code": s["code"], "is_lab": s["is_lab"]}
-        pool, kind = policy_constraints.offering_room_pool(off, cfg, physics_codes)
-        room = pick_multi(pool, [(d, p)], s)
-        if room is None:
-            room = "TBA"
-            _record_failure(q, kind, pool)
-        busy.setdefault((d, p), set()).add(room)
-        assigned_room_by_sid[sid] = room
+    # Pass 1: ALL sessional/lab courses (coupled R12 pairs + single labs) claim lab rooms FIRST
+    _assign_coupled_pairs(lab_coupled_pairs)
+    _assign_singles([q for q in placed_sorted if q["s"]["is_lab"]])
+    # Pass 2: Gallery-only & non-CSE theory courses claim normal/gallery classrooms next
+    _assign_singles([
+        q for q in placed_sorted
+        if not q["s"]["is_lab"]
+        and not is_cse_theory_overflow_eligible(
+            q["s"]["code"],
+            (offering_of.get(q["s"]["oid"]) or {}).get("course_dept"),
+            is_lab=False,
+            room_pool_override=(offering_of.get(q["s"]["oid"]) or {}).get("room_pool_override"),
+        )
+    ])
+    # Pass 3: CSE theory courses claim remaining normal/gallery rooms first,
+    # overflowing into leftover free CSE lab slots ONLY if toggle is ON
+    _assign_coupled_pairs(theory_coupled_pairs)
+    _assign_singles([q for q in placed_sorted if not q["s"]["is_lab"]])
 
     rows, service_rows = [], []
     for i, q in enumerate(placed_sorted):
@@ -1666,28 +1829,55 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
                 tba_d.append(_who(r))
         if r["period"] in blocked.get(r["day"], set()):
             blocked_d.append(_who(r))
-        if not is_busy_only_row and r["is_lab"] and r["room"] != "TBA":
+        if not is_busy_only_row and r["room"] != "TBA":
             dept = (offering or {}).get("course_dept")
+            override = parse_room_pool_override((offering or {}).get("room_pool_override"))
             physics_codes = policy_constraints.effective_physics_codes(cfg)
-            lab_kind = classify_lab_kind(
-                r["subject_code"],
-                dept,
-                physics_lab_course_codes=physics_codes,
-                is_physics_lab=bool((offering or {}).get("is_physics_lab")),
-                room_pool_override=(offering or {}).get("room_pool_override"),
-            )
-            is_ecl = is_ecl_room(physical_room, aliases)
-            is_phy_room = is_physics_lab_room(
-                room_metadata.get(physical_room, r["room"]), aliases
-            )
-            if physical_room not in lab_set:
-                lab_bad_d.append({**_who(r), "reason": f"Lab {r['subject_code']} in non-lab room {r['room']}"})
-            elif lab_kind == "physics" and not is_phy_room:
-                lab_bad_d.append({**_who(r), "reason": f"Physics lab {r['subject_code']} in non-Physics room {r['room']}"})
-            elif lab_kind == "ecl" and not is_ecl:
-                lab_bad_d.append({**_who(r), "reason": f"EEE lab {r['subject_code']} in non-ECL room {r['room']}"})
-            elif lab_kind == "cse" and is_ecl:
-                lab_bad_d.append({**_who(r), "reason": f"CSE lab {r['subject_code']} in ECL room {r['room']}"})
+            rm_meta = room_metadata.get(physical_room)
+            if rm_meta:
+                room_role = classify_room_pool_role(
+                    {**rm_meta, "name": rm_meta.get("name") or r["room"], "is_lab": rm_meta.get("is_lab", physical_room in lab_set)},
+                    aliases,
+                )
+            else:
+                room_role = classify_room_pool_role(
+                    {"name": r["room"], "is_lab": physical_room in lab_set, "is_gallery": is_gallery_room(physical_room, aliases)},
+                    aliases,
+                )
+
+            if r["is_lab"]:
+                lab_kind = classify_lab_kind(
+                    r["subject_code"],
+                    dept,
+                    physics_lab_course_codes=physics_codes,
+                    is_physics_lab=bool((offering or {}).get("is_physics_lab")),
+                    room_pool_override=override,
+                )
+                if physical_room not in lab_set:
+                    lab_bad_d.append({**_who(r), "reason": f"Lab {r['subject_code']} in non-lab room {r['room']}"})
+                elif lab_kind == "physics" and room_role != "physics_lab":
+                    lab_bad_d.append({**_who(r), "reason": f"Physics lab {r['subject_code']} in non-Physics room {r['room']}"})
+                elif lab_kind == "ecl" and room_role != "ecl_lab":
+                    lab_bad_d.append({**_who(r), "reason": f"EEE lab {r['subject_code']} in non-ECL room {r['room']}"})
+                elif lab_kind == "cse" and room_role != "cse_lab":
+                    lab_bad_d.append({**_who(r), "reason": f"CSE lab {r['subject_code']} in {room_role} room {r['room']}"})
+            else:
+                allow_overflow = policy_constraints.effective_allow_theory_in_cse_labs(cfg)
+                if override == "gallery" and room_role != "gallery":
+                    lab_bad_d.append({**_who(r), "reason": f"Gallery course {r['subject_code']} in non-gallery room {r['room']}"})
+                elif room_role in ("ecl_lab", "physics_lab"):
+                    lab_bad_d.append({**_who(r), "reason": f"Theory course {r['subject_code']} in restricted {room_role} room {r['room']}"})
+                elif room_role == "cse_lab":
+                    if not (
+                        allow_overflow
+                        and is_cse_theory_overflow_eligible(
+                            r["subject_code"],
+                            dept,
+                            is_lab=False,
+                            room_pool_override=override,
+                        )
+                    ):
+                        lab_bad_d.append({**_who(r), "reason": f"Theory course {r['subject_code']} placed in CSE lab {r['room']} while overflow is disallowed"})
         if (str(r["time_start"]), str(r["time_end"])) not in valid_slots:
             bad_slot_d.append({**_who(r), "time_start": str(r["time_start"]),
                                "time_end": str(r["time_end"])})

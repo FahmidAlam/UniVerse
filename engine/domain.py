@@ -716,6 +716,9 @@ class CommitteePolicySnapshot:
     friday_no_p4: bool = True
     friday_jummah_period: int | None = None
     auto_resolve_undeclared_off_days: bool = True
+    max_faculty_classes_per_day: int = 5
+    friday_load_penalty_weight: int = 45
+    allow_theory_in_cse_labs: bool = False
 
     def __post_init__(self):
         if self.schema_version != 1:
@@ -724,14 +727,18 @@ class CommitteePolicySnapshot:
             raise ValueError('default_section_weekend must be 2 consecutive weekdays')
         if not 0 <= self.batch_max_off_day_spread <= 3:
             raise ValueError('batch_max_off_day_spread must be between 0 and 3')
-        if not 0 <= self.max_section_internal_gap <= 3:
-            raise ValueError('max_section_internal_gap must be between 0 and 3')
+        if not 0 <= self.max_section_internal_gap <= 2:
+            raise ValueError('max_section_internal_gap must be between 0 and 2')
         if self.daily_slot_count not in (6, 7):
             raise ValueError('daily_slot_count must be 6 or 7')
         if not 0 <= self.sust_adjunct_max_gap <= 4:
             raise ValueError('sust_adjunct_max_gap must be between 0 and 4')
         if self.friday_jummah_period is not None and not 1 <= self.friday_jummah_period <= 12:
             raise ValueError('friday_jummah_period must be between 1 and 12 when set')
+        if isinstance(self.max_faculty_classes_per_day, bool) or not 1 <= self.max_faculty_classes_per_day <= 12:
+            raise ValueError('max_faculty_classes_per_day must be between 1 and 12')
+        if isinstance(self.friday_load_penalty_weight, bool) or not 0 <= self.friday_load_penalty_weight <= 500:
+            raise ValueError('friday_load_penalty_weight must be between 0 and 500')
 
     @classmethod
     def from_dict(cls, data: Any) -> 'CommitteePolicySnapshot':
@@ -792,6 +799,14 @@ class CommitteePolicySnapshot:
             friday_no_p4=bool(merged.get('friday_no_p4', True)),
             friday_jummah_period=parsed_jummah,
             auto_resolve_undeclared_off_days=bool(merged.get('auto_resolve_undeclared_off_days', True)),
+            max_faculty_classes_per_day=int(merged.get('max_faculty_classes_per_day', 5)),
+            friday_load_penalty_weight=int(merged.get('friday_load_penalty_weight', 45)),
+            allow_theory_in_cse_labs=bool(
+                merged.get(
+                    'allow_theory_in_cse_labs',
+                    merged.get('pool_cse_labs_for_theory', False),
+                )
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -815,6 +830,9 @@ class CommitteePolicySnapshot:
             'friday_no_p4': self.friday_no_p4,
             'friday_jummah_period': self.friday_jummah_period,
             'auto_resolve_undeclared_off_days': self.auto_resolve_undeclared_off_days,
+            'max_faculty_classes_per_day': self.max_faculty_classes_per_day,
+            'friday_load_penalty_weight': self.friday_load_penalty_weight,
+            'allow_theory_in_cse_labs': self.allow_theory_in_cse_labs,
         }
 
     def policy_hash(self) -> str:

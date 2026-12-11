@@ -287,7 +287,11 @@ function buildWorksheetXml(
       cells.push(xmlNumberCell(`L${excelRow}`, Math.round(row.classesPerWeek)));
     }
     if (includeServiceColumn && typeof row.isService === "boolean") {
-      cells.push(xmlStringCell(`M${excelRow}`, row.isService ? "Yes" : "No"));
+      const effectiveIsService =
+        batchNumeric !== null && !/^(GED|WD|WE)/i.test(normalizedSection)
+          ? false
+          : row.isService;
+      cells.push(xmlStringCell(`M${excelRow}`, effectiveIsService ? "Yes" : "No"));
     }
 
     if (cells.length > 0) {

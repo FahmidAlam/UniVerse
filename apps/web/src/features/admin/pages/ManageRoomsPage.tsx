@@ -335,35 +335,50 @@ export function ManageRoomsPage() {
   }, [rooms]);
 
   const poolSummary = useMemo(() => {
-    let theoryCount = 0;
-    let theorySeats = 0;
-    let labCount = 0;
-    let labSeats = 0;
+    let generalCount = 0;
+    let generalSeats = 0;
     let galleryCount = 0;
     let gallerySeats = 0;
+    let cseLabCount = 0;
+    let cseLabSeats = 0;
+    let eclLabCount = 0;
+    let eclLabSeats = 0;
+    let physicsLabCount = 0;
+    let physicsLabSeats = 0;
     let inactiveCount = 0;
 
     for (const r of rooms) {
       const cap = r.capacity ?? 0;
       if (!r.is_active) inactiveCount += 1;
-      if (r.is_lab) {
-        labCount += 1;
-        labSeats += cap;
-      } else if (r.is_gallery) {
+      const role = inferRoomPoolRole(r);
+      if (role === "cse_lab") {
+        cseLabCount += 1;
+        cseLabSeats += cap;
+      } else if (role === "ecl_lab") {
+        eclLabCount += 1;
+        eclLabSeats += cap;
+      } else if (role === "physics_lab") {
+        physicsLabCount += 1;
+        physicsLabSeats += cap;
+      } else if (role === "gallery") {
         galleryCount += 1;
         gallerySeats += cap;
       } else {
-        theoryCount += 1;
-        theorySeats += cap;
+        generalCount += 1;
+        generalSeats += cap;
       }
     }
     return {
-      theoryCount,
-      theorySeats,
-      labCount,
-      labSeats,
+      generalCount,
+      generalSeats,
       galleryCount,
       gallerySeats,
+      cseLabCount,
+      cseLabSeats,
+      eclLabCount,
+      eclLabSeats,
+      physicsLabCount,
+      physicsLabSeats,
       inactiveCount,
     };
   }, [rooms]);
@@ -410,19 +425,32 @@ export function ManageRoomsPage() {
     },
     {
       id: "type",
-      header: "Classification",
-      accessor: (r) => (r.is_lab ? "Lab" : r.is_gallery ? "Gallery" : "Theory"),
-      cell: (r) =>
-        r.is_lab ? (
-          <Badge tone="lab">
-            <Desktop size={12} aria-hidden="true" />
-            <span>Lab</span>
-          </Badge>
-        ) : r.is_gallery ? (
-          <Badge tone="joint">Gallery</Badge>
-        ) : (
-          <Badge tone="theory">Theory</Badge>
-        ),
+      header: "Room Pool",
+      accessor: (r) => ROOM_POOL_ROLE_LABELS[inferRoomPoolRole(r)],
+      cell: (r) => {
+        const role = inferRoomPoolRole(r);
+        if (role === "cse_lab" || role === "ecl_lab" || role === "physics_lab") {
+          const shortLabel =
+            role === "ecl_lab"
+              ? "ECL Lab"
+              : role === "physics_lab"
+                ? "Physics Lab"
+                : "CSE Lab";
+          return (
+            <Badge tone="lab">
+              <Desktop size={12} aria-hidden="true" />
+              <span>{shortLabel}</span>
+            </Badge>
+          );
+        }
+        if (role === "gallery") {
+          return <Badge tone="joint">Gallery</Badge>;
+        }
+        if (role === "other") {
+          return <Badge tone="neutral">Other</Badge>;
+        }
+        return <Badge tone="theory">General</Badge>;
+      },
     },
     {
       id: "dept",
@@ -536,23 +564,31 @@ export function ManageRoomsPage() {
         </div>
       )}
 
-      {/* Pool Capacity Summary Strip */}
+      {/* Unified 5-Pool Capacity Summary Strip */}
       {rooms.length > 0 && (
         <div
           data-testid="rooms-capacity-strip"
           className="ledger-card flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 text-[12px]"
         >
           <span className="font-mono-tabular text-[var(--ink-primary)]">
-            <strong>Theory:</strong> {poolSummary.theoryCount} rooms ·{" "}
-            {poolSummary.theorySeats} seats
+            <strong>General:</strong> {poolSummary.generalCount} ·{" "}
+            {poolSummary.generalSeats} seats
           </span>
           <span className="font-mono-tabular text-[var(--ink-primary)]">
-            <strong>Labs:</strong> {poolSummary.labCount} rooms ·{" "}
-            {poolSummary.labSeats} seats
-          </span>
-          <span className="font-mono-tabular text-[var(--ink-primary)]">
-            <strong>Galleries:</strong> {poolSummary.galleryCount} rooms ·{" "}
+            <strong>Galleries:</strong> {poolSummary.galleryCount} ·{" "}
             {poolSummary.gallerySeats} seats
+          </span>
+          <span className="font-mono-tabular text-[var(--ink-primary)]">
+            <strong>CSE Labs:</strong> {poolSummary.cseLabCount} ·{" "}
+            {poolSummary.cseLabSeats} seats
+          </span>
+          <span className="font-mono-tabular text-[var(--ink-primary)]">
+            <strong>ECL Labs:</strong> {poolSummary.eclLabCount} ·{" "}
+            {poolSummary.eclLabSeats} seats
+          </span>
+          <span className="font-mono-tabular text-[var(--ink-primary)]">
+            <strong>Physics Labs:</strong> {poolSummary.physicsLabCount} ·{" "}
+            {poolSummary.physicsLabSeats} seats
           </span>
           <span className="font-mono-tabular text-[var(--ink-muted)]">
             Inactive: {poolSummary.inactiveCount}
@@ -809,7 +845,29 @@ export function ManageRoomsPage() {
                     <Switch
                       id="room-is-lab"
                       checked={field.value}
-                      onCheckedChange={field.onChange}
+                      onCheckedChange={(checked) => {
+                        field.onChange(checked);
+                        if (checked) {
+                          setValue("is_gallery", false, { shouldDirty: true });
+                          if (
+                            watchedPoolRole !== "cse_lab" &&
+                            watchedPoolRole !== "ecl_lab" &&
+                            watchedPoolRole !== "physics_lab"
+                          ) {
+                            setValue("room_pool_role", "cse_lab", {
+                              shouldDirty: true,
+                            });
+                          }
+                        } else if (
+                          watchedPoolRole === "cse_lab" ||
+                          watchedPoolRole === "ecl_lab" ||
+                          watchedPoolRole === "physics_lab"
+                        ) {
+                          setValue("room_pool_role", "general", {
+                            shouldDirty: true,
+                          });
+                        }
+                      }}
                     />
                   )}
                 />
@@ -834,7 +892,19 @@ export function ManageRoomsPage() {
                     <Switch
                       id="room-is-gallery"
                       checked={field.value}
-                      onCheckedChange={field.onChange}
+                      onCheckedChange={(checked) => {
+                        field.onChange(checked);
+                        if (checked) {
+                          setValue("is_lab", false, { shouldDirty: true });
+                          setValue("room_pool_role", "gallery", {
+                            shouldDirty: true,
+                          });
+                        } else if (watchedPoolRole === "gallery") {
+                          setValue("room_pool_role", "general", {
+                            shouldDirty: true,
+                          });
+                        }
+                      }}
                     />
                   )}
                 />
@@ -875,39 +945,70 @@ export function ManageRoomsPage() {
                   >
                     Room Pool Role (R10 / R11 / R14)
                   </label>
-                  <select
-                    id="room-pool-role"
-                    {...register("room_pool_role")}
-                    className="h-[38px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] focus:border-[var(--accent-brand)]"
-                  >
-                    {(Object.entries(ROOM_POOL_ROLE_LABELS) as [RoomPoolRole, string][]).map(
-                      ([role, label]) => (
-                        <option key={role} value={role}>
-                          {label}
-                        </option>
-                      ),
+                  <Controller
+                    name="room_pool_role"
+                    control={control}
+                    render={({ field }) => (
+                      <select
+                        id="room-pool-role"
+                        value={field.value}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as RoomPoolRole;
+                          field.onChange(nextRole);
+                          const isLabRole =
+                            nextRole === "cse_lab" ||
+                            nextRole === "ecl_lab" ||
+                            nextRole === "physics_lab";
+                          setValue("is_lab", isLabRole, { shouldDirty: true });
+                          setValue("is_gallery", nextRole === "gallery", {
+                            shouldDirty: true,
+                          });
+                        }}
+                        className="h-[38px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] focus:border-[var(--accent-brand)]"
+                      >
+                        {(Object.entries(ROOM_POOL_ROLE_LABELS) as [RoomPoolRole, string][]).map(
+                          ([role, label]) => (
+                            <option key={role} value={role}>
+                              {label}
+                            </option>
+                          ),
+                        )}
+                      </select>
                     )}
-                  </select>
+                  />
                 </div>
 
-                {(watchedPoolRole === "ecl_lab" ||
-                  watchedPoolRole === "physics_lab") && (
-                  <div className="space-y-2">
-                    <DaySlotMatrixPicker
-                      testId="room-shared-lab-windows"
-                      label={
-                        watchedPoolRole === "ecl_lab"
-                          ? "ECL Lab Approved EEE Windows (R10)"
-                          : "Physics Lab Approved Windows (R11)"
-                      }
-                      description="Declare explicit slot windows available for CSE scheduling."
-                      value={watchedAvailableSlots}
-                      onChange={(next) =>
-                        setValue("available_slots", next, { shouldDirty: true })
-                      }
-                      tone="lab"
-                    />
-                    {watchedAvailableSlots.length === 0 && (
+                <div className="space-y-2">
+                  <DaySlotMatrixPicker
+                    testId="room-shared-lab-windows"
+                    label={
+                      watchedPoolRole === "ecl_lab"
+                        ? "ECL Lab Approved EEE Windows (R10)"
+                        : watchedPoolRole === "physics_lab"
+                          ? "Physics Lab Approved Windows (R11)"
+                          : `${ROOM_POOL_ROLE_LABELS[watchedPoolRole]} Availability Windows (Optional)`
+                    }
+                    description={
+                      watchedPoolRole === "ecl_lab" ||
+                      watchedPoolRole === "physics_lab"
+                        ? "Declare explicit slot windows available for CSE scheduling."
+                        : "Optional: restrict this room to specific slots, or leave empty to keep open across all active teaching slots."
+                    }
+                    value={watchedAvailableSlots}
+                    onChange={(next) =>
+                      setValue("available_slots", next, { shouldDirty: true })
+                    }
+                    tone={
+                      watchedPoolRole === "ecl_lab" ||
+                      watchedPoolRole === "physics_lab" ||
+                      watchedPoolRole === "cse_lab"
+                        ? "lab"
+                        : "brand"
+                    }
+                  />
+                  {(watchedPoolRole === "ecl_lab" ||
+                    watchedPoolRole === "physics_lab") &&
+                    watchedAvailableSlots.length === 0 && (
                       <div
                         role="status"
                         className="rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3 py-2 text-[12px] text-[var(--sem-conflict-ink)]"
@@ -916,8 +1017,7 @@ export function ManageRoomsPage() {
                         rooms require at least 1 declared slot window before solve.
                       </div>
                     )}
-                  </div>
-                )}
+                </div>
               </div>
             ) : (
               <StagedFeatureNotice

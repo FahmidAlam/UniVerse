@@ -100,6 +100,7 @@ export interface EngineConfigPayload {
   break_col?: string;
   friday_jummah_period?: number | null;
   schedule_external_cohorts?: boolean;
+  allow_theory_in_cse_labs?: boolean;
   rooms: Array<{
     name: string;
     is_lab: boolean;
@@ -170,11 +171,13 @@ export interface EngineConfigPayload {
     friday_jummah_period?: number | null;
     service_scope: "resource_only" | "ignore";
     schedule_external_cohorts?: boolean;
+    allow_theory_in_cse_labs?: boolean;
     weights: {
       different_days: number;
       compactness: number;
       spread: number;
       late_slot: number;
+      friday_penalty?: number;
     };
   };
 }
@@ -261,6 +264,25 @@ export interface SolverSoftMetrics {
     in_band: boolean;
   }>;
   r3_single_slot_holes?: number;
+  section_max_internal_gap?: {
+    max_observed: number;
+    cap: number;
+  };
+  friday_classes?: {
+    count: number;
+    total_classes: number;
+    pct: number;
+  };
+  max_faculty_daily_classes?: {
+    max_observed: number;
+    cap: number | null;
+    teachers_at_cap: string[];
+  };
+  cse_lab_theory_overflow?: {
+    enabled: boolean;
+    overflow_classes: number;
+    rooms_used: string[];
+  };
   resolved_faculty_off_days?: ResolvedFacultyOffDay[];
   [key: string]: unknown;
 }
