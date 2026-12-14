@@ -57,6 +57,8 @@ import {
   isR7OffDayOutsideBounds,
   updateFaculty,
   type FacultyEmploymentType,
+  type FacultyPendingAvailabilityMode,
+  type FacultyPreferredSlotsMode,
   type TimetableFacultyRecord,
 } from "@/features/admin/services/facultyService";
 import { useAuth } from "@/features/auth/AuthProvider";
@@ -66,7 +68,10 @@ type FacultyFilter = "all" | "active" | "inactive" | "r7-advisory";
 
 const slotEntrySchema = z.object({
   day: z.string(),
-  period_idx: z.number().int().min(1).max(12),
+  period_idx: z.number().int().min(1).max(12).optional(),
+  start: z.string().optional(),
+  end: z.string().optional(),
+  priority: z.number().int().min(1).optional(),
 });
 
 const facultySchema = z.object({
@@ -81,12 +86,19 @@ const facultySchema = z.object({
   off_days: z.array(z.string()),
   courses: z.array(z.string()),
   is_active: z.boolean(),
-  employment_type: z.enum(["permanent", "adjunct", "guest"]),
+  employment_type: z.enum(["permanent", "adjunct", "contractual", "guest"]),
   allow_three_off_days: z.boolean(),
   is_sust_adjunct: z.boolean(),
   external_blocked_slots: z.array(slotEntrySchema),
   available_slots: z.array(slotEntrySchema),
   preferred_slots: z.array(slotEntrySchema),
+  avoided_slots: z.array(slotEntrySchema),
+  preferred_slots_mode: z.enum(["soft", "strict"]),
+  pending_availability_mode: z.enum([
+    "inherit",
+    "strict_whitelist",
+    "open_until_declared",
+  ]),
 });
 
 type FacultyFormValues = z.infer<typeof facultySchema>;
@@ -107,6 +119,9 @@ function toFormValues(fac: TimetableFacultyRecord | null): FacultyFormValues {
       external_blocked_slots: [],
       available_slots: [],
       preferred_slots: [],
+      avoided_slots: [],
+      preferred_slots_mode: "soft",
+      pending_availability_mode: "inherit",
     };
   }
   return {
@@ -123,6 +138,9 @@ function toFormValues(fac: TimetableFacultyRecord | null): FacultyFormValues {
     external_blocked_slots: [...(fac.external_blocked_slots ?? [])],
     available_slots: [...(fac.available_slots ?? [])],
     preferred_slots: [...(fac.preferred_slots ?? [])],
+    avoided_slots: [...(fac.avoided_slots ?? [])],
+    preferred_slots_mode: fac.preferred_slots_mode ?? "soft",
+    pending_availability_mode: fac.pending_availability_mode ?? "inherit",
   };
 }
 
@@ -171,6 +189,7 @@ export function ManageFacultyPage() {
   const isExtendedLive = extendedLiveQuery.data ?? false;
   const [showExternalPicker, setShowExternalPicker] = useState(false);
   const [showPreferredPicker, setShowPreferredPicker] = useState(false);
+  const [showAvoidedPicker, setShowAvoidedPicker] = useState(false);
 
   const selectedFaculty = useMemo(
     () =>
@@ -202,6 +221,9 @@ export function ManageFacultyPage() {
   const watchedExternalSlots = watch("external_blocked_slots");
   const watchedAvailableSlots = watch("available_slots");
   const watchedPreferredSlots = watch("preferred_slots");
+  const watchedAvoidedSlots = watch("avoided_slots");
+  const watchedPreferredSlotsMode = watch("preferred_slots_mode");
+  const watchedPendingAvailabilityMode = watch("pending_availability_mode");
 
   const openInspector = (target: string | "new" | null) => {
     if (isDirty && target !== selectedId) {
@@ -214,11 +236,16 @@ export function ManageFacultyPage() {
       reset(toFormValues(null));
       setShowExternalPicker(false);
       setShowPreferredPicker(false);
+      setShowAvoidedPicker(false);
     } else if (target) {
       const rec = faculty.find((f) => f.id === target) ?? null;
       reset(toFormValues(rec));
       setShowExternalPicker((rec?.external_blocked_slots?.length ?? 0) > 0);
-      setShowPreferredPicker((rec?.preferred_slots?.length ?? 0) > 0);
+      setShowPreferredPicker(
+        (rec?.preferred_slots?.length ?? 0) > 0 ||
+          rec?.preferred_slots_mode === "strict",
+      );
+      setShowAvoidedPicker((rec?.avoided_slots?.length ?? 0) > 0);
     }
   };
 
@@ -251,6 +278,11 @@ export function ManageFacultyPage() {
         external_blocked_slots: values.external_blocked_slots as SlotMatrixEntry[],
         available_slots: values.available_slots as SlotMatrixEntry[],
         preferred_slots: values.preferred_slots as SlotMatrixEntry[],
+        avoided_slots: values.avoided_slots as SlotMatrixEntry[],
+        preferred_slots_mode:
+          values.preferred_slots_mode as FacultyPreferredSlotsMode,
+        pending_availability_mode:
+          values.pending_availability_mode as FacultyPendingAvailabilityMode,
       };
       if (selectedId === "new" || !selectedFaculty) {
         return createFaculty(input, isDevPreview);
@@ -406,8 +438,31 @@ export function ManageFacultyPage() {
       accessor: (f) => f.full_name ?? "",
       cell: (f) => (
         <div className="min-w-0">
-          <div className="truncate font-medium">
-            {f.full_name ?? "Unnamed Instructor"}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate font-medium">
+              {f.full_name ?? "Unnamed Instructor"}
+            </span>
+            {f.employment_type === "contractual" && (
+              <Badge tone="joint" mono>
+                Contractual
+              </Badge>
+            )}
+            {f.employment_type === "guest" && (
+              <Badge tone="neutral" mono>
+                Guest
+              </Badge>
+            )}
+            {f.is_sust_adjunct && (
+              <Badge tone="lab" mono>
+                SUST
+              </Badge>
+            )}
+            {f.preferred_slots_mode === "strict" &&
+              (f.preferred_slots?.length ?? 0) > 0 && (
+                <Badge tone="theory" mono>
+                  Strict {f.preferred_slots?.length}s
+                </Badge>
+              )}
           </div>
           {f.designation && (
             <div className="truncate text-[11.5px] text-[var(--ink-muted)]">
@@ -872,7 +927,9 @@ export function ManageFacultyPage() {
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                  Permanent Weekly Off-Days (R7)
+                  {watchedEmploymentType === "permanent"
+                    ? "Permanent Weekly Off-Days (R7)"
+                    : "Weekly Off-Days (Hard Exclusion)"}
                 </span>
                 <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
                   {watchedOffDays.length} selected
@@ -1038,22 +1095,24 @@ export function ManageFacultyPage() {
                       <div
                         role="group"
                         aria-label="Faculty employment category"
-                        className="inline-flex h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
+                        className="grid grid-cols-2 gap-0.5 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5 sm:grid-cols-4"
                       >
                         {(
                           [
                             { id: "permanent", label: "Permanent" },
                             { id: "adjunct", label: "Adjunct" },
-                            { id: "guest", label: "Guest / External" },
+                            { id: "contractual", label: "Contractual" },
+                            { id: "guest", label: "Guest / Ext" },
                           ] as const
                         ).map((opt) => (
                           <button
                             key={opt.id}
                             type="button"
+                            data-testid={`faculty-category-${opt.id}`}
                             aria-pressed={field.value === opt.id}
                             onClick={() => field.onChange(opt.id)}
                             className={cn(
-                              "flex-1 rounded-[5px] px-2.5 text-[12px] font-medium transition-colors",
+                              "h-[30px] rounded-[5px] px-2 text-[11.5px] font-medium transition-colors",
                               field.value === opt.id
                                 ? "bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
                                 : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
@@ -1146,47 +1205,112 @@ export function ManageFacultyPage() {
                   </div>
                 )}
 
+                {watchedEmploymentType === "contractual" && (
+                  <div
+                    data-testid="faculty-contractual-info"
+                    className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-[12px]"
+                  >
+                    <div className="font-medium text-[var(--ink-primary)]">
+                      Contractual Faculty Scheduling
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                      Honors declared OFF days, Booked / Busy slot exclusions,
+                      and optional Preferred or Avoided slot rules without
+                      Permanent R7 or strict Guest R5 blockers.
+                    </div>
+                  </div>
+                )}
+
                 {watchedEmploymentType === "guest" && (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
+                    <div className="flex flex-col gap-1.5 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                      <label
+                        htmlFor="faculty-pending-availability-mode"
+                        className="text-[12px] font-semibold text-[var(--ink-primary)]"
+                      >
+                        When Available Slots Are Empty (Pending External Schedule)
+                      </label>
+                      <Controller
+                        name="pending_availability_mode"
+                        control={control}
+                        render={({ field }) => (
+                          <select
+                            id="faculty-pending-availability-mode"
+                            data-testid="faculty-pending-availability-mode"
+                            value={field.value}
+                            onChange={(e) =>
+                              field.onChange(
+                                e.target.value as FacultyPendingAvailabilityMode,
+                              )
+                            }
+                            className="h-[34px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-brand)]"
+                          >
+                            <option value="inherit">
+                              Inherit Global Default (Timetable Settings)
+                            </option>
+                            <option value="strict_whitelist">
+                              Strict Whitelist Only (R5 — Block If Empty)
+                            </option>
+                            <option value="open_until_declared">
+                              Open Until Declared (Allow Solve Before Slots Filled)
+                            </option>
+                          </select>
+                        )}
+                      />
+                    </div>
+
                     <DaySlotMatrixPicker
                       testId="faculty-guest-available-slots"
                       label="Guest Declared Available Slots (R5)"
-                      description="Guest faculty have zero implicit availability; select approved slots."
+                      description="Select approved teaching slots once provided by the external department."
+                      disabledDays={watchedOffDays}
                       value={watchedAvailableSlots}
                       onChange={(next) =>
                         setValue("available_slots", next, { shouldDirty: true })
                       }
                       tone="lab"
                     />
-                    {watchedAvailableSlots.length === 0 && (
-                      <div
-                        role="status"
-                        className="flex items-start gap-2 rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3 py-2 text-[12px] text-[var(--sem-conflict-ink)]"
-                      >
-                        <WarningCircle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          R5 Blocker: Guest faculty with 0 available slots cannot be scheduled in preflight.
-                        </span>
-                      </div>
-                    )}
+                    {watchedAvailableSlots.length === 0 &&
+                      (watchedPendingAvailabilityMode === "open_until_declared" ? (
+                        <div
+                          role="status"
+                          className="flex items-start gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] text-[var(--ink-secondary)]"
+                        >
+                          <Info size={15} className="mt-0.5 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
+                          <span>
+                            Open Until Declared: this external instructor can be scheduled on non-off, non-booked slots until their specific window is filled in.
+                          </span>
+                        </div>
+                      ) : (
+                        <div
+                          role="status"
+                          className="flex items-start gap-2 rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3 py-2 text-[12px] text-[var(--sem-conflict-ink)]"
+                        >
+                          <WarningCircle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            R5 Blocker (Strict Whitelist): Guest faculty with 0 available slots cannot be scheduled unless switched to Open Until Declared.
+                          </span>
+                        </div>
+                      ))}
                   </div>
                 )}
 
-                {/* Checkbox Off = Gray Progressive Disclosure for R4 & R8 */}
+                {/* Universal Per-Faculty Booked, Preferred (Soft/Strict) & Avoided Slots (All Categories) */}
                 <div className="space-y-2">
                   <label
                     className={cn(
                       "flex cursor-pointer items-center justify-between gap-3 rounded-[var(--r-control)] border px-3 py-2 text-[12.5px] transition-colors",
                       showExternalPicker || watchedExternalSlots.length > 0
-                        ? "border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)]/35 text-[var(--ink-primary)]"
+                        ? "border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)]/40 text-[var(--ink-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
                     )}
                   >
                     <span>
-                      R4 External-Dept Teaching Blocks ({watchedExternalSlots.length})
+                      Booked / Busy Slots — Hard Exclusion ({watchedExternalSlots.length})
                     </span>
                     <input
                       type="checkbox"
+                      data-testid="toggle-faculty-booked-slots"
                       checked={showExternalPicker || watchedExternalSlots.length > 0}
                       onChange={(e) => setShowExternalPicker(e.target.checked)}
                       className="h-3.5 w-3.5 accent-[var(--accent-brand)]"
@@ -1195,44 +1319,142 @@ export function ManageFacultyPage() {
                   {(showExternalPicker || watchedExternalSlots.length > 0) && (
                     <DaySlotMatrixPicker
                       testId="faculty-external-blocked-slots"
-                      label="External Teaching Blocks (R4)"
-                      description="Slots reserved by external department obligations."
+                      label="Booked / Busy Slots (R4 Hard Exclusion)"
+                      description="Click cells, day headers (e.g. Sat 1–7), or add a time range (e.g. Mon 13:10–16:10). Solver never places classes here."
+                      disabledDays={watchedOffDays}
+                      allowTimeRange
                       value={watchedExternalSlots}
                       onChange={(next) =>
                         setValue("external_blocked_slots", next, { shouldDirty: true })
                       }
-                      tone="joint"
+                      tone="conflict"
                     />
                   )}
 
                   <label
                     className={cn(
                       "flex cursor-pointer items-center justify-between gap-3 rounded-[var(--r-control)] border px-3 py-2 text-[12.5px] transition-colors",
-                      showPreferredPicker || watchedPreferredSlots.length > 0
+                      showPreferredPicker ||
+                        watchedPreferredSlots.length > 0 ||
+                        watchedPreferredSlotsMode === "strict"
                         ? "border-[var(--accent-brand-border)] bg-[var(--accent-brand-soft)]/50 text-[var(--ink-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
                     )}
                   >
                     <span>
-                      R8 Preferred Teaching Slots ({watchedPreferredSlots.length})
+                      Preferred Teaching Slots — R8 (
+                      {watchedPreferredSlots.length}
+                      {watchedPreferredSlotsMode === "strict" ? " · Strict Only" : ""}
+                      )
                     </span>
                     <input
                       type="checkbox"
-                      checked={showPreferredPicker || watchedPreferredSlots.length > 0}
+                      data-testid="toggle-faculty-preferred-slots"
+                      checked={
+                        showPreferredPicker ||
+                        watchedPreferredSlots.length > 0 ||
+                        watchedPreferredSlotsMode === "strict"
+                      }
                       onChange={(e) => setShowPreferredPicker(e.target.checked)}
                       className="h-3.5 w-3.5 accent-[var(--accent-brand)]"
                     />
                   </label>
-                  {(showPreferredPicker || watchedPreferredSlots.length > 0) && (
+                  {(showPreferredPicker ||
+                    watchedPreferredSlots.length > 0 ||
+                    watchedPreferredSlotsMode === "strict") && (
+                    <div className="space-y-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-semibold text-[var(--ink-primary)]">
+                          Preferred Slot Enforcement Mode
+                        </span>
+                        <Controller
+                          name="preferred_slots_mode"
+                          control={control}
+                          render={({ field }) => (
+                            <div
+                              role="group"
+                              aria-label="Preferred slot enforcement mode"
+                              className="inline-flex h-[30px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
+                            >
+                              {(
+                                [
+                                  { id: "soft", label: "Soft Preference (R8)" },
+                                  { id: "strict", label: "Strict / Exclusive Window" },
+                                ] as const
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  data-testid={`preferred-mode-${opt.id}`}
+                                  aria-pressed={field.value === opt.id}
+                                  onClick={() => field.onChange(opt.id)}
+                                  className={cn(
+                                    "rounded-[4px] px-2 text-[11px] font-medium transition-colors",
+                                    field.value === opt.id
+                                      ? "bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                                  )}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        />
+                      </div>
+
+                      <DaySlotMatrixPicker
+                        testId="faculty-preferred-slots"
+                        label={
+                          watchedPreferredSlotsMode === "strict"
+                            ? "Strict Exclusive Teaching Window (Only These Slots)"
+                            : "Preferred Teaching Windows (R8 Soft)"
+                        }
+                        description={
+                          watchedPreferredSlotsMode === "strict"
+                            ? "Hard constraint: all classes for this instructor will be placed strictly inside the selected slots."
+                            : "Soft objective preference: solver prioritizes these slots while preserving feasibility."
+                        }
+                        disabledDays={watchedOffDays}
+                        value={watchedPreferredSlots}
+                        onChange={(next) =>
+                          setValue("preferred_slots", next, { shouldDirty: true })
+                        }
+                        tone={watchedPreferredSlotsMode === "strict" ? "lab" : "brand"}
+                      />
+                    </div>
+                  )}
+
+                  <label
+                    className={cn(
+                      "flex cursor-pointer items-center justify-between gap-3 rounded-[var(--r-control)] border px-3 py-2 text-[12.5px] transition-colors",
+                      showAvoidedPicker || watchedAvoidedSlots.length > 0
+                        ? "border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)]/40 text-[var(--ink-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
+                    )}
+                  >
+                    <span>
+                      Avoided Slots — Negative R8 Preference ({watchedAvoidedSlots.length})
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-testid="toggle-faculty-avoided-slots"
+                      checked={showAvoidedPicker || watchedAvoidedSlots.length > 0}
+                      onChange={(e) => setShowAvoidedPicker(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--accent-brand)]"
+                    />
+                  </label>
+                  {(showAvoidedPicker || watchedAvoidedSlots.length > 0) && (
                     <DaySlotMatrixPicker
-                      testId="faculty-preferred-slots"
-                      label="Preferred Teaching Windows (R8)"
-                      description="Soft preference slots prioritized in objective weighting."
-                      value={watchedPreferredSlots}
+                      testId="faculty-avoided-slots"
+                      label="Avoided Slots (Soft Negative Preference)"
+                      description="Click a column header (e.g. P1) to avoid that slot across all active days without causing hard infeasibility."
+                      disabledDays={watchedOffDays}
+                      value={watchedAvoidedSlots}
                       onChange={(next) =>
-                        setValue("preferred_slots", next, { shouldDirty: true })
+                        setValue("avoided_slots", next, { shouldDirty: true })
                       }
-                      tone="brand"
+                      tone="joint"
                     />
                   )}
                 </div>

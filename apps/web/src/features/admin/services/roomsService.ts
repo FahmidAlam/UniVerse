@@ -12,6 +12,17 @@ export const ROOM_SELECT_COLUMNS =
 export const ROOM_EXTENDED_SELECT_COLUMNS =
   `${ROOM_SELECT_COLUMNS}, room_pool_role, available_slots`;
 
+export const ROOM_FULL_SELECT_COLUMNS =
+  `${ROOM_EXTENDED_SELECT_COLUMNS}, booked_slots, unavailable_days, calendar_pool`;
+
+export type RoomCalendarPool = "all" | "bi_semester" | "tri_semester";
+
+export const ROOM_CALENDAR_POOL_LABELS: Record<RoomCalendarPool, string> = {
+  all: "All Semesters",
+  bi_semester: "Bi-Semester Pool",
+  tri_semester: "Tri-Semester Pool",
+};
+
 export type RoomPoolRole =
   | "general"
   | "cse_lab"
@@ -40,6 +51,9 @@ export interface TimetableRoomRecord {
   dept: string | null;
   room_pool_role?: RoomPoolRole;
   available_slots?: SlotMatrixEntry[];
+  booked_slots?: SlotMatrixEntry[];
+  unavailable_days?: string[];
+  calendar_pool?: RoomCalendarPool;
 }
 
 export interface RoomWriteInput {
@@ -52,6 +66,9 @@ export interface RoomWriteInput {
   dept?: string | null;
   room_pool_role?: RoomPoolRole;
   available_slots?: SlotMatrixEntry[];
+  booked_slots?: SlotMatrixEntry[];
+  unavailable_days?: string[];
+  calendar_pool?: RoomCalendarPool;
 }
 
 export interface RoomWritePayload {
@@ -69,6 +86,12 @@ export interface ExtendedRoomWritePayload extends RoomWritePayload {
   available_slots: SlotMatrixEntry[];
 }
 
+export interface FullRoomWritePayload extends ExtendedRoomWritePayload {
+  booked_slots: SlotMatrixEntry[];
+  unavailable_days: string[];
+  calendar_pool: RoomCalendarPool;
+}
+
 function normalizeSlotList(raw: unknown): SlotMatrixEntry[] {
   if (!Array.isArray(raw)) return [];
   const validDays = new Set<string>(ACADEMIC_WEEK_DAYS);
@@ -76,18 +99,54 @@ function normalizeSlotList(raw: unknown): SlotMatrixEntry[] {
   const out: SlotMatrixEntry[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    const obj = item as { day?: unknown; period_idx?: unknown };
+    const obj = item as {
+      day?: unknown;
+      period_idx?: unknown;
+      start?: unknown;
+      end?: unknown;
+    };
     const day = String(obj.day ?? "").trim();
-    const periodIdx = Number(obj.period_idx);
-    if (!validDays.has(day) || !Number.isInteger(periodIdx) || periodIdx < 1 || periodIdx > 12) {
-      continue;
+    if (!validDays.has(day)) continue;
+    const hasPeriod =
+      obj.period_idx !== undefined &&
+      obj.period_idx !== null &&
+      obj.period_idx !== "";
+    const periodIdx = hasPeriod ? Number(obj.period_idx) : Number.NaN;
+    const start =
+      typeof obj.start === "string" && obj.start.trim()
+        ? obj.start.trim()
+        : undefined;
+    const end =
+      typeof obj.end === "string" && obj.end.trim()
+        ? obj.end.trim()
+        : undefined;
+
+    if (Number.isInteger(periodIdx) && periodIdx >= 1 && periodIdx <= 12) {
+      const key = `${day}|p:${periodIdx}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ day, period_idx: periodIdx });
+    } else if (start && end) {
+      const key = `${day}|t:${start}-${end}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ day, start, end });
     }
-    const key = `${day}|${periodIdx}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ day, period_idx: periodIdx });
   }
   return out;
+}
+
+function normalizeUnavailableDays(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const validDays = new Set<string>(ACADEMIC_WEEK_DAYS);
+  const inputSet = new Set(raw.map((d) => String(d).trim()));
+  return ACADEMIC_WEEK_DAYS.filter((d) => validDays.has(d) && inputSet.has(d));
+}
+
+function normalizeCalendarPool(raw: unknown): RoomCalendarPool {
+  const val = String(raw ?? "all").trim().toLowerCase();
+  if (val === "bi_semester" || val === "tri_semester") return val;
+  return "all";
 }
 
 export function inferRoomPoolRole(input: {
@@ -153,6 +212,18 @@ export function toExtendedRoomWritePayload(
   };
 }
 
+export function toFullRoomWritePayload(
+  input: RoomWriteInput,
+): FullRoomWritePayload {
+  const ext = toExtendedRoomWritePayload(input);
+  return {
+    ...ext,
+    booked_slots: normalizeSlotList(input.booked_slots),
+    unavailable_days: normalizeUnavailableDays(input.unavailable_days),
+    calendar_pool: normalizeCalendarPool(input.calendar_pool),
+  };
+}
+
 function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
   const code = err.code ?? "";
@@ -163,6 +234,7 @@ function isMissingColumnError(err: { code?: string; message?: string } | null): 
 function normalizeRoomRow(
   raw: Record<string, unknown>,
   extended: boolean,
+  committeeExt = false,
 ): TimetableRoomRecord {
   const base: TimetableRoomRecord = {
     id: String(raw.id),
@@ -193,10 +265,18 @@ function normalizeRoomRow(
     ...base,
     room_pool_role,
     available_slots: normalizeSlotList(raw.available_slots),
+    booked_slots: committeeExt ? normalizeSlotList(raw.booked_slots) : [],
+    unavailable_days: committeeExt
+      ? normalizeUnavailableDays(raw.unavailable_days)
+      : [],
+    calendar_pool: committeeExt
+      ? normalizeCalendarPool(raw.calendar_pool)
+      : "all",
   };
 }
 
 let cachedRoomExtendedSupported: boolean | null = null;
+let cachedRoomCommitteeExtSupported: boolean | null = null;
 
 export async function isRoomExtendedSchemaLive(
   isDevPreview: boolean,
@@ -220,6 +300,26 @@ export async function fetchRooms(
     return [...devPreviewRoomsStore].sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  if (cachedRoomCommitteeExtSupported !== false) {
+    const fullRes = await supabase
+      .from("timetable_rooms")
+      .select(ROOM_FULL_SELECT_COLUMNS)
+      .order("is_lab", { ascending: false })
+      .order("name");
+
+    if (!fullRes.error) {
+      cachedRoomExtendedSupported = true;
+      cachedRoomCommitteeExtSupported = true;
+      return ((fullRes.data ?? []) as unknown as Record<string, unknown>[]).map(
+        (r) => normalizeRoomRow(r, true, true),
+      );
+    }
+    if (!isMissingColumnError(fullRes.error)) {
+      throw new Error(fullRes.error.message);
+    }
+    cachedRoomCommitteeExtSupported = false;
+  }
+
   const extRes = await supabase
     .from("timetable_rooms")
     .select(ROOM_EXTENDED_SELECT_COLUMNS)
@@ -229,7 +329,7 @@ export async function fetchRooms(
   if (!extRes.error) {
     cachedRoomExtendedSupported = true;
     return ((extRes.data ?? []) as unknown as Record<string, unknown>[]).map((r) =>
-      normalizeRoomRow(r, true),
+      normalizeRoomRow(r, true, false),
     );
   }
 
@@ -249,7 +349,7 @@ export async function fetchRooms(
   }
 
   return ((data ?? []) as unknown as Record<string, unknown>[]).map((r) =>
-    normalizeRoomRow(r, false),
+    normalizeRoomRow(r, false, false),
   );
 }
 
@@ -258,17 +358,36 @@ export async function createRoom(
   isDevPreview: boolean,
 ): Promise<TimetableRoomRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const extPayload = toExtendedRoomWritePayload(input);
-    const duplicate = devPreviewRoomsStore.some((r) => r.name === extPayload.name);
+    const fullPayload = toFullRoomWritePayload(input);
+    const duplicate = devPreviewRoomsStore.some((r) => r.name === fullPayload.name);
     if (duplicate) {
-      throw new Error(`Room "${extPayload.name}" already exists.`);
+      throw new Error(`Room "${fullPayload.name}" already exists.`);
     }
     const created: TimetableRoomRecord = {
       id: `preview-room-${Date.now()}`,
-      ...extPayload,
+      ...fullPayload,
     };
     devPreviewRoomsStore.push(created);
     return created;
+  }
+
+  if (cachedRoomCommitteeExtSupported !== false) {
+    const fullPayload = toFullRoomWritePayload(input);
+    const { data, error } = await supabase
+      .from("timetable_rooms")
+      .insert(fullPayload)
+      .select(ROOM_FULL_SELECT_COLUMNS)
+      .single();
+
+    if (!error) {
+      cachedRoomExtendedSupported = true;
+      cachedRoomCommitteeExtSupported = true;
+      return normalizeRoomRow(data as unknown as Record<string, unknown>, true, true);
+    }
+    if (!isMissingColumnError(error)) {
+      throw new Error(error.message);
+    }
+    cachedRoomCommitteeExtSupported = false;
   }
 
   if (cachedRoomExtendedSupported !== false) {
@@ -281,7 +400,7 @@ export async function createRoom(
 
     if (!error) {
       cachedRoomExtendedSupported = true;
-      return normalizeRoomRow(data as unknown as Record<string, unknown>, true);
+      return normalizeRoomRow(data as unknown as Record<string, unknown>, true, false);
     }
     if (!isMissingColumnError(error)) {
       throw new Error(error.message);
@@ -300,7 +419,7 @@ export async function createRoom(
     throw new Error(error.message);
   }
 
-  return normalizeRoomRow(data as unknown as Record<string, unknown>, false);
+  return normalizeRoomRow(data as unknown as Record<string, unknown>, false, false);
 }
 
 export async function updateRoom(
@@ -309,12 +428,32 @@ export async function updateRoom(
   isDevPreview: boolean,
 ): Promise<TimetableRoomRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const extPayload = toExtendedRoomWritePayload(input);
+    const fullPayload = toFullRoomWritePayload(input);
     const idx = devPreviewRoomsStore.findIndex((r) => r.id === id);
     if (idx === -1) throw new Error("Room record not found.");
-    const updated: TimetableRoomRecord = { id, ...extPayload };
+    const updated: TimetableRoomRecord = { id, ...fullPayload };
     devPreviewRoomsStore[idx] = updated;
     return updated;
+  }
+
+  if (cachedRoomCommitteeExtSupported !== false) {
+    const fullPayload = toFullRoomWritePayload(input);
+    const { data, error } = await supabase
+      .from("timetable_rooms")
+      .update(fullPayload)
+      .eq("id", id)
+      .select(ROOM_FULL_SELECT_COLUMNS)
+      .single();
+
+    if (!error) {
+      cachedRoomExtendedSupported = true;
+      cachedRoomCommitteeExtSupported = true;
+      return normalizeRoomRow(data as unknown as Record<string, unknown>, true, true);
+    }
+    if (!isMissingColumnError(error)) {
+      throw new Error(error.message);
+    }
+    cachedRoomCommitteeExtSupported = false;
   }
 
   if (cachedRoomExtendedSupported !== false) {
@@ -328,7 +467,7 @@ export async function updateRoom(
 
     if (!error) {
       cachedRoomExtendedSupported = true;
-      return normalizeRoomRow(data as unknown as Record<string, unknown>, true);
+      return normalizeRoomRow(data as unknown as Record<string, unknown>, true, false);
     }
     if (!isMissingColumnError(error)) {
       throw new Error(error.message);
@@ -348,7 +487,7 @@ export async function updateRoom(
     throw new Error(error.message);
   }
 
-  return normalizeRoomRow(data as unknown as Record<string, unknown>, false);
+  return normalizeRoomRow(data as unknown as Record<string, unknown>, false, false);
 }
 
 export async function bulkSetRoomsActive(

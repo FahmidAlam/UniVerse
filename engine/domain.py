@@ -597,19 +597,32 @@ class FacultyPolicyProfile:
     external_blocked_slots: tuple[SlotWindow, ...] = ()
     available_slots: tuple[SlotWindow, ...] = ()
     preferred_slots: tuple[SlotWindow, ...] = ()
+    avoided_slots: tuple[SlotWindow, ...] = ()
+    preferred_slots_mode: str = 'soft'
+    pending_availability_mode: str = 'inherit'
     is_active: bool = True
     dept: str | None = None
 
     def __post_init__(self):
         if not _trim(self.acronym):
             raise ValueError('FacultyPolicyProfile requires acronym')
-        if self.employment_type not in ('permanent', 'adjunct', 'guest'):
+        if self.employment_type not in ('permanent', 'adjunct', 'contractual', 'guest'):
             raise ValueError(f'Unknown employment_type: {self.employment_type!r}')
+        if self.preferred_slots_mode not in ('soft', 'strict'):
+            raise ValueError(f'Unknown preferred_slots_mode: {self.preferred_slots_mode!r}')
+        if self.pending_availability_mode not in ('inherit', 'strict_whitelist', 'open_until_declared'):
+            raise ValueError(f'Unknown pending_availability_mode: {self.pending_availability_mode!r}')
 
     @classmethod
     def from_dict(cls, data: Any) -> 'FacultyPolicyProfile':
         if not isinstance(data, dict):
             raise ValueError('Faculty item must be a JSON object')
+        pref_mode = str(data.get('preferred_slots_mode') or 'soft').strip().lower()
+        if pref_mode not in ('soft', 'strict'):
+            pref_mode = 'soft'
+        pending_mode = str(data.get('pending_availability_mode') or 'inherit').strip().lower()
+        if pending_mode not in ('inherit', 'strict_whitelist', 'open_until_declared'):
+            pending_mode = 'inherit'
         return cls(
             acronym=str(data.get('acronym') or '').strip().upper(),
             employment_type=str(data.get('employment_type') or 'permanent').strip().lower(),
@@ -619,6 +632,9 @@ class FacultyPolicyProfile:
             external_blocked_slots=tuple(SlotWindow.from_dict(s) for s in (data.get('external_blocked_slots') or [])),
             available_slots=tuple(SlotWindow.from_dict(s) for s in (data.get('available_slots') or [])),
             preferred_slots=tuple(SlotWindow.from_dict(s) for s in (data.get('preferred_slots') or [])),
+            avoided_slots=tuple(SlotWindow.from_dict(s) for s in (data.get('avoided_slots') or [])),
+            preferred_slots_mode=pref_mode,
+            pending_availability_mode=pending_mode,
             is_active=bool(data.get('is_active', True)),
             dept=str(data['dept']).strip() if data.get('dept') else None,
         )
@@ -632,6 +648,9 @@ class RoomPolicyProfile:
     is_gallery: bool = False
     capacity: int | None = None
     available_slots: tuple[SlotWindow, ...] = ()
+    booked_slots: tuple[SlotWindow, ...] = ()
+    unavailable_days: tuple[str, ...] = ()
+    calendar_pool: str = 'all'
     is_active: bool = True
     dept: str | None = None
 
@@ -640,12 +659,17 @@ class RoomPolicyProfile:
             raise ValueError('RoomPolicyProfile requires name')
         if self.room_pool_role not in ('general', 'cse_lab', 'ecl_lab', 'physics_lab', 'gallery', 'other'):
             raise ValueError(f'Unknown room_pool_role: {self.room_pool_role!r}')
+        if self.calendar_pool not in ('all', 'bi_semester', 'tri_semester'):
+            raise ValueError(f'Unknown calendar_pool: {self.calendar_pool!r}')
 
     @classmethod
     def from_dict(cls, data: Any) -> 'RoomPolicyProfile':
         if not isinstance(data, dict):
             raise ValueError('Room item must be a JSON object')
         cap = data.get('capacity')
+        cal_pool = str(data.get('calendar_pool') or 'all').strip().lower()
+        if cal_pool not in ('all', 'bi_semester', 'tri_semester'):
+            cal_pool = 'all'
         return cls(
             name=str(data.get('name') or '').strip(),
             room_pool_role=str(data.get('room_pool_role') or 'general').strip().lower(),
@@ -653,6 +677,9 @@ class RoomPolicyProfile:
             is_gallery=bool(data.get('is_gallery', False)),
             capacity=int(cap) if cap is not None and cap != '' else None,
             available_slots=tuple(SlotWindow.from_dict(s) for s in (data.get('available_slots') or [])),
+            booked_slots=tuple(SlotWindow.from_dict(s) for s in (data.get('booked_slots') or [])),
+            unavailable_days=tuple(str(d).strip() for d in (data.get('unavailable_days') or []) if str(d).strip()),
+            calendar_pool=cal_pool,
             is_active=bool(data.get('is_active', True)),
             dept=str(data['dept']).strip() if data.get('dept') else None,
         )
@@ -667,6 +694,8 @@ class CoursePolicyProfile:
     is_service: bool = False
     is_physics_lab: bool = False
     default_weekly_sessions: int | None = None
+    theory_slot_mode: str = 'default'
+    notes: str | None = None
     dept_code: str = 'CSE'
     is_active: bool = True
 
@@ -675,12 +704,17 @@ class CoursePolicyProfile:
             raise ValueError('CoursePolicyProfile requires code and title')
         if self.class_type not in ('theory', 'lab'):
             raise ValueError(f'Unknown class_type: {self.class_type!r}')
+        if self.theory_slot_mode not in ('default', 'consecutive_pair', 'single_slot'):
+            raise ValueError(f'Unknown theory_slot_mode: {self.theory_slot_mode!r}')
 
     @classmethod
     def from_dict(cls, data: Any) -> 'CoursePolicyProfile':
         if not isinstance(data, dict):
             raise ValueError('Course item must be a JSON object')
         dws = data.get('default_weekly_sessions')
+        raw_mode = str(data.get('theory_slot_mode') or 'default').strip().lower()
+        if raw_mode not in ('default', 'consecutive_pair', 'single_slot'):
+            raw_mode = 'default'
         return cls(
             code=str(data.get('code') or '').strip().upper(),
             title=str(data.get('title') or '').strip(),
@@ -689,6 +723,8 @@ class CoursePolicyProfile:
             is_service=bool(data.get('is_service', False)),
             is_physics_lab=bool(data.get('is_physics_lab', False)),
             default_weekly_sessions=int(dws) if dws is not None else None,
+            theory_slot_mode=raw_mode,
+            notes=str(data['notes']).strip() if data.get('notes') else None,
             dept_code=str(data.get('dept_code') or 'CSE').strip(),
             is_active=bool(data.get('is_active', True)),
         )
@@ -723,6 +759,8 @@ class CommitteePolicySnapshot:
     section_hard_max_classes_per_day: int = 6
     friday_load_penalty_weight: int = 45
     allow_theory_in_cse_labs: bool = False
+    guest_pending_availability_mode: str = 'strict_whitelist'
+    consecutive_theory_course_codes: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.schema_version != 1:
@@ -753,6 +791,8 @@ class CommitteePolicySnapshot:
             raise ValueError('section_min_classes_per_day cannot exceed section_target_max_classes_per_day')
         if isinstance(self.friday_load_penalty_weight, bool) or not 0 <= self.friday_load_penalty_weight <= 500:
             raise ValueError('friday_load_penalty_weight must be between 0 and 500')
+        if self.guest_pending_availability_mode not in ('strict_whitelist', 'open_until_declared'):
+            raise ValueError(f'Unknown guest_pending_availability_mode: {self.guest_pending_availability_mode!r}')
 
     @classmethod
     def from_dict(cls, data: Any) -> 'CommitteePolicySnapshot':
@@ -809,6 +849,15 @@ class CommitteePolicySnapshot:
             else max(sec_target_max, 6)
         )
 
+        consecutive_theory_codes = tuple(sorted({
+            str(code).strip().upper()
+            for code in (merged.get('consecutive_theory_course_codes') or ())
+            if str(code).strip()
+        }))
+        raw_guest_mode = str(merged.get('guest_pending_availability_mode') or 'strict_whitelist').strip().lower()
+        if raw_guest_mode not in ('strict_whitelist', 'open_until_declared'):
+            raw_guest_mode = 'strict_whitelist'
+
         return cls(
             schema_version=int(merged.get('schema_version', 1)),
             default_section_weekend=weekend,
@@ -841,6 +890,8 @@ class CommitteePolicySnapshot:
                     merged.get('pool_cse_labs_for_theory', False),
                 )
             ),
+            guest_pending_availability_mode=raw_guest_mode,
+            consecutive_theory_course_codes=consecutive_theory_codes,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -871,6 +922,8 @@ class CommitteePolicySnapshot:
             'section_hard_max_classes_per_day': self.section_hard_max_classes_per_day,
             'friday_load_penalty_weight': self.friday_load_penalty_weight,
             'allow_theory_in_cse_labs': self.allow_theory_in_cse_labs,
+            'guest_pending_availability_mode': self.guest_pending_availability_mode,
+            'consecutive_theory_course_codes': list(self.consecutive_theory_course_codes),
         }
 
     def policy_hash(self) -> str:

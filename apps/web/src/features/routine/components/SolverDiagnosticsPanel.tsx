@@ -553,7 +553,17 @@ export function SolverDiagnosticsPanel({
                 {soft.r8_faculty_preferences &&
                 soft.r8_faculty_preferences.total_with_preferences > 0
                   ? `${soft.r8_faculty_preferences.matched_slots}/${soft.r8_faculty_preferences.total_with_preferences} (${soft.r8_faculty_preferences.satisfaction_pct ?? 0}%)`
-                  : "None declared"}
+                  : soft.r8_faculty_preferences &&
+                      (soft.r8_faculty_preferences.total_with_avoided ?? 0) > 0
+                    ? `${soft.r8_faculty_preferences.avoided_hits ?? 0} avoided hit`
+                    : "None declared"}
+                {soft.r8_faculty_preferences &&
+                  soft.r8_faculty_preferences.total_with_preferences > 0 &&
+                  (soft.r8_faculty_preferences.total_with_avoided ?? 0) > 0 && (
+                    <span className="ml-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                      · {soft.r8_faculty_preferences.avoided_hits ?? 0} avoided
+                    </span>
+                  )}
               </div>
             </div>
 

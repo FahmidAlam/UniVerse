@@ -92,7 +92,10 @@ export interface BaselineConfigCounts {
 
 export interface EngineSlotWindow {
   day: string;
-  period_idx: number;
+  period_idx?: number;
+  start?: string;
+  end?: string;
+  priority?: number;
 }
 
 export interface EngineConfigPayload {
@@ -101,6 +104,9 @@ export interface EngineConfigPayload {
   friday_jummah_period?: number | null;
   schedule_external_cohorts?: boolean;
   allow_theory_in_cse_labs?: boolean;
+  low_credit_cse_theory_consecutive?: boolean;
+  guest_pending_availability_mode?: "strict_whitelist" | "open_until_declared";
+  consecutive_theory_course_codes?: string[];
   rooms: Array<{
     name: string;
     is_lab: boolean;
@@ -108,6 +114,9 @@ export interface EngineConfigPayload {
     capacity?: number;
     room_pool_role?: string;
     available_slots?: EngineSlotWindow[];
+    booked_slots?: EngineSlotWindow[];
+    unavailable_days?: string[];
+    calendar_pool?: "all" | "bi_semester" | "tri_semester";
   }>;
   teachers: Array<{
     acronym: string;
@@ -120,6 +129,9 @@ export interface EngineConfigPayload {
     external_blocked_slots?: EngineSlotWindow[];
     available_slots?: EngineSlotWindow[];
     preferred_slots?: EngineSlotWindow[];
+    avoided_slots?: EngineSlotWindow[];
+    preferred_slots_mode?: "soft" | "strict";
+    pending_availability_mode?: "inherit" | "strict_whitelist" | "open_until_declared";
   }>;
   eligibility: Array<{
     acronym: string;
@@ -148,6 +160,8 @@ export interface EngineConfigPayload {
     is_service: boolean;
     is_physics_lab: boolean;
     default_weekly_sessions: number | null;
+    theory_slot_mode?: "default" | "consecutive_pair" | "single_slot";
+    notes?: string | null;
   }>;
   settings: {
     semester_label: string | null;
@@ -172,6 +186,8 @@ export interface EngineConfigPayload {
     service_scope: "resource_only" | "ignore";
     schedule_external_cohorts?: boolean;
     allow_theory_in_cse_labs?: boolean;
+    low_credit_cse_theory_consecutive?: boolean;
+    guest_pending_availability_mode?: "strict_whitelist" | "open_until_declared";
     weights: {
       different_days: number;
       compactness: number;
@@ -233,7 +249,7 @@ export interface SolverConflictItem {
 
 export interface ResolvedFacultyOffDay {
   acronym: string;
-  employment_type: "permanent" | "adjunct" | "guest" | string;
+  employment_type: "permanent" | "adjunct" | "contractual" | "guest" | string;
   declared_off_days: string[];
   resolved_off_days: string[];
   active_teaching_days: string[];
@@ -245,6 +261,8 @@ export interface SolverSoftMetrics {
     matched_slots: number;
     total_with_preferences: number;
     satisfaction_pct: number | null;
+    avoided_hits?: number;
+    total_with_avoided?: number;
   };
   r9_sust_compactness?: {
     sust_faculty_count: number;

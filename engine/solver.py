@@ -243,7 +243,16 @@ def _normalize_config(cfg: dict) -> dict:
             continue
         if active_pool_filter and key not in active_pool_filter:
             continue
-        if any(k in raw for k in ("room_pool_role", "available_slots")):
+        if any(
+            k in raw
+            for k in (
+                "room_pool_role",
+                "available_slots",
+                "booked_slots",
+                "unavailable_days",
+                "calendar_pool",
+            )
+        ):
             has_extended_room_fields = True
         if key in physical:
             old = physical[key]
@@ -337,9 +346,18 @@ def _normalize_config(cfg: dict) -> dict:
                 "external_blocked_slots",
                 "available_slots",
                 "preferred_slots",
+                "avoided_slots",
+                "preferred_slots_mode",
+                "pending_availability_mode",
             )
         ):
             has_extended_teacher_fields = True
+        pref_mode = str(t.get("preferred_slots_mode") or "soft").strip().lower()
+        if pref_mode not in ("soft", "strict"):
+            pref_mode = "soft"
+        pending_mode = str(t.get("pending_availability_mode") or "inherit").strip().lower()
+        if pending_mode not in ("inherit", "strict_whitelist", "open_until_declared"):
+            pending_mode = "inherit"
         teacher_profiles[ac_upper] = {
             "acronym": ac_upper,
             "employment_type": str(t.get("employment_type") or "permanent").strip().lower(),
@@ -350,6 +368,9 @@ def _normalize_config(cfg: dict) -> dict:
             "external_blocked_slots": list(t.get("external_blocked_slots") or []),
             "available_slots": list(t.get("available_slots") or []),
             "preferred_slots": list(t.get("preferred_slots") or []),
+            "avoided_slots": list(t.get("avoided_slots") or []),
+            "preferred_slots_mode": pref_mode,
+            "pending_availability_mode": pending_mode,
             "is_active": bool(t.get("is_active", True)),
             "dept": t.get("dept"),
         }
@@ -539,6 +560,41 @@ def _normalize_config(cfg: dict) -> dict:
     else:
         friday_penalty_weight = policy_constraints.DEFAULT_FRIDAY_LOAD_PENALTY_WEIGHT
 
+    if "low_credit_cse_theory_consecutive" in settings and settings["low_credit_cse_theory_consecutive"] is not None:
+        low_credit_cse_theory_consecutive: bool | None = bool(settings["low_credit_cse_theory_consecutive"])
+    elif "low_credit_cse_theory_consecutive" in cfg and cfg["low_credit_cse_theory_consecutive"] is not None:
+        low_credit_cse_theory_consecutive = bool(cfg["low_credit_cse_theory_consecutive"])
+    elif committee_policy is not None:
+        low_credit_cse_theory_consecutive = bool(committee_policy.low_credit_cse_theory_consecutive)
+    else:
+        low_credit_cse_theory_consecutive = None
+
+    raw_guest_pending = (
+        settings.get("guest_pending_availability_mode")
+        or cfg.get("guest_pending_availability_mode")
+        or (committee_policy.guest_pending_availability_mode if committee_policy is not None else None)
+        or "strict_whitelist"
+    )
+    guest_pending_availability_mode = str(raw_guest_pending).strip().lower()
+    if guest_pending_availability_mode not in ("strict_whitelist", "open_until_declared"):
+        guest_pending_availability_mode = "strict_whitelist"
+
+    consecutive_theory_codes = {
+        normalize_course_code(c)
+        for c in (
+            settings.get("consecutive_theory_course_codes")
+            or cfg.get("consecutive_theory_course_codes")
+            or []
+        )
+        if normalize_course_code(c)
+    }
+    if committee_policy is not None:
+        consecutive_theory_codes.update(
+            normalize_course_code(c)
+            for c in (committee_policy.consecutive_theory_course_codes or ())
+            if normalize_course_code(c)
+        )
+
     return {
         "days": days,
         "periods": periods,
@@ -561,6 +617,9 @@ def _normalize_config(cfg: dict) -> dict:
         "theory_rooms": theory_rooms,
         "room_pools": room_pools,
         "allow_theory_in_cse_labs": allow_theory_in_cse_labs,
+        "low_credit_cse_theory_consecutive": low_credit_cse_theory_consecutive,
+        "guest_pending_availability_mode": guest_pending_availability_mode,
+        "consecutive_theory_course_codes": sorted(consecutive_theory_codes),
         "max_faculty_classes_per_day": max_faculty_classes_per_day,
         "faculty_target_max_classes_per_day": faculty_target_max_classes_per_day,
         "section_min_classes_per_day": section_min_classes_per_day,
@@ -765,6 +824,8 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
         committee_policy is not None
         or cfg.get("courses_catalog")
         or cfg.get("course_room_overrides")
+        or cfg.get("consecutive_theory_course_codes")
+        or cfg.get("low_credit_cse_theory_consecutive") is not None
         or cfg.get("sections_catalog")
     ):
         dataset = policy_constraints.apply_policy_to_dataset(dataset, cfg)
@@ -931,6 +992,11 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             c_entity_id = f"{s['cohort']} {s['code']}"
             for t in teachers_of(s):
                 prof = (cfg.get("teacher_profiles") or {}).get(str(t).strip().upper()) or {}
+                if str(prof.get("preferred_slots_mode") or "soft").lower() == "strict" and prof.get("preferred_slots"):
+                    c_rule = "R8"
+                    c_entity_type = "faculty"
+                    c_entity_id = t
+                    break
                 if prof.get("employment_type") == "guest":
                     c_rule = "R5"
                     c_entity_type = "faculty"
@@ -2020,23 +2086,16 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
         if len(rs) < 2:
             continue
         off_obj = required.get((cohort, code)) or {}
+        if policy_constraints.is_r13_consecutive_theory_offering(off_obj, cfg):
+            continue
         if committee_policy is not None:
             cr = off_obj.get("credit")
-            dept = off_obj.get("course_dept")
-            is_r13_block = (
-                committee_policy.low_credit_cse_theory_consecutive
-                and not off_obj.get("is_lab")
-                and not off_obj.get("is_service")
-                and is_cse_course(str(code), dept)
-                and cr is not None
-                and any(abs(float(cr) - c) < 1e-6 for c in (1.0, 1.5, 2.0))
-            )
             is_r12_two_cr = (
                 off_obj.get("is_lab")
                 and cr is not None
                 and abs(float(cr) - 2.0) < 1e-6
             )
-            if is_r13_block or is_r12_two_cr:
+            if is_r12_two_cr:
                 continue
         three_cr_enforced = (
             committee_policy is not None

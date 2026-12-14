@@ -1456,6 +1456,182 @@ export function TimetableSettingsPage() {
                 </div>
               </section>
 
+              <section
+                data-testid="low-credit-theory-mode-section"
+                className="ledger-card space-y-3 p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                      2-Credit CSE Theory Slot Mode (R13)
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                      Choose whether 1–2 credit CSE theory courses default to 2
+                      consecutive slots on a single day or 1 class/week (1 slot
+                      per class). Individual courses (such as ML) can still be
+                      marked as 2 consecutive slots in Manage Courses.
+                    </p>
+                  </div>
+                  <Badge
+                    tone={
+                      draft.low_credit_cse_theory_consecutive !== false
+                        ? "theory"
+                        : "joint"
+                    }
+                    data-testid="low-credit-theory-mode-badge"
+                  >
+                    {draft.low_credit_cse_theory_consecutive !== false
+                      ? "2 Consecutive Slots (R13)"
+                      : "1 Slot / Class"}
+                  </Badge>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="2-Credit CSE Theory Slot Mode"
+                  className="grid gap-3 md:grid-cols-2"
+                >
+                  {[
+                    {
+                      value: true,
+                      testId: "low-credit-theory-consecutive-btn",
+                      title: "2 Consecutive Slots on 1 Day (R13 Default)",
+                      desc: "Schedules 1–2 credit CSE theory courses as 2 back-to-back non-break-crossing slots in the same room.",
+                    },
+                    {
+                      value: false,
+                      testId: "low-credit-theory-single-btn",
+                      title: "1 Slot per Class (1 Class/Week)",
+                      desc: "Schedules 2-credit theory courses as 1 class/week unless explicitly marked as a 2-consecutive-slot exception in Courses.",
+                    },
+                  ].map((opt) => {
+                    const selected =
+                      (draft.low_credit_cse_theory_consecutive !== false) ===
+                      opt.value;
+                    return (
+                      <button
+                        key={String(opt.value)}
+                        type="button"
+                        data-testid={opt.testId}
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  low_credit_cse_theory_consecutive: opt.value,
+                                }
+                              : prev,
+                          )
+                        }
+                        className={cn(
+                          "rounded-[var(--r-control)] border p-3.5 text-left transition-colors",
+                          selected
+                            ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
+                        )}
+                      >
+                        <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                          {opt.title}
+                        </div>
+                        <p className="mt-1 text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                          {opt.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section
+                data-testid="guest-pending-availability-section"
+                className="ledger-card space-y-3 p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                      Pending External / Guest Faculty Availability (R5)
+                    </h2>
+                    <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                      Controls how Guest / External Dept faculty rows with 0
+                      declared slots yet (&ldquo;To be filled in later&rdquo;)
+                      are treated during preflight and solving. Declared
+                      whitelists are always strictly enforced.
+                    </p>
+                  </div>
+                  <Badge
+                    tone={
+                      draft.guest_pending_availability_mode ===
+                      "open_until_declared"
+                        ? "joint"
+                        : "neutral"
+                    }
+                    data-testid="guest-pending-availability-badge"
+                  >
+                    {draft.guest_pending_availability_mode ===
+                    "open_until_declared"
+                      ? "Open Until Declared"
+                      : "Strict Whitelist Only"}
+                  </Badge>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Pending External / Guest Faculty Availability"
+                  className="grid gap-3 md:grid-cols-2"
+                >
+                  {[
+                    {
+                      value: "strict_whitelist" as const,
+                      testId: "guest-pending-strict-btn",
+                      title: "Strict Whitelist Only (R5 Default)",
+                      desc: "Guest faculty with 0 declared slots are treated as having zero availability and blocked before solving.",
+                    },
+                    {
+                      value: "open_until_declared" as const,
+                      testId: "guest-pending-open-btn",
+                      title: "Open Until Declared",
+                      desc: "Allows pending external faculty rows (with empty slots) to solve without false infeasibility until their slots are entered.",
+                    },
+                  ].map((opt) => {
+                    const selected =
+                      (draft.guest_pending_availability_mode ??
+                        "strict_whitelist") === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={opt.testId}
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  guest_pending_availability_mode: opt.value,
+                                }
+                              : prev,
+                          )
+                        }
+                        className={cn(
+                          "rounded-[var(--r-control)] border p-3.5 text-left transition-colors",
+                          selected
+                            ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
+                        )}
+                      >
+                        <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                          {opt.title}
+                        </div>
+                        <p className="mt-1 text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                          {opt.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
               <section className="ledger-card space-y-3 p-5">
                 <div>
                   <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">

@@ -41,7 +41,10 @@ import {
   DaySlotMatrixPicker,
   type SlotMatrixEntry,
 } from "@/features/admin/components/DaySlotMatrixPicker";
-import { INSTITUTIONAL_DEPARTMENTS } from "@/features/admin/services/facultyService";
+import {
+  ACADEMIC_WEEK_DAYS,
+  INSTITUTIONAL_DEPARTMENTS,
+} from "@/features/admin/services/facultyService";
 import {
   bulkSetRoomsActive,
   createRoom,
@@ -49,18 +52,23 @@ import {
   fetchRooms,
   inferRoomPoolRole,
   isRoomExtendedSchemaLive,
+  ROOM_CALENDAR_POOL_LABELS,
   ROOM_POOL_ROLE_LABELS,
   updateRoom,
+  type RoomCalendarPool,
   type RoomPoolRole,
   type TimetableRoomRecord,
 } from "@/features/admin/services/roomsService";
 import { useAuth } from "@/features/auth/AuthProvider";
+import { cn } from "@/lib/utils";
 
 type RoomFilter = "all" | "labs" | "gallery" | "active" | "inactive";
 
 const slotEntrySchema = z.object({
   day: z.string(),
-  period_idx: z.number().int().min(1).max(12),
+  period_idx: z.number().int().min(1).max(12).optional(),
+  start: z.string().optional(),
+  end: z.string().optional(),
 });
 
 const roomSchema = z.object({
@@ -92,6 +100,9 @@ const roomSchema = z.object({
     "other",
   ]),
   available_slots: z.array(slotEntrySchema),
+  booked_slots: z.array(slotEntrySchema),
+  unavailable_days: z.array(z.string()),
+  calendar_pool: z.enum(["all", "bi_semester", "tri_semester"]),
 });
 
 type RoomFormValues = z.infer<typeof roomSchema>;
@@ -108,6 +119,9 @@ function toFormValues(room: TimetableRoomRecord | null): RoomFormValues {
       is_active: true,
       room_pool_role: "general",
       available_slots: [],
+      booked_slots: [],
+      unavailable_days: [],
+      calendar_pool: "all",
     };
   }
   return {
@@ -120,6 +134,9 @@ function toFormValues(room: TimetableRoomRecord | null): RoomFormValues {
     is_active: room.is_active,
     room_pool_role: inferRoomPoolRole(room),
     available_slots: [...(room.available_slots ?? [])],
+    booked_slots: [...(room.booked_slots ?? [])],
+    unavailable_days: [...(room.unavailable_days ?? [])],
+    calendar_pool: room.calendar_pool ?? "all",
   };
 }
 
@@ -154,6 +171,7 @@ export function ManageRoomsPage() {
     retry: false,
   });
   const isExtendedLive = extendedLiveQuery.data ?? false;
+  const [showBookedSlotsPicker, setShowBookedSlotsPicker] = useState(false);
 
   const selectedRoom = useMemo(
     () =>
@@ -180,6 +198,18 @@ export function ManageRoomsPage() {
 
   const watchedPoolRole = watch("room_pool_role");
   const watchedAvailableSlots = watch("available_slots");
+  const watchedBookedSlots = watch("booked_slots");
+  const watchedUnavailableDays = watch("unavailable_days");
+
+  const toggleUnavailableDay = (day: string) => {
+    const exists = watchedUnavailableDays.includes(day);
+    const next = exists
+      ? watchedUnavailableDays.filter((d) => d !== day)
+      : ACADEMIC_WEEK_DAYS.filter(
+          (d) => d === day || watchedUnavailableDays.includes(d),
+        );
+    setValue("unavailable_days", [...next], { shouldDirty: true });
+  };
 
   const openInspector = (target: string | "new" | null) => {
     if (isDirty && target !== selectedId) {
@@ -189,9 +219,11 @@ export function ManageRoomsPage() {
     setSelectedId(target);
     if (target === "new") {
       reset(toFormValues(null));
+      setShowBookedSlotsPicker(false);
     } else if (target) {
       const rec = rooms.find((r) => r.id === target) ?? null;
       reset(toFormValues(rec));
+      setShowBookedSlotsPicker((rec?.booked_slots?.length ?? 0) > 0);
     }
   };
 
@@ -220,6 +252,9 @@ export function ManageRoomsPage() {
         is_active: values.is_active,
         room_pool_role: values.room_pool_role as RoomPoolRole,
         available_slots: values.available_slots as SlotMatrixEntry[],
+        booked_slots: values.booked_slots as SlotMatrixEntry[],
+        unavailable_days: values.unavailable_days,
+        calendar_pool: values.calendar_pool as RoomCalendarPool,
       };
       if (selectedId === "new" || !selectedRoom) {
         return createRoom(input, isDevPreview);
@@ -405,11 +440,29 @@ export function ManageRoomsPage() {
       header: "Room",
       accessor: (r) => r.name,
       cell: (r) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-mono-tabular font-semibold whitespace-nowrap">
             {r.name}
           </span>
           <HoverCopyButton value={r.name} label="room code" />
+          {r.calendar_pool === "tri_semester" && (
+            <Badge tone="joint" mono>
+              Tri-Sem
+            </Badge>
+          )}
+          {r.calendar_pool === "bi_semester" && (
+            <Badge tone="neutral" mono>
+              Bi-Sem
+            </Badge>
+          )}
+          {((r.booked_slots?.length ?? 0) > 0 ||
+            (r.unavailable_days?.length ?? 0) > 0) && (
+            <Badge tone="conflict" mono>
+              {(r.unavailable_days?.length ?? 0) > 0
+                ? `${r.unavailable_days!.map((d) => d.slice(0, 3)).join("/")} Off`
+                : `${r.booked_slots!.length} Booked`}
+            </Badge>
+          )}
         </div>
       ),
     },
@@ -978,6 +1031,129 @@ export function ManageRoomsPage() {
                   />
                 </div>
 
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="room-calendar-pool"
+                    className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                  >
+                    Semester Calendar Pool Designation
+                  </label>
+                  <Controller
+                    name="calendar_pool"
+                    control={control}
+                    render={({ field }) => (
+                      <select
+                        id="room-calendar-pool"
+                        data-testid="room-calendar-pool"
+                        value={field.value}
+                        onChange={(e) =>
+                          field.onChange(e.target.value as RoomCalendarPool)
+                        }
+                        className="h-[38px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] focus:border-[var(--accent-brand)]"
+                      >
+                        {(
+                          Object.entries(ROOM_CALENDAR_POOL_LABELS) as [
+                            RoomCalendarPool,
+                            string,
+                          ][]
+                        ).map(([pool, label]) => (
+                          <option key={pool} value={pool}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  />
+                </div>
+
+                {/* Whole-Day Unavailability (e.g. RAB-111 Weekday-Only -> Fri, Sat Off) */}
+                <div className="flex flex-col gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                        Unavailable Days (Whole-Day Closed)
+                      </div>
+                      <div className="text-[11.5px] text-[var(--ink-muted)]">
+                        Mark days when this room/lab cannot be scheduled (e.g. Fri–Sat for weekday-only rooms).
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="room-weekends-off-preset"
+                      onClick={() =>
+                        setValue("unavailable_days", ["Friday", "Saturday"], {
+                          shouldDirty: true,
+                        })
+                      }
+                      className="rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      Weekday Only (Fri–Sat Off)
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ACADEMIC_WEEK_DAYS.map((day) => {
+                      const isClosed = watchedUnavailableDays.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          data-testid={`room-unavail-${day.toLowerCase()}`}
+                          aria-pressed={isClosed}
+                          onClick={() => toggleUnavailableDay(day)}
+                          className={cn(
+                            "h-[32px] rounded-[var(--r-control)] border px-2.5 text-[11.5px] font-medium transition-colors",
+                            isClosed
+                              ? "border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] font-semibold text-[var(--sem-conflict-ink)]"
+                              : "border-[var(--border-control)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
+                          )}
+                        >
+                          {day.slice(0, 3)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Booked / Unavailable Day+Slot Cells (Hard Exclusion) */}
+                <div className="space-y-2">
+                  <label
+                    className={cn(
+                      "flex cursor-pointer items-center justify-between gap-3 rounded-[var(--r-control)] border px-3 py-2 text-[12.5px] transition-colors",
+                      showBookedSlotsPicker || watchedBookedSlots.length > 0
+                        ? "border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)]/40 text-[var(--ink-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
+                    )}
+                  >
+                    <span>
+                      Room / Lab Booked Slots — Hard Exclusion ({watchedBookedSlots.length})
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-testid="toggle-room-booked-slots"
+                      checked={
+                        showBookedSlotsPicker || watchedBookedSlots.length > 0
+                      }
+                      onChange={(e) =>
+                        setShowBookedSlotsPicker(e.target.checked)
+                      }
+                      className="h-3.5 w-3.5 accent-[var(--accent-brand)]"
+                    />
+                  </label>
+                  {(showBookedSlotsPicker || watchedBookedSlots.length > 0) && (
+                    <DaySlotMatrixPicker
+                      testId="room-booked-slots"
+                      label="Booked / Unavailable Slots (Hard Block)"
+                      description="Click specific day+period cells reserved by other departments (e.g. Mon P2, Thu P4). Excluded from CP-SAT capacity and room assignment."
+                      disabledDays={watchedUnavailableDays}
+                      value={watchedBookedSlots}
+                      onChange={(next) =>
+                        setValue("booked_slots", next, { shouldDirty: true })
+                      }
+                      tone="conflict"
+                    />
+                  )}
+                </div>
+
                 <div className="space-y-2">
                   <DaySlotMatrixPicker
                     testId="room-shared-lab-windows"
@@ -994,6 +1170,7 @@ export function ManageRoomsPage() {
                         ? "Declare explicit slot windows available for CSE scheduling."
                         : "Optional: restrict this room to specific slots, or leave empty to keep open across all active teaching slots."
                     }
+                    disabledDays={watchedUnavailableDays}
                     value={watchedAvailableSlots}
                     onChange={(next) =>
                       setValue("available_slots", next, { shouldDirty: true })

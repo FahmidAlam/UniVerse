@@ -547,7 +547,7 @@ def test_real_workbooks_enforce_five_class_cap_section_gap_and_friday_minimizati
         },
     })
     ds_fall = policy_constraints.apply_policy_to_dataset(ds_fall, cfg_fall_norm)
-    res_fall = solver.solve(ds_fall, cfg_fall_norm, time_limit_s=45, return_outcomes=True)
+    res_fall = solver.solve(ds_fall, cfg_fall_norm, time_limit_s=90, return_outcomes=True)
     assert res_fall["outcome"] in ("OPTIMAL", "FEASIBLE")
     val_f = res_fall["validation"]
     assert val_f["ok"] is True

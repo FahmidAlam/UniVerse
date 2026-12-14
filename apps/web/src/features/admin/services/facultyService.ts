@@ -11,6 +11,9 @@ export const FACULTY_SELECT_COLUMNS =
 export const FACULTY_EXTENDED_SELECT_COLUMNS =
   `${FACULTY_SELECT_COLUMNS}, employment_type, allow_three_off_days, is_sust_adjunct, external_blocked_slots, available_slots, preferred_slots`;
 
+export const FACULTY_FULL_SELECT_COLUMNS =
+  `${FACULTY_EXTENDED_SELECT_COLUMNS}, avoided_slots, preferred_slots_mode, pending_availability_mode`;
+
 export const ACADEMIC_WEEK_DAYS = [
   "Sunday",
   "Monday",
@@ -39,7 +42,18 @@ export const INSTITUTIONAL_DEPARTMENTS = [
   "Law",
 ] as const;
 
-export type FacultyEmploymentType = "permanent" | "adjunct" | "guest";
+export type FacultyEmploymentType =
+  | "permanent"
+  | "adjunct"
+  | "contractual"
+  | "guest";
+
+export type FacultyPreferredSlotsMode = "soft" | "strict";
+
+export type FacultyPendingAvailabilityMode =
+  | "inherit"
+  | "strict_whitelist"
+  | "open_until_declared";
 
 export interface TimetableFacultyRecord {
   id: string;
@@ -57,6 +71,10 @@ export interface TimetableFacultyRecord {
   external_blocked_slots?: SlotMatrixEntry[];
   available_slots?: SlotMatrixEntry[];
   preferred_slots?: SlotMatrixEntry[];
+  // Committee test configuration enhancements (gracefully falls back pre-migration)
+  avoided_slots?: SlotMatrixEntry[];
+  preferred_slots_mode?: FacultyPreferredSlotsMode;
+  pending_availability_mode?: FacultyPendingAvailabilityMode;
 }
 
 export interface FacultyWriteInput {
@@ -73,6 +91,9 @@ export interface FacultyWriteInput {
   external_blocked_slots?: SlotMatrixEntry[];
   available_slots?: SlotMatrixEntry[];
   preferred_slots?: SlotMatrixEntry[];
+  avoided_slots?: SlotMatrixEntry[];
+  preferred_slots_mode?: FacultyPreferredSlotsMode;
+  pending_availability_mode?: FacultyPendingAvailabilityMode;
 }
 
 export interface FacultyWritePayload {
@@ -94,6 +115,12 @@ export interface ExtendedFacultyWritePayload extends FacultyWritePayload {
   preferred_slots: SlotMatrixEntry[];
 }
 
+export interface FullFacultyWritePayload extends ExtendedFacultyWritePayload {
+  avoided_slots: SlotMatrixEntry[];
+  preferred_slots_mode: FacultyPreferredSlotsMode;
+  pending_availability_mode: FacultyPendingAvailabilityMode;
+}
+
 function normalizeSlotList(raw: unknown): SlotMatrixEntry[] {
   if (!Array.isArray(raw)) return [];
   const validDays = new Set<string>(ACADEMIC_WEEK_DAYS);
@@ -101,16 +128,56 @@ function normalizeSlotList(raw: unknown): SlotMatrixEntry[] {
   const out: SlotMatrixEntry[] = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    const obj = item as { day?: unknown; period_idx?: unknown };
+    const obj = item as {
+      day?: unknown;
+      period_idx?: unknown;
+      start?: unknown;
+      end?: unknown;
+      priority?: unknown;
+    };
     const day = String(obj.day ?? "").trim();
-    const periodIdx = Number(obj.period_idx);
-    if (!validDays.has(day) || !Number.isInteger(periodIdx) || periodIdx < 1 || periodIdx > 12) {
-      continue;
+    if (!validDays.has(day)) continue;
+
+    const hasPeriod =
+      obj.period_idx !== undefined &&
+      obj.period_idx !== null &&
+      obj.period_idx !== "";
+    const periodIdx = hasPeriod ? Number(obj.period_idx) : Number.NaN;
+    const start =
+      typeof obj.start === "string" && obj.start.trim()
+        ? obj.start.trim()
+        : undefined;
+    const end =
+      typeof obj.end === "string" && obj.end.trim()
+        ? obj.end.trim()
+        : undefined;
+    const priority =
+      typeof obj.priority === "number" &&
+      Number.isInteger(obj.priority) &&
+      obj.priority >= 1
+        ? obj.priority
+        : undefined;
+
+    if (Number.isInteger(periodIdx) && periodIdx >= 1 && periodIdx <= 12) {
+      const key = `${day}|p:${periodIdx}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        day,
+        period_idx: periodIdx,
+        ...(priority !== undefined ? { priority } : {}),
+      });
+    } else if (start && end) {
+      const key = `${day}|t:${start}-${end}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        day,
+        start,
+        end,
+        ...(priority !== undefined ? { priority } : {}),
+      });
     }
-    const key = `${day}|${periodIdx}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ day, period_idx: periodIdx });
   }
   return out;
 }
@@ -158,7 +225,9 @@ export function toExtendedFacultyWritePayload(
 ): ExtendedFacultyWritePayload {
   const base = toFacultyWritePayload(input);
   const emp: FacultyEmploymentType =
-    input.employment_type === "adjunct" || input.employment_type === "guest"
+    input.employment_type === "adjunct" ||
+    input.employment_type === "contractual" ||
+    input.employment_type === "guest"
       ? input.employment_type
       : "permanent";
 
@@ -168,8 +237,32 @@ export function toExtendedFacultyWritePayload(
     allow_three_off_days: emp === "permanent" ? Boolean(input.allow_three_off_days) : false,
     is_sust_adjunct: emp === "adjunct" ? Boolean(input.is_sust_adjunct) : false,
     external_blocked_slots: normalizeSlotList(input.external_blocked_slots),
-    available_slots: emp === "guest" ? normalizeSlotList(input.available_slots) : [],
+    available_slots:
+      emp === "guest" || emp === "contractual"
+        ? normalizeSlotList(input.available_slots)
+        : [],
     preferred_slots: normalizeSlotList(input.preferred_slots),
+  };
+}
+
+export function toFullFacultyWritePayload(
+  input: FacultyWriteInput,
+): FullFacultyWritePayload {
+  const ext = toExtendedFacultyWritePayload(input);
+  const prefMode: FacultyPreferredSlotsMode =
+    input.preferred_slots_mode === "strict" ? "strict" : "soft";
+  const pendingMode: FacultyPendingAvailabilityMode =
+    input.pending_availability_mode === "strict_whitelist" ||
+    input.pending_availability_mode === "open_until_declared"
+      ? input.pending_availability_mode
+      : "inherit";
+
+  return {
+    ...ext,
+    avoided_slots: normalizeSlotList(input.avoided_slots),
+    preferred_slots_mode: prefMode,
+    pending_availability_mode:
+      ext.employment_type === "guest" ? pendingMode : "inherit",
   };
 }
 
@@ -203,7 +296,12 @@ export function evaluateR7FacultyPolicy(fac: {
     return {
       valid: true,
       severity: "ok",
-      message: `${emp === "guest" ? "Guest" : "Adjunct"} faculty governed by R5/R6 bands.`,
+      message:
+        emp === "guest"
+          ? "Guest / External faculty governed by R5 availability windows."
+          : emp === "contractual"
+            ? "Contractual faculty governed by declared off-days and booked/available slots."
+            : "Adjunct faculty governed by R6 workload bands.",
     };
   }
   const n = fac.off_days.length;
@@ -245,6 +343,7 @@ function isMissingColumnError(err: { code?: string; message?: string } | null): 
 function normalizeFacultyRow(
   raw: Record<string, unknown>,
   extended: boolean,
+  committeeExt = false,
 ): TimetableFacultyRecord {
   const base: TimetableFacultyRecord = {
     id: String(raw.id),
@@ -261,7 +360,21 @@ function normalizeFacultyRow(
 
   const empRaw = String(raw.employment_type ?? "permanent").toLowerCase();
   const employment_type: FacultyEmploymentType =
-    empRaw === "adjunct" || empRaw === "guest" ? empRaw : "permanent";
+    empRaw === "adjunct" || empRaw === "contractual" || empRaw === "guest"
+      ? empRaw
+      : "permanent";
+
+  const prefModeRaw = String(raw.preferred_slots_mode ?? "soft").toLowerCase();
+  const preferred_slots_mode: FacultyPreferredSlotsMode =
+    prefModeRaw === "strict" ? "strict" : "soft";
+  const pendingModeRaw = String(
+    raw.pending_availability_mode ?? "inherit",
+  ).toLowerCase();
+  const pending_availability_mode: FacultyPendingAvailabilityMode =
+    pendingModeRaw === "strict_whitelist" ||
+    pendingModeRaw === "open_until_declared"
+      ? pendingModeRaw
+      : "inherit";
 
   return {
     ...base,
@@ -271,10 +384,14 @@ function normalizeFacultyRow(
     external_blocked_slots: normalizeSlotList(raw.external_blocked_slots),
     available_slots: normalizeSlotList(raw.available_slots),
     preferred_slots: normalizeSlotList(raw.preferred_slots),
+    avoided_slots: committeeExt ? normalizeSlotList(raw.avoided_slots) : [],
+    preferred_slots_mode: committeeExt ? preferred_slots_mode : "soft",
+    pending_availability_mode: committeeExt ? pending_availability_mode : "inherit",
   };
 }
 
 let cachedFacultyExtendedSupported: boolean | null = null;
+let cachedFacultyCommitteeExtSupported: boolean | null = null;
 
 export async function isFacultyExtendedSchemaLive(
   isDevPreview: boolean,
@@ -302,6 +419,25 @@ export async function fetchFaculty(
     );
   }
 
+  if (cachedFacultyCommitteeExtSupported !== false) {
+    const fullRes = await supabase
+      .from("timetable_faculty")
+      .select(FACULTY_FULL_SELECT_COLUMNS)
+      .order("acronym");
+
+    if (!fullRes.error) {
+      cachedFacultyExtendedSupported = true;
+      cachedFacultyCommitteeExtSupported = true;
+      return ((fullRes.data ?? []) as unknown as Record<string, unknown>[]).map(
+        (r) => normalizeFacultyRow(r, true, true),
+      );
+    }
+    if (!isMissingColumnError(fullRes.error)) {
+      throw new Error(fullRes.error.message);
+    }
+    cachedFacultyCommitteeExtSupported = false;
+  }
+
   const extRes = await supabase
     .from("timetable_faculty")
     .select(FACULTY_EXTENDED_SELECT_COLUMNS)
@@ -310,7 +446,7 @@ export async function fetchFaculty(
   if (!extRes.error) {
     cachedFacultyExtendedSupported = true;
     return ((extRes.data ?? []) as unknown as Record<string, unknown>[]).map((r) =>
-      normalizeFacultyRow(r, true),
+      normalizeFacultyRow(r, true, false),
     );
   }
 
@@ -329,7 +465,7 @@ export async function fetchFaculty(
   }
 
   return ((data ?? []) as unknown as Record<string, unknown>[]).map((r) =>
-    normalizeFacultyRow(r, false),
+    normalizeFacultyRow(r, false, false),
   );
 }
 
@@ -338,19 +474,38 @@ export async function createFaculty(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const extPayload = toExtendedFacultyWritePayload(input);
+    const fullPayload = toFullFacultyWritePayload(input);
     const duplicate = devPreviewFacultyStore.some(
-      (f) => f.acronym === extPayload.acronym,
+      (f) => f.acronym === fullPayload.acronym,
     );
     if (duplicate) {
-      throw new Error(`Faculty acronym "${extPayload.acronym}" already exists.`);
+      throw new Error(`Faculty acronym "${fullPayload.acronym}" already exists.`);
     }
     const created: TimetableFacultyRecord = {
       id: `preview-fac-${Date.now()}`,
-      ...extPayload,
+      ...fullPayload,
     };
     devPreviewFacultyStore.push(created);
     return created;
+  }
+
+  if (cachedFacultyCommitteeExtSupported !== false) {
+    const fullPayload = toFullFacultyWritePayload(input);
+    const { data, error } = await supabase
+      .from("timetable_faculty")
+      .insert(fullPayload)
+      .select(FACULTY_FULL_SELECT_COLUMNS)
+      .single();
+
+    if (!error) {
+      cachedFacultyExtendedSupported = true;
+      cachedFacultyCommitteeExtSupported = true;
+      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true, true);
+    }
+    if (!isMissingColumnError(error)) {
+      throw new Error(error.message);
+    }
+    cachedFacultyCommitteeExtSupported = false;
   }
 
   if (cachedFacultyExtendedSupported !== false) {
@@ -363,7 +518,7 @@ export async function createFaculty(
 
     if (!error) {
       cachedFacultyExtendedSupported = true;
-      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true);
+      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true, false);
     }
     if (!isMissingColumnError(error)) {
       throw new Error(error.message);
@@ -382,7 +537,7 @@ export async function createFaculty(
     throw new Error(error.message);
   }
 
-  return normalizeFacultyRow(data as unknown as Record<string, unknown>, false);
+  return normalizeFacultyRow(data as unknown as Record<string, unknown>, false, false);
 }
 
 /**
@@ -395,14 +550,14 @@ export async function upsertFacultyByAcronym(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const extPayload = toExtendedFacultyWritePayload(input);
+    const fullPayload = toFullFacultyWritePayload(input);
     const idx = devPreviewFacultyStore.findIndex(
-      (f) => f.acronym === extPayload.acronym,
+      (f) => f.acronym === fullPayload.acronym,
     );
     if (idx !== -1) {
       const updated: TimetableFacultyRecord = {
         ...devPreviewFacultyStore[idx]!,
-        ...extPayload,
+        ...fullPayload,
         is_active: true,
       };
       devPreviewFacultyStore[idx] = updated;
@@ -410,10 +565,29 @@ export async function upsertFacultyByAcronym(
     }
     const created: TimetableFacultyRecord = {
       id: `preview-fac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      ...extPayload,
+      ...fullPayload,
     };
     devPreviewFacultyStore.push(created);
     return created;
+  }
+
+  if (cachedFacultyCommitteeExtSupported !== false) {
+    const fullPayload = toFullFacultyWritePayload(input);
+    const { data, error } = await supabase
+      .from("timetable_faculty")
+      .upsert(fullPayload, { onConflict: "acronym" })
+      .select(FACULTY_FULL_SELECT_COLUMNS)
+      .single();
+
+    if (!error) {
+      cachedFacultyExtendedSupported = true;
+      cachedFacultyCommitteeExtSupported = true;
+      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true, true);
+    }
+    if (!isMissingColumnError(error)) {
+      throw new Error(error.message);
+    }
+    cachedFacultyCommitteeExtSupported = false;
   }
 
   if (cachedFacultyExtendedSupported !== false) {
@@ -426,7 +600,7 @@ export async function upsertFacultyByAcronym(
 
     if (!error) {
       cachedFacultyExtendedSupported = true;
-      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true);
+      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true, false);
     }
     if (!isMissingColumnError(error)) {
       throw new Error(error.message);
@@ -445,7 +619,7 @@ export async function upsertFacultyByAcronym(
     throw new Error(error.message);
   }
 
-  return normalizeFacultyRow(data as unknown as Record<string, unknown>, false);
+  return normalizeFacultyRow(data as unknown as Record<string, unknown>, false, false);
 }
 
 export async function updateFaculty(
@@ -454,12 +628,32 @@ export async function updateFaculty(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const extPayload = toExtendedFacultyWritePayload(input);
+    const fullPayload = toFullFacultyWritePayload(input);
     const idx = devPreviewFacultyStore.findIndex((f) => f.id === id);
     if (idx === -1) throw new Error("Faculty record not found.");
-    const updated: TimetableFacultyRecord = { id, ...extPayload };
+    const updated: TimetableFacultyRecord = { id, ...fullPayload };
     devPreviewFacultyStore[idx] = updated;
     return updated;
+  }
+
+  if (cachedFacultyCommitteeExtSupported !== false) {
+    const fullPayload = toFullFacultyWritePayload(input);
+    const { data, error } = await supabase
+      .from("timetable_faculty")
+      .update(fullPayload)
+      .eq("id", id)
+      .select(FACULTY_FULL_SELECT_COLUMNS)
+      .single();
+
+    if (!error) {
+      cachedFacultyExtendedSupported = true;
+      cachedFacultyCommitteeExtSupported = true;
+      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true, true);
+    }
+    if (!isMissingColumnError(error)) {
+      throw new Error(error.message);
+    }
+    cachedFacultyCommitteeExtSupported = false;
   }
 
   if (cachedFacultyExtendedSupported !== false) {
@@ -473,7 +667,7 @@ export async function updateFaculty(
 
     if (!error) {
       cachedFacultyExtendedSupported = true;
-      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true);
+      return normalizeFacultyRow(data as unknown as Record<string, unknown>, true, false);
     }
     if (!isMissingColumnError(error)) {
       throw new Error(error.message);
@@ -493,7 +687,7 @@ export async function updateFaculty(
     throw new Error(error.message);
   }
 
-  return normalizeFacultyRow(data as unknown as Record<string, unknown>, false);
+  return normalizeFacultyRow(data as unknown as Record<string, unknown>, false, false);
 }
 
 export async function bulkSetFacultyActive(

@@ -1,9 +1,19 @@
 import { z } from "zod";
+import {
+  encodeTheorySlotModeNote,
+  parseTheorySlotMode,
+  type CourseTheorySlotMode,
+} from "@/features/routine/services/workbookCourseScanner";
 import type { RoutineRow } from "@/features/routine/types";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
+export type { CourseTheorySlotMode };
+
 export const CATALOG_COURSES_SELECT_COLUMNS =
   "id, code, title, department_id, dept_code, credit, class_type, is_service, is_physics_lab, default_weekly_sessions, is_active, notes, created_at, updated_at";
+
+export const CATALOG_COURSES_FULL_SELECT_COLUMNS =
+  `${CATALOG_COURSES_SELECT_COLUMNS}, theory_slot_mode`;
 
 export type CourseClassType = "theory" | "lab";
 
@@ -18,6 +28,7 @@ export interface CatalogCourseRecord {
   is_service: boolean;
   is_physics_lab: boolean;
   default_weekly_sessions: number | null;
+  theory_slot_mode?: CourseTheorySlotMode;
   is_active: boolean;
   notes: string | null;
   created_at: string;
@@ -33,6 +44,7 @@ export interface CatalogCourseWriteInput {
   is_service: boolean;
   is_physics_lab: boolean;
   default_weekly_sessions: number | null;
+  theory_slot_mode?: CourseTheorySlotMode;
   is_active: boolean;
   notes?: string | null;
 }
@@ -46,6 +58,7 @@ export interface CatalogCourseWritePayload {
   is_service: boolean;
   is_physics_lab: boolean;
   default_weekly_sessions: number | null;
+  theory_slot_mode?: CourseTheorySlotMode;
   is_active: boolean;
   notes: string | null;
 }
@@ -80,6 +93,7 @@ export const catalogCourseWriteSchema = z.object({
     .min(1, "Weekly sessions must be 1–14.")
     .max(14, "Weekly sessions must be 1–14.")
     .nullable(),
+  theory_slot_mode: z.enum(["default", "consecutive_pair", "single_slot"]).optional(),
   is_active: z.boolean(),
   notes: z.string().trim().max(400).nullable().optional(),
 });
@@ -87,6 +101,13 @@ export const catalogCourseWriteSchema = z.object({
 export function toCatalogCourseWritePayload(
   input: CatalogCourseWriteInput,
 ): CatalogCourseWritePayload {
+  const effectiveTheoryMode: CourseTheorySlotMode =
+    input.class_type === "theory" &&
+    (input.theory_slot_mode === "consecutive_pair" ||
+      input.theory_slot_mode === "single_slot")
+      ? input.theory_slot_mode
+      : "default";
+
   const parsed = catalogCourseWriteSchema.parse({
     ...input,
     code: input.code.trim().toUpperCase(),
@@ -94,6 +115,7 @@ export function toCatalogCourseWritePayload(
     dept_code: input.dept_code.trim().toUpperCase() || "CSE",
     credit: Number(input.credit),
     is_physics_lab: input.class_type === "lab" ? Boolean(input.is_physics_lab) : false,
+    theory_slot_mode: effectiveTheoryMode,
     notes: input.notes?.trim() ? input.notes.trim() : null,
   });
 
@@ -106,10 +128,20 @@ export function toCatalogCourseWritePayload(
     is_service: parsed.is_service,
     is_physics_lab: parsed.is_physics_lab,
     default_weekly_sessions: parsed.default_weekly_sessions,
+    theory_slot_mode: effectiveTheoryMode,
     is_active: parsed.is_active,
     notes: parsed.notes ?? null,
   };
 }
+
+function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = err.code ?? "";
+  const msg = (err.message ?? "").toLowerCase();
+  return code === "42703" || code === "PGRST204" || msg.includes("column");
+}
+
+let cachedCourseTheoryModeSupported: boolean | null = null;
 
 function isMissingTableError(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
@@ -124,6 +156,16 @@ function isMissingTableError(err: { code?: string; message?: string } | null): b
 }
 
 function normalizeCourseRow(raw: Record<string, unknown>): CatalogCourseRecord {
+  const notes = raw.notes ? String(raw.notes) : null;
+  const colMode = parseTheorySlotMode(
+    typeof raw.theory_slot_mode === "string" ? raw.theory_slot_mode : null,
+  );
+  const noteMode = parseTheorySlotMode(notes);
+  const theory_slot_mode: CourseTheorySlotMode =
+    colMode && colMode !== "default"
+      ? colMode
+      : noteMode ?? "default";
+
   return {
     id: String(raw.id),
     code: String(raw.code ?? "").trim().toUpperCase(),
@@ -138,8 +180,9 @@ function normalizeCourseRow(raw: Record<string, unknown>): CatalogCourseRecord {
       typeof raw.default_weekly_sessions === "number"
         ? raw.default_weekly_sessions
         : null,
+    theory_slot_mode,
     is_active: raw.is_active !== false,
-    notes: raw.notes ? String(raw.notes) : null,
+    notes,
     created_at: String(raw.created_at ?? new Date().toISOString()),
     updated_at: String(raw.updated_at ?? new Date().toISOString()),
   };
@@ -192,6 +235,30 @@ export async function fetchCatalogCourses(
     };
   }
 
+  if (cachedCourseTheoryModeSupported !== false) {
+    const fullRes = await supabase
+      .from("catalog_courses")
+      .select(CATALOG_COURSES_FULL_SELECT_COLUMNS)
+      .order("code");
+
+    if (!fullRes.error) {
+      cachedCourseTheoryModeSupported = true;
+      return {
+        live: true,
+        courses: ((fullRes.data ?? []) as unknown as Record<string, unknown>[]).map(
+          normalizeCourseRow,
+        ),
+      };
+    }
+    if (isMissingTableError(fullRes.error)) {
+      return { live: false, courses: [] };
+    }
+    if (!isMissingColumnError(fullRes.error)) {
+      throw new Error(fullRes.error.message);
+    }
+    cachedCourseTheoryModeSupported = false;
+  }
+
   const { data, error } = await supabase
     .from("catalog_courses")
     .select(CATALOG_COURSES_SELECT_COLUMNS)
@@ -206,7 +273,9 @@ export async function fetchCatalogCourses(
 
   return {
     live: true,
-    courses: ((data ?? []) as Record<string, unknown>[]).map(normalizeCourseRow),
+    courses: ((data ?? []) as unknown as Record<string, unknown>[]).map(
+      normalizeCourseRow,
+    ),
   };
 }
 
@@ -232,9 +301,31 @@ export async function createCatalogCourse(
     return created;
   }
 
+  if (cachedCourseTheoryModeSupported !== false) {
+    const { data, error } = await supabase
+      .from("catalog_courses")
+      .insert(payload)
+      .select(CATALOG_COURSES_FULL_SELECT_COLUMNS)
+      .single();
+
+    if (!error) {
+      cachedCourseTheoryModeSupported = true;
+      return normalizeCourseRow(data as unknown as Record<string, unknown>);
+    }
+    if (!isMissingColumnError(error)) {
+      throw new Error(error.message);
+    }
+    cachedCourseTheoryModeSupported = false;
+  }
+
+  const { theory_slot_mode, ...fallbackPayload } = payload;
+  fallbackPayload.notes = encodeTheorySlotModeNote(
+    fallbackPayload.notes,
+    theory_slot_mode,
+  );
   const { data, error } = await supabase
     .from("catalog_courses")
-    .insert(payload)
+    .insert(fallbackPayload)
     .select(CATALOG_COURSES_SELECT_COLUMNS)
     .single();
 
@@ -242,7 +333,7 @@ export async function createCatalogCourse(
     throw new Error(error.message);
   }
 
-  return normalizeCourseRow(data as Record<string, unknown>);
+  return normalizeCourseRow(data as unknown as Record<string, unknown>);
 }
 
 export async function updateCatalogCourse(
@@ -264,9 +355,32 @@ export async function updateCatalogCourse(
     return updated;
   }
 
+  if (cachedCourseTheoryModeSupported !== false) {
+    const { data, error } = await supabase
+      .from("catalog_courses")
+      .update(payload)
+      .eq("id", id)
+      .select(CATALOG_COURSES_FULL_SELECT_COLUMNS)
+      .single();
+
+    if (!error) {
+      cachedCourseTheoryModeSupported = true;
+      return normalizeCourseRow(data as unknown as Record<string, unknown>);
+    }
+    if (!isMissingColumnError(error)) {
+      throw new Error(error.message);
+    }
+    cachedCourseTheoryModeSupported = false;
+  }
+
+  const { theory_slot_mode, ...fallbackPayload } = payload;
+  fallbackPayload.notes = encodeTheorySlotModeNote(
+    fallbackPayload.notes,
+    theory_slot_mode,
+  );
   const { data, error } = await supabase
     .from("catalog_courses")
-    .update(payload)
+    .update(fallbackPayload)
     .eq("id", id)
     .select(CATALOG_COURSES_SELECT_COLUMNS)
     .single();
@@ -275,7 +389,7 @@ export async function updateCatalogCourse(
     throw new Error(error.message);
   }
 
-  return normalizeCourseRow(data as Record<string, unknown>);
+  return normalizeCourseRow(data as unknown as Record<string, unknown>);
 }
 
 export async function bulkSetCatalogCoursesActive(

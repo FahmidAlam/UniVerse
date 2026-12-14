@@ -243,10 +243,34 @@ def _col(hmap: dict[str, int], *prefixes: str) -> int | None:
     return None
 
 
+def credit_default_weekly_sessions(
+    credit: float | None,
+    is_lab: bool = False,
+) -> int | None:
+    """Fallback weekly class count derived from credit when sheet counts are absent."""
+    if credit is None:
+        return None
+    cr = float(credit)
+    if is_lab:
+        if abs(cr - 1.0) < 1e-6:
+            return 1
+        if abs(cr - 1.5) < 1e-6:
+            return 2
+        if abs(cr - 2.0) < 1e-6:
+            return 3
+        return None
+    if abs(cr - 3.0) < 1e-6:
+        return 2
+    return None
+
+
 def derive_required_sessions(classes_total: int | None,
                              per_week_hint: int | None,
                              weeks_in_term: int,
-                             fixed: int | None = None) -> tuple[int, str]:
+                             fixed: int | None = None,
+                             *,
+                             credit: float | None = None,
+                             is_lab: bool = False) -> tuple[int, str]:
     """Weekly meetings an offering needs, and the evidence used.
 
     `fixed` (from `fixed_sessions_per_week` in Timetable Settings) overrides
@@ -267,6 +291,9 @@ def derive_required_sessions(classes_total: int | None,
         return max(1, math.ceil(classes_total / weeks_in_term)), "classes_total"
     if per_week_hint and per_week_hint > 0:
         return per_week_hint, "class_per_week"
+    credit_default = credit_default_weekly_sessions(credit, is_lab)
+    if credit_default is not None:
+        return credit_default, "default"
     return DEFAULT_SESSIONS_PER_WEEK, "default"
 
 
@@ -442,7 +469,9 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
     for oid, ((cohort, code), e) in enumerate(acc.items()):
         total = e["classes_total"] if e["has_classes"] else None
         n, basis = derive_required_sessions(total, e["per_week"], weeks_in_term,
-                                            fixed=fixed_sessions_per_week)
+                                            fixed=fixed_sessions_per_week,
+                                            credit=e["credit"],
+                                            is_lab=e["is_lab"])
         # Say out loud what a fixed count costs. The department may well
         # want every course to meet the same number of times a week, but a
         # course whose term total needs more than that is being short-

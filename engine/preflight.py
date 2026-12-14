@@ -191,19 +191,47 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         if assigned_faculty_set is None or f.acronym in assigned_faculty_set
     ]
 
-    guest_missing_slots = [
-        f.acronym for f in checked_faculty
-        if f.employment_type == "guest" and len(f.available_slots) == 0
-    ]
-    if guest_missing_slots:
+    global_guest_pending = str(
+        (raw_settings.get("guest_pending_availability_mode") if isinstance(raw_settings, dict) else None)
+        or policy.guest_pending_availability_mode
+        or "strict_whitelist"
+    ).strip().lower()
+    if global_guest_pending not in ("strict_whitelist", "open_until_declared"):
+        global_guest_pending = "strict_whitelist"
+
+    guest_missing_strict: list[str] = []
+    guest_pending_open: list[str] = []
+    for f in checked_faculty:
+        if f.employment_type == "guest" and len(f.available_slots) == 0:
+            eff_mode = (
+                f.pending_availability_mode
+                if f.pending_availability_mode in ("strict_whitelist", "open_until_declared")
+                else global_guest_pending
+            )
+            if eff_mode == "open_until_declared":
+                guest_pending_open.append(f.acronym)
+            else:
+                guest_missing_strict.append(f.acronym)
+
+    if guest_missing_strict:
         record(_make_check(
             check_id="r5-guest-availability",
             rule_id="R5",
             category="Guest Availability (R5)",
             status="blocker",
             title="Guest Faculty Missing Declared Available Slots",
-            description="Guest/external faculty have zero implicit availability; declare explicit available_slots before solving.",
-            affected_entities=guest_missing_slots,
+            description="Guest/external faculty have zero implicit availability under strict whitelist mode; declare explicit available_slots or switch to Open Until Declared.",
+            affected_entities=guest_missing_strict,
+        ))
+    elif guest_pending_open:
+        record(_make_check(
+            check_id="r5-guest-availability",
+            rule_id="R5",
+            category="Guest Availability (R5)",
+            status="warning",
+            title="Pending Guest Faculty Open Until Declared",
+            description=f"{len(guest_pending_open)} guest/external instructor(s) have no slots declared yet and are temporarily open until their availability is filled in.",
+            affected_entities=guest_pending_open,
         ))
     else:
         guest_count = sum(1 for f in checked_faculty if f.employment_type == "guest")
@@ -214,6 +242,21 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
             status="passed",
             title="Guest Faculty Availability Windows Verified",
             description=f"{guest_count} active assigned guest instructor(s) carry explicit available_slots whitelists.",
+        ))
+
+    strict_pref_empty = [
+        f.acronym for f in checked_faculty
+        if f.preferred_slots_mode == "strict" and len(f.preferred_slots) == 0
+    ]
+    if strict_pref_empty:
+        record(_make_check(
+            check_id="r8-strict-preferred-empty",
+            rule_id="R8",
+            category="Faculty Preferred Windows (R8)",
+            status="warning",
+            title="Strict Preferred Window Mode Has No Slots Selected",
+            description="Switch to Soft Preference or select exclusive slots so the strict window is explicitly defined.",
+            affected_entities=strict_pref_empty,
         ))
 
     r7_offenders: list[str] = []
@@ -285,15 +328,16 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         ))
 
     adjunct_count = sum(1 for f in active_faculty if f.employment_type == "adjunct")
+    contractual_count = sum(1 for f in active_faculty if f.employment_type == "contractual")
     sust_count = sum(1 for f in active_faculty if f.is_sust_adjunct)
     record(_make_check(
         check_id="r6-r9-adjunct-bands",
         rule_id="R6",
         category="Adjunct & SUST Compactness (R6/R9)",
         status="passed",
-        title="Adjunct Workload Bands & SUST Tagging Recorded",
+        title="Adjunct Workload Bands, Contractual & SUST Tagging Recorded",
         description=(
-            f"{adjunct_count} adjunct(s) ({sust_count} SUST-tagged) configured under distinct-course bands "
+            f"{adjunct_count} adjunct(s) ({sust_count} SUST-tagged) and {contractual_count} contractual faculty configured under distinct-course bands "
             f"(2->{policy.adjunct_day_bands.two_courses_max_days}d, "
             f"3->{policy.adjunct_day_bands.three_courses_min_days}-{policy.adjunct_day_bands.three_courses_max_days}d, "
             f"4+->{policy.adjunct_day_bands.four_plus_courses_min_days}-{policy.adjunct_day_bands.four_plus_courses_max_days}d)."
@@ -331,7 +375,19 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     physics_missing_slots = [r.name for r in physics_rooms if len(r.available_slots) == 0]
     declared_physics_codes = sorted(
         set(policy.physics_lab_course_codes)
-        | {c.code for c in courses_list if c.is_active and c.is_physics_lab}
+        | {
+            c.code
+            for c in courses_list
+            if c.is_active
+            and c.class_type == "lab"
+            and room_policy.classify_lab_kind(
+                c.code,
+                c.dept_code,
+                physics_lab_course_codes=policy.physics_lab_course_codes,
+                is_physics_lab=c.is_physics_lab,
+                room_pool_override=c.notes,
+            ) == "physics"
+        }
     )
 
     if physics_missing_slots:
@@ -383,18 +439,41 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         ),
     ))
 
+    effective_r13_default = bool(
+        raw_settings.get("low_credit_cse_theory_consecutive")
+        if isinstance(raw_settings, dict) and raw_settings.get("low_credit_cse_theory_consecutive") is not None
+        else policy.low_credit_cse_theory_consecutive
+    )
+    explicit_r13_codes = set(policy.consecutive_theory_course_codes)
     credit_mismatches: list[str] = []
     for c in courses_list:
         if not c.is_active or c.default_weekly_sessions is None:
             continue
         if c.class_type == "lab":
-            if c.credit in (1.0, 1.5) and c.default_weekly_sessions != 2:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr lab={c.default_weekly_sessions})")
-            elif c.credit == 2.0 and c.default_weekly_sessions != 3:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr lab={c.default_weekly_sessions})")
-        elif c.class_type == "theory" and not c.is_service and c.credit in (1.0, 1.5, 2.0):
-            if c.default_weekly_sessions != 2:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr CSE theory={c.default_weekly_sessions})")
+            if abs(c.credit - 1.0) < 1e-6 and c.default_weekly_sessions != 1:
+                credit_mismatches.append(f"{c.code} ({c.credit}cr lab={c.default_weekly_sessions}, expected 1)")
+            elif abs(c.credit - 1.5) < 1e-6 and c.default_weekly_sessions != 2:
+                credit_mismatches.append(f"{c.code} ({c.credit}cr lab={c.default_weekly_sessions}, expected 2)")
+            elif abs(c.credit - 2.0) < 1e-6 and c.default_weekly_sessions != 3:
+                credit_mismatches.append(f"{c.code} ({c.credit}cr lab={c.default_weekly_sessions}, expected 3)")
+        elif c.class_type == "theory" and not c.is_service:
+            c_mode = room_policy.parse_theory_slot_mode(c.theory_slot_mode) or room_policy.parse_theory_slot_mode(c.notes) or "default"
+            is_consec = (
+                c_mode == "consecutive_pair"
+                or c.code in explicit_r13_codes
+                or (
+                    c_mode == "default"
+                    and effective_r13_default
+                    and room_policy.is_cse_course(c.code, c.dept_code)
+                    and c.credit in (1.0, 1.5, 2.0)
+                )
+            )
+            if is_consec and c.default_weekly_sessions != 2:
+                credit_mismatches.append(f"{c.code} ({c.credit}cr theory consecutive={c.default_weekly_sessions}, expected 2)")
+            elif abs(c.credit - 2.0) < 1e-6 and not is_consec and (c_mode == "single_slot" or not effective_r13_default) and c.default_weekly_sessions != 1:
+                credit_mismatches.append(f"{c.code} ({c.credit}cr theory 1-slot={c.default_weekly_sessions}, expected 1)")
+            elif abs(c.credit - 3.0) < 1e-6 and c.default_weekly_sessions != 2:
+                credit_mismatches.append(f"{c.code} ({c.credit}cr theory={c.default_weekly_sessions}, expected 2)")
 
     if credit_mismatches:
         record(_make_check(
@@ -403,7 +482,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
             category="Credit & Meeting Patterns (R12/R13)",
             status="warning",
             title="Course Weekly Sessions Differ From Credit Policy",
-            description="Review courses whose default_weekly_sessions differs from R12/R13 (1/1.5cr lab->2, 2cr lab->3, 1-2cr CSE theory->2).",
+            description="Review courses whose default_weekly_sessions differs from R12/R13 (1cr lab->1, 1.5cr lab->2, 2cr lab->3; 3cr theory->2, 2cr theory->1 in 1-slot mode or 2 consecutive when enabled/exempted).",
             affected_entities=credit_mismatches,
         ))
 
