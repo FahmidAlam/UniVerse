@@ -20,6 +20,8 @@ export interface PolicySnapshotPayload {
   sust_adjunct_max_gap: number;
   low_credit_cse_theory_consecutive: boolean;
   three_credit_theory_spread: boolean;
+  guest_pending_availability_mode?: "strict_whitelist" | "open_until_declared";
+  consecutive_theory_course_codes?: string[];
   adjunct_day_bands: AdjunctDayBandsConfig;
   [key: string]: unknown;
 }
@@ -121,6 +123,8 @@ export const DEFAULT_POLICY_SNAPSHOT_FORM: SavePolicySnapshotInput = {
     sust_adjunct_max_gap: 2,
     low_credit_cse_theory_consecutive: true,
     three_credit_theory_spread: true,
+    guest_pending_availability_mode: "strict_whitelist",
+    consecutive_theory_course_codes: [],
     adjunct_day_bands: {
       two_courses_max_days: 2,
       three_courses_min_days: 3,
@@ -209,6 +213,17 @@ function normalizePolicySnapshotRow(
         rawPayload.three_credit_theory_spread ??
           defaults.three_credit_theory_spread,
       ),
+      guest_pending_availability_mode:
+        rawPayload.guest_pending_availability_mode === "open_until_declared"
+          ? "open_until_declared"
+          : "strict_whitelist",
+      consecutive_theory_course_codes: Array.isArray(
+        rawPayload.consecutive_theory_course_codes,
+      )
+        ? rawPayload.consecutive_theory_course_codes.map((c) =>
+            String(c).toUpperCase(),
+          )
+        : [],
       adjunct_day_bands: {
         two_courses_max_days: Number(
           rawBands.two_courses_max_days ??

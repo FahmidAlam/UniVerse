@@ -1187,7 +1187,8 @@ export function DistributionLedgerStage({
                   <span>Open Routine Operations</span>
                 </Link>
                 <Link
-                  to="/admin/timetable/eligibility"
+                  to="/admin/timetable/course-eligibility"
+                  data-testid="edit-course-eligibility-matrix-link"
                   className="inline-flex h-[34px] items-center gap-1.5 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-transparent px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] no-underline transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <span>Edit Course Eligibility Matrix</span>

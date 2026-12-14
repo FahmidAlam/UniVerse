@@ -160,6 +160,13 @@ def is_physics_lab_course(
     return bool(clean and clean in explicit)
 
 
+def is_physics_course(code: str, dept: str | None = None) -> bool:
+    """True if the course is a Physics course (`PHY-*` code or PHY/PHYSICS dept)."""
+    clean_code = str(code or "").strip().upper()
+    clean_dept = str(dept or "").strip().upper()
+    return clean_code.startswith("PHY") or clean_dept in {"PHY", "PHYSICS"}
+
+
 def is_eee_course(code: str, dept: str | None = None) -> bool:
     """True if the course is an EEE-related course (never misclassifies PHY-* courses)."""
     clean_code = str(code).strip().upper()
@@ -187,6 +194,43 @@ _ROOM_POOL_TAG_RE = re.compile(
     r"\[pool:(theory|gallery|cse_lab|ecl_lab|physics_lab)\]",
     re.IGNORECASE,
 )
+
+VALID_THEORY_SLOT_MODES = frozenset({
+    "default",
+    "consecutive_pair",
+    "single_slot",
+})
+_THEORY_SLOT_MODE_TAG_RE = re.compile(
+    r"\[r13:(consecutive_pair|consecutive|single_slot|single|default)\]",
+    re.IGNORECASE,
+)
+
+
+def parse_theory_slot_mode(value: Any) -> str | None:
+    """Parse an explicit per-course R13 theory slot mode override.
+
+    Accepts direct tokens ('consecutive_pair', 'single_slot', 'default', plus
+    short aliases 'consecutive'/'single') or a structured `[r13:<mode>]` tag
+    embedded inside `catalog_courses.notes` (zero-migration fallback).
+    """
+    if value is None:
+        return None
+    raw = str(value).strip().lower()
+    if raw in ("consecutive_pair", "consecutive"):
+        return "consecutive_pair"
+    if raw in ("single_slot", "single"):
+        return "single_slot"
+    if raw == "default":
+        return "default"
+    m = _THEORY_SLOT_MODE_TAG_RE.search(raw)
+    if m:
+        tok = m.group(1).lower()
+        if tok in ("consecutive_pair", "consecutive"):
+            return "consecutive_pair"
+        if tok in ("single_slot", "single"):
+            return "single_slot"
+        return "default"
+    return None
 
 
 def is_cse_theory_overflow_eligible(
@@ -241,7 +285,11 @@ def classify_lab_kind(
         return "ecl"
     if override == "cse_lab":
         return "cse"
-    if is_physics_lab or is_physics_lab_course(code, physics_lab_course_codes):
+    if (
+        is_physics_lab
+        or is_physics_lab_course(code, physics_lab_course_codes)
+        or is_physics_course(code, dept)
+    ):
         return "physics"
     if is_eee_course(code, dept):
         return "ecl"

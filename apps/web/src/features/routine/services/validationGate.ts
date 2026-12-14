@@ -172,6 +172,7 @@ export const POLICY_VIOLATION_LABELS: Record<string, string> = {
   r5_guest_availability_violations: "R5 Guest Availability Whitelist Violations",
   r6_adjunct_band_violations: "R6 Adjunct Day-Band Violations",
   r7_permanent_offday_violations: "R7 Permanent Faculty Off-Day Violations",
+  r8_strict_window_violations: "R8 Strict Faculty Window Violations",
   r9_sust_gap_violations: "R9 SUST Adjunct Max-Gap Violations",
   r10_ecl_window_violations: "R10 ECL Lab Window Violations",
   r11_physics_lab_violations: "R11 Physics Lab Exclusivity Violations",

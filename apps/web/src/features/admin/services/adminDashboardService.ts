@@ -5,15 +5,18 @@ import {
   type FacultyEmploymentType,
 } from "@/features/admin/services/facultyService";
 import { fetchRooms } from "@/features/admin/services/roomsService";
+import { fetchTimetableSettings } from "@/features/admin/services/settingsService";
 import {
   aggregateRoomLoad,
   computeBatchSectionBreakdown,
   computeFullRoomLoad,
   computeTeacherWeeklyLoad,
   deriveRoomCoverageMetrics,
+  deriveSchedulingHealth,
   type BatchSectionBreakdownResult,
   type FullRoomLoadDatum,
   type RoomLoadDatum,
+  type SchedulingHealthSummary,
   type TeacherWeeklyLoadResult,
 } from "@/features/admin/services/dashboardMetrics";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
@@ -59,9 +62,11 @@ export interface AdminDashboardCounts {
   dailySlotLoadSummary?: DailySlotLoadDatum[];
   r7AdvisoryCount?: number;
   activeRoutineEntries?: number;
+  activeRoomsCount?: number;
   distinctNonTbaRooms?: number;
   tbaRoomEntriesCount?: number;
   roomCoveragePct?: number | null;
+  schedulingHealth?: SchedulingHealthSummary;
   roomLoadSummary?: RoomLoadDatum[];
   fullRoomLoad?: FullRoomLoadDatum[];
   teacherWeeklyLoad?: TeacherWeeklyLoadResult;
@@ -319,6 +324,7 @@ export async function fetchAdminDashboardCounts(
     routinesLoadResp,
     catalogRooms,
     catalogFaculty,
+    timetableSettings,
     whitelists,
     resources,
     latestSolverRun,
@@ -329,17 +335,18 @@ export async function fetchAdminDashboardCounts(
     countTable("timetable_course_eligibility"),
     supabase
       .from("routine_versions")
-      .select("semester_label")
+      .select("semester_label, validation, stats, row_count, source")
       .eq("is_active", true)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
     supabase
       .from("routines")
-      .select("day, batch, section, room, teacher_code, teacher_name, subject_code, subject, is_service, is_active")
+      .select("day, time_start, time_end, batch, section, room, teacher_code, teacher_name, subject_code, subject, is_service, is_active")
       .eq("is_active", true),
     fetchRooms(false),
     fetchFaculty(false),
+    fetchTimetableSettings(false).catch(() => null),
     safeCountTable("whitelists"),
     safeCountTable("resources"),
     fetchLatestSolverRunSafe(),
@@ -357,12 +364,29 @@ export async function fetchAdminDashboardCounts(
   const timetableFaculty = catalogFaculty.length;
   const activeRoomsCount = catalogRooms.filter((r) => r.is_active).length;
   const coverage = deriveRoomCoverageMetrics(activeRoutineRows, activeRoomsCount);
+  const r7AdvisoryCount = countR7Advisories(catalogFaculty);
+  const activeVersionValidation =
+    activeVerResp.data &&
+    typeof activeVerResp.data.validation === "object" &&
+    activeVerResp.data.validation !== null
+      ? (activeVerResp.data.validation as Record<string, unknown>)
+      : null;
+  const schedulingHealth = deriveSchedulingHealth({
+    routines: activeRoutineRows,
+    catalogRooms,
+    settings: timetableSettings,
+    activeVersionValidation,
+    r7AdvisoryCount,
+    timetableFacultyCount: timetableFaculty,
+    timetableCourseEligibilityCount: timetableCourseEligibility,
+  });
 
   return {
     profiles,
     routines,
     notifications,
     timetableRooms,
+    activeRoomsCount,
     timetableFaculty,
     timetableCourseEligibility,
     activeVersionLabel:
@@ -374,11 +398,12 @@ export async function fetchAdminDashboardCounts(
     batchLoadSummary: aggregateBatchLoad(activeRoutineRows),
     roomCategorySummary: aggregateRoomCategories(catalogRooms),
     dailySlotLoadSummary: aggregateDailySlotLoad(activeRoutineRows),
-    r7AdvisoryCount: countR7Advisories(catalogFaculty),
+    r7AdvisoryCount,
     activeRoutineEntries: coverage.activeEntriesCount,
     distinctNonTbaRooms: coverage.distinctNonTbaRooms,
     tbaRoomEntriesCount: coverage.tbaRoomEntriesCount,
     roomCoveragePct: coverage.roomCoveragePct,
+    schedulingHealth,
     roomLoadSummary: aggregateRoomLoad(activeRoutineRows),
     fullRoomLoad: computeFullRoomLoad(activeRoutineRows, catalogRooms),
     teacherWeeklyLoad: computeTeacherWeeklyLoad(activeRoutineRows, catalogFaculty, catalogRooms),

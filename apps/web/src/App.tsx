@@ -215,8 +215,23 @@ export function App() {
                       element={<ManageCourseEligibilityPage />}
                     />
                     <Route
+                      path="timetable/eligibility"
+                      element={
+                        <Navigate
+                          to="/admin/timetable/course-eligibility"
+                          replace
+                        />
+                      }
+                    />
+                    <Route
                       path="timetable/settings"
                       element={<TimetableSettingsPage />}
+                    />
+                    <Route
+                      path="settings"
+                      element={
+                        <Navigate to="/admin/timetable/settings" replace />
+                      }
                     />
                     <Route path="users" element={<ManageUsersPage />} />
                     <Route

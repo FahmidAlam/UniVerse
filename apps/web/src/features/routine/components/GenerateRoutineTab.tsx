@@ -198,6 +198,11 @@ export function GenerateRoutineTab({
     useState<boolean | null>(null);
   const [allowTheoryInCseLabsOverride, setAllowTheoryInCseLabsOverride] =
     useState<boolean | null>(null);
+  const [lowCreditConsecutiveOverride, setLowCreditConsecutiveOverride] =
+    useState<boolean | null>(null);
+  const [guestPendingModeOverride, setGuestPendingModeOverride] = useState<
+    "strict_whitelist" | "open_until_declared" | null
+  >(null);
   const [semesterLabelInput, setSemesterLabelInput] = useState<string>("");
   const [autoDetectedSemester, setAutoDetectedSemester] = useState<string | null>(null);
   const [semesterSource, setSemesterSource] = useState<"auto" | "custom" | "none">("none");
@@ -264,6 +269,24 @@ export function GenerateRoutineTab({
   const isCseLabOverflowOverridden =
     allowTheoryInCseLabsOverride !== null &&
     allowTheoryInCseLabsOverride !== savedAllowTheoryInCseLabs;
+
+  const savedLowCreditConsecutive =
+    baselineQuery.data?.settings?.low_credit_cse_theory_consecutive !== false;
+  const lowCreditConsecutive =
+    lowCreditConsecutiveOverride ?? savedLowCreditConsecutive;
+  const isLowCreditConsecutiveOverridden =
+    lowCreditConsecutiveOverride !== null &&
+    lowCreditConsecutiveOverride !== savedLowCreditConsecutive;
+
+  const savedGuestPendingMode: "strict_whitelist" | "open_until_declared" =
+    baselineQuery.data?.settings?.guest_pending_availability_mode ===
+    "open_until_declared"
+      ? "open_until_declared"
+      : "strict_whitelist";
+  const guestPendingMode = guestPendingModeOverride ?? savedGuestPendingMode;
+  const isGuestPendingModeOverridden =
+    guestPendingModeOverride !== null &&
+    guestPendingModeOverride !== savedGuestPendingMode;
 
   const savedMatrixRows = useMemo(
     () =>
@@ -639,8 +662,17 @@ export function GenerateRoutineTab({
         runConfig.settings.schedule_external_cohorts = scheduleExternalCohorts;
         runConfig.allow_theory_in_cse_labs = allowTheoryInCseLabs;
         runConfig.settings.allow_theory_in_cse_labs = allowTheoryInCseLabs;
+        runConfig.low_credit_cse_theory_consecutive = lowCreditConsecutive;
+        runConfig.settings.low_credit_cse_theory_consecutive =
+          lowCreditConsecutive;
+        runConfig.guest_pending_availability_mode = guestPendingMode;
+        runConfig.settings.guest_pending_availability_mode = guestPendingMode;
         if (runConfig.policy_snapshot) {
           runConfig.policy_snapshot.allow_theory_in_cse_labs = allowTheoryInCseLabs;
+          runConfig.policy_snapshot.low_credit_cse_theory_consecutive =
+            lowCreditConsecutive;
+          runConfig.policy_snapshot.guest_pending_availability_mode =
+            guestPendingMode;
         }
         configObj = runConfig as unknown as Record<string, unknown>;
         semesterLabel =
@@ -1454,7 +1486,7 @@ export function GenerateRoutineTab({
               </p>
             </div>
             <Link
-              to="/admin/settings"
+              to="/admin/timetable/settings"
               className="shrink-0 text-[11.5px] font-medium text-[var(--accent-brand)] hover:underline"
             >
               Change saved default
@@ -1596,6 +1628,137 @@ export function GenerateRoutineTab({
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        {/* Compact Per-Run Overrides: R13 2-Credit Theory Mode & Pending Guest Availability */}
+        <div className="grid gap-3 md:grid-cols-2">
+          <div
+            data-testid="generate-low-credit-theory-card"
+            className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                  2-Credit CSE Theory (R13)
+                </h3>
+                {isLowCreditConsecutiveOverridden && (
+                  <Badge tone="joint" className="text-[10.5px]">
+                    This run only
+                  </Badge>
+                )}
+              </div>
+              <Badge
+                tone={lowCreditConsecutive ? "theory" : "joint"}
+                data-testid="generate-low-credit-theory-badge"
+                className="text-[11px]"
+              >
+                {lowCreditConsecutive ? "2 Consecutive Slots" : "1 Slot / Class"}
+              </Badge>
+            </div>
+            <div
+              role="group"
+              aria-label="2-Credit CSE Theory Mode"
+              className="grid grid-cols-2 gap-1.5"
+            >
+              {[
+                { value: true, testId: "generate-r13-consecutive-btn", label: "2 Consecutive" },
+                { value: false, testId: "generate-r13-single-btn", label: "1 Slot / Class" },
+              ].map((opt) => {
+                const selected = lowCreditConsecutive === opt.value;
+                return (
+                  <button
+                    key={String(opt.value)}
+                    type="button"
+                    disabled={
+                      isBusy ||
+                      (generateInputMode === "upload" && loadedProfile !== null)
+                    }
+                    data-testid={opt.testId}
+                    aria-pressed={selected}
+                    onClick={() => setLowCreditConsecutiveOverride(opt.value)}
+                    className={cn(
+                      "rounded-[var(--r-control)] border px-2.5 py-2 text-[12px] font-medium transition-colors disabled:opacity-60",
+                      selected
+                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            data-testid="generate-guest-pending-card"
+            className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                  Pending Guest Faculty (R5)
+                </h3>
+                {isGuestPendingModeOverridden && (
+                  <Badge tone="joint" className="text-[10.5px]">
+                    This run only
+                  </Badge>
+                )}
+              </div>
+              <Badge
+                tone={
+                  guestPendingMode === "open_until_declared" ? "joint" : "neutral"
+                }
+                data-testid="generate-guest-pending-badge"
+                className="text-[11px]"
+              >
+                {guestPendingMode === "open_until_declared"
+                  ? "Open Until Declared"
+                  : "Strict Whitelist"}
+              </Badge>
+            </div>
+            <div
+              role="group"
+              aria-label="Pending Guest Faculty Availability Mode"
+              className="grid grid-cols-2 gap-1.5"
+            >
+              {[
+                {
+                  value: "strict_whitelist" as const,
+                  testId: "generate-guest-strict-btn",
+                  label: "Strict Whitelist",
+                },
+                {
+                  value: "open_until_declared" as const,
+                  testId: "generate-guest-open-btn",
+                  label: "Open Until Declared",
+                },
+              ].map((opt) => {
+                const selected = guestPendingMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={
+                      isBusy ||
+                      (generateInputMode === "upload" && loadedProfile !== null)
+                    }
+                    data-testid={opt.testId}
+                    aria-pressed={selected}
+                    onClick={() => setGuestPendingModeOverride(opt.value)}
+                    className={cn(
+                      "rounded-[var(--r-control)] border px-2.5 py-2 text-[12px] font-medium transition-colors disabled:opacity-60",
+                      selected
+                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 

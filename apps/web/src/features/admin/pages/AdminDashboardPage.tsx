@@ -25,6 +25,7 @@ import {
   fetchAdminDashboardCounts,
   type AdminDashboardCounts,
 } from "@/features/admin/services/adminDashboardService";
+import { deriveSchedulingHealth } from "@/features/admin/services/dashboardMetrics";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { probeLiveSchedulingCapabilities } from "@/features/scheduling/services/schedulingCapabilities";
 import type { SchedulingGateState } from "@/features/scheduling/types";
@@ -142,13 +143,28 @@ export function AdminDashboardView({
     data.timetableFaculty === 0;
 
   const distinctNonTbaRooms = data.distinctNonTbaRooms ?? 0;
+  const activeRoomsCount = data.activeRoomsCount ?? data.timetableRooms;
   const activeRoutineEntries = data.activeRoutineEntries ?? data.routines;
   const computedCoveragePct =
     data.roomCoveragePct !== undefined
       ? data.roomCoveragePct
-      : data.timetableRooms > 0
-        ? Math.min(100, Math.round((distinctNonTbaRooms / data.timetableRooms) * 100))
+      : activeRoomsCount > 0
+        ? Math.min(100, Math.round((distinctNonTbaRooms / activeRoomsCount) * 100))
         : null;
+  const schedulingHealth =
+    data.schedulingHealth ??
+    deriveSchedulingHealth({
+      fallbackCounts: {
+        activeEntriesCount: activeRoutineEntries,
+        distinctNonTbaRooms,
+        activeRoomsCount,
+        tbaRoomEntriesCount: tbaCount,
+        roomCoveragePct: computedCoveragePct,
+      },
+      r7AdvisoryCount: r7Count,
+      timetableFacultyCount: data.timetableFaculty,
+      timetableCourseEligibilityCount: data.timetableCourseEligibility,
+    });
 
   return (
     <div className="flex flex-col gap-5">
@@ -335,7 +351,7 @@ export function AdminDashboardView({
 
         {/* Right Secondary Column (5 cols) */}
         <div className="flex min-w-0 flex-col gap-5 min-[1120px]:col-span-5">
-          {/* Schedule Coverage Visual Panel */}
+          {/* Scheduling Health Visual Panel */}
           <section aria-labelledby="schedule-coverage-heading">
             <MagicCard
               intensity="subtle"
@@ -343,13 +359,14 @@ export function AdminDashboardView({
               className="observatory-sheen space-y-5 p-5"
             >
               <h2 id="schedule-coverage-heading" className="sr-only">
-                Schedule Coverage &amp; Baseline Thresholds
+                Scheduling Health &amp; Baseline Thresholds
               </h2>
 
               <RoomCoverageRing
                 distinctNonTbaRooms={distinctNonTbaRooms}
-                roomsCount={data.timetableRooms}
+                roomsCount={activeRoomsCount}
                 coveragePct={computedCoveragePct}
+                schedulingHealth={schedulingHealth}
               />
 
               <div className="space-y-4 border-t border-[var(--border-subtle)] pt-4">

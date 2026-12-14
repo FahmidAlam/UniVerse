@@ -44,10 +44,12 @@ import {
   seedCoursesFromActiveRoutine,
   updateCatalogCourse,
   type CatalogCourseRecord,
+  type CourseTheorySlotMode,
 } from "@/features/admin/services/coursesService";
 import { INSTITUTIONAL_DEPARTMENTS } from "@/features/admin/services/facultyService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { fetchRoutines } from "@/features/routine/services/routineService";
+import { recommendedWeeklySessionsForCourse } from "@/features/routine/services/workbookCourseScanner";
 import { cn } from "@/lib/utils";
 
 type CourseFilter = "all" | "theory" | "lab" | "service" | "physics_lab" | "inactive";
@@ -78,6 +80,7 @@ const courseFormSchema = z.object({
         (/^\d+$/.test(v) && Number.parseInt(v, 10) >= 1 && Number.parseInt(v, 10) <= 14),
       "Weekly sessions must be 1–14 or blank.",
     ),
+  theory_slot_mode: z.enum(["default", "consecutive_pair", "single_slot"]),
   is_active: z.boolean(),
   notes: z.string().trim().max(400).optional(),
 });
@@ -95,6 +98,7 @@ function toFormValues(course: CatalogCourseRecord | null): CourseFormValues {
       is_service: false,
       is_physics_lab: false,
       default_weekly_sessions: "",
+      theory_slot_mode: "default",
       is_active: true,
       notes: "",
     };
@@ -111,6 +115,7 @@ function toFormValues(course: CatalogCourseRecord | null): CourseFormValues {
       course.default_weekly_sessions !== null
         ? String(course.default_weekly_sessions)
         : "",
+    theory_slot_mode: course.theory_slot_mode ?? "default",
     is_active: course.is_active,
     notes: course.notes ?? "",
   };
@@ -170,6 +175,17 @@ export function ManageCoursesPage() {
   } = form;
 
   const watchedClassType = watch("class_type");
+  const watchedCredit = watch("credit");
+  const watchedCode = watch("code");
+  const watchedDeptCode = watch("dept_code");
+  const watchedTheoryMode = watch("theory_slot_mode");
+  const autoWeeklySessions = recommendedWeeklySessionsForCourse({
+    credit: Number.parseFloat(watchedCredit),
+    classType: watchedClassType,
+    code: watchedCode,
+    deptCode: watchedDeptCode,
+    theorySlotMode: watchedTheoryMode,
+  });
 
   const openInspector = (target: string | "new" | null) => {
     if (isDirty && target !== selectedId) {
@@ -212,6 +228,10 @@ export function ManageCoursesPage() {
         default_weekly_sessions: values.default_weekly_sessions.trim()
           ? Number.parseInt(values.default_weekly_sessions.trim(), 10)
           : null,
+        theory_slot_mode:
+          values.class_type === "theory"
+            ? (values.theory_slot_mode as CourseTheorySlotMode)
+            : ("default" as const),
         is_active: values.is_active,
         notes: values.notes ?? null,
       };
@@ -396,6 +416,18 @@ export function ManageCoursesPage() {
               Service
             </Badge>
           )}
+          {c.class_type === "theory" &&
+            c.theory_slot_mode === "consecutive_pair" && (
+              <Badge tone="joint" mono>
+                2-Slot Block
+              </Badge>
+            )}
+          {c.class_type === "theory" &&
+            c.theory_slot_mode === "single_slot" && (
+              <Badge tone="neutral" mono>
+                1-Slot/Class
+              </Badge>
+            )}
         </div>
       ),
     },
@@ -928,7 +960,11 @@ export function ManageCoursesPage() {
                   type="number"
                   min="1"
                   max="14"
-                  placeholder="Auto"
+                  placeholder={
+                    autoWeeklySessions !== null
+                      ? `Auto (${autoWeeklySessions}/wk)`
+                      : "Auto"
+                  }
                   {...register("default_weekly_sessions")}
                   className="font-mono-tabular h-[40px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] focus:border-[var(--accent-brand)]"
                 />
@@ -994,6 +1030,56 @@ export function ManageCoursesPage() {
                   )}
                 />
               </label>
+
+              {watchedClassType === "theory" && (
+                <div className="flex flex-col gap-2 py-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                      Theory Consecutive-Slot Pattern (R13)
+                    </div>
+                    <div className="text-[11.5px] text-[var(--ink-muted)]">
+                      Override the term default for this course (e.g., mark a
+                      2-credit course like ML as 2 consecutive slots in the same
+                      room while other 2-credit courses run 1 slot per class).
+                    </div>
+                  </div>
+                  <Controller
+                    name="theory_slot_mode"
+                    control={control}
+                    render={({ field }) => (
+                      <div
+                        role="group"
+                        aria-label="Theory consecutive-slot pattern"
+                        className="grid grid-cols-1 gap-1 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-0.5 sm:grid-cols-3"
+                      >
+                        {(
+                          [
+                            { id: "default", label: "Term Default" },
+                            { id: "consecutive_pair", label: "2 Consecutive Slots" },
+                            { id: "single_slot", label: "1 Slot / Class" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`course-theory-mode-${opt.id}`}
+                            aria-pressed={field.value === opt.id}
+                            onClick={() => field.onChange(opt.id)}
+                            className={cn(
+                              "h-[30px] rounded-[4px] px-2 text-[11.5px] font-medium transition-colors",
+                              field.value === opt.id
+                                ? "bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  />
+                </div>
+              )}
 
               {watchedClassType === "lab" && (
                 <label

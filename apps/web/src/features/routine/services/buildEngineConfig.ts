@@ -1,6 +1,7 @@
 import { ClockTime } from "@/core/utils/clockTime";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
 import { resolveBreakColumnLayout } from "@/core/utils/breakPolicy";
+import { parseRoomPoolOverride } from "@/features/routine/services/workbookCourseScanner";
 import {
   fetchSectionPolicies,
   type SectionPolicyRecord,
@@ -123,10 +124,42 @@ export function assembleEngineConfigFromRecords({
         normalizeCourseCode(c),
       ),
       ...catalogCourses
-        .filter((c) => c.is_active && c.is_physics_lab)
+        .filter(
+          (c) =>
+            c.is_active &&
+            (c.is_physics_lab ||
+              parseRoomPoolOverride(c.notes) === "physics_lab"),
+        )
         .map((c) => normalizeCourseCode(c.code)),
     ].filter(Boolean)),
   ).sort();
+
+  const mergedConsecutiveTheoryCodes = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(policySnapshot?.policy_payload?.consecutive_theory_course_codes)
+          ? policySnapshot.policy_payload.consecutive_theory_course_codes.map(
+              (c) => normalizeCourseCode(String(c)),
+            )
+          : []),
+        ...catalogCourses
+          .filter(
+            (c) =>
+              c.is_active &&
+              c.class_type === "theory" &&
+              c.theory_slot_mode === "consecutive_pair",
+          )
+          .map((c) => normalizeCourseCode(c.code)),
+      ].filter(Boolean),
+    ),
+  ).sort();
+
+  const lowCreditConsecutive =
+    settings.low_credit_cse_theory_consecutive !== false;
+  const guestPendingMode =
+    settings.guest_pending_availability_mode === "open_until_declared"
+      ? "open_until_declared"
+      : "strict_whitelist";
 
   const fridayJummahPeriod = resolveEffectiveFridayJummahPeriod(settings);
   const syncedBlockedPeriods = syncFridayJummahBlock(
@@ -153,6 +186,9 @@ export function assembleEngineConfigFromRecords({
         friday_jummah_period: fridayJummahPeriod,
         friday_no_p4: fridayJummahPeriod === 4,
         allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
+        low_credit_cse_theory_consecutive: lowCreditConsecutive,
+        guest_pending_availability_mode: guestPendingMode,
+        consecutive_theory_course_codes: mergedConsecutiveTheoryCodes,
       }
     : {
         ...DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload,
@@ -173,6 +209,9 @@ export function assembleEngineConfigFromRecords({
         friday_jummah_period: fridayJummahPeriod,
         friday_no_p4: fridayJummahPeriod === 4,
         allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
+        low_credit_cse_theory_consecutive: lowCreditConsecutive,
+        guest_pending_availability_mode: guestPendingMode,
+        consecutive_theory_course_codes: mergedConsecutiveTheoryCodes,
       };
 
   const config: EngineConfigPayload = {
@@ -181,6 +220,11 @@ export function assembleEngineConfigFromRecords({
     friday_jummah_period: fridayJummahPeriod,
     schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
     allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
+    low_credit_cse_theory_consecutive: lowCreditConsecutive,
+    guest_pending_availability_mode: guestPendingMode,
+    ...(mergedConsecutiveTheoryCodes.length > 0
+      ? { consecutive_theory_course_codes: mergedConsecutiveTheoryCodes }
+      : {}),
     rooms: activeRooms.map((r) => ({
       name: r.name,
       is_lab: r.is_lab,
@@ -192,6 +236,9 @@ export function assembleEngineConfigFromRecords({
         ? {
             room_pool_role: inferRoomPoolRole(r),
             available_slots: [...(r.available_slots ?? [])],
+            booked_slots: [...(r.booked_slots ?? [])],
+            unavailable_days: [...(r.unavailable_days ?? [])],
+            calendar_pool: r.calendar_pool ?? "all",
           }
         : {}),
     })),
@@ -208,6 +255,9 @@ export function assembleEngineConfigFromRecords({
             external_blocked_slots: [...(f.external_blocked_slots ?? [])],
             available_slots: [...(f.available_slots ?? [])],
             preferred_slots: [...(f.preferred_slots ?? [])],
+            avoided_slots: [...(f.avoided_slots ?? [])],
+            preferred_slots_mode: f.preferred_slots_mode ?? "soft",
+            pending_availability_mode: f.pending_availability_mode ?? "inherit",
           }
         : {}),
     })),
@@ -253,6 +303,7 @@ export function assembleEngineConfigFromRecords({
               is_service: c.is_service,
               is_physics_lab: c.is_physics_lab,
               default_weekly_sessions: c.default_weekly_sessions,
+              theory_slot_mode: c.theory_slot_mode ?? "default",
               notes: c.notes,
             })),
         }
@@ -277,6 +328,8 @@ export function assembleEngineConfigFromRecords({
       service_scope: settings.service_scope,
       schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
       allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
+      low_credit_cse_theory_consecutive: lowCreditConsecutive,
+      guest_pending_availability_mode: guestPendingMode,
       weights: { ...settings.weights },
     },
   };

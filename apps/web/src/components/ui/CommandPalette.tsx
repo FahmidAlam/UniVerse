@@ -41,7 +41,7 @@ const ROUTINE_TAB_JUMP_ITEMS = [
     id: "jump.routine.distribution",
     label: "Course Eligibility Matrix",
     subtitle: "Edit saved course offerings, teachers, and section assignments",
-    path: "/admin/timetable/eligibility",
+    path: "/admin/timetable/course-eligibility",
   },
 ] as const;
 

@@ -73,6 +73,10 @@ export interface SolverWeights {
   friday_penalty?: number;
 }
 
+export type GuestPendingAvailabilityMode =
+  | "strict_whitelist"
+  | "open_until_declared";
+
 export interface TimetableSettingsRecord {
   id: 1;
   semester_label: string | null;
@@ -90,6 +94,8 @@ export interface TimetableSettingsRecord {
   service_scope: "resource_only" | "ignore";
   schedule_external_cohorts: boolean;
   allow_theory_in_cse_labs: boolean;
+  low_credit_cse_theory_consecutive: boolean;
+  guest_pending_availability_mode: GuestPendingAvailabilityMode;
   weights: SolverWeights;
 }
 
@@ -144,6 +150,8 @@ export function getDefaultSettings(): TimetableSettingsRecord {
     service_scope: "resource_only",
     schedule_external_cohorts: false,
     allow_theory_in_cse_labs: false,
+    low_credit_cse_theory_consecutive: true,
+    guest_pending_availability_mode: "strict_whitelist",
     weights: { ...WEIGHT_DEFAULTS },
   };
 }
@@ -533,6 +541,14 @@ function normalizeFetchedSettings(
     service_scope: raw.service_scope === "ignore" ? "ignore" : "resource_only",
     schedule_external_cohorts: Boolean(raw.schedule_external_cohorts),
     allow_theory_in_cse_labs: Boolean(raw.allow_theory_in_cse_labs),
+    low_credit_cse_theory_consecutive:
+      typeof raw.low_credit_cse_theory_consecutive === "boolean"
+        ? raw.low_credit_cse_theory_consecutive
+        : true,
+    guest_pending_availability_mode:
+      raw.guest_pending_availability_mode === "open_until_declared"
+        ? "open_until_declared"
+        : "strict_whitelist",
     weights,
   };
 }
@@ -665,6 +681,12 @@ export function toSettingsUpsertPayload(
     service_scope: settings.service_scope === "ignore" ? "ignore" : "resource_only",
     schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
     allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
+    low_credit_cse_theory_consecutive:
+      settings.low_credit_cse_theory_consecutive !== false,
+    guest_pending_availability_mode:
+      settings.guest_pending_availability_mode === "open_until_declared"
+        ? "open_until_declared"
+        : "strict_whitelist",
     weights: {
       ...settings.weights,
       friday_penalty: Number(
@@ -708,15 +730,39 @@ export function isMissingAllowTheoryInCseLabsColumnError(err: {
   return isMissingOptionalSettingsColumnError(err, "allow_theory_in_cse_labs");
 }
 
+export function isMissingLowCreditConsecutiveColumnError(err: {
+  code?: string | null;
+  message?: string | null;
+} | null | undefined): boolean {
+  return isMissingOptionalSettingsColumnError(
+    err,
+    "low_credit_cse_theory_consecutive",
+  );
+}
+
+export function isMissingGuestPendingModeColumnError(err: {
+  code?: string | null;
+  message?: string | null;
+} | null | undefined): boolean {
+  return isMissingOptionalSettingsColumnError(
+    err,
+    "guest_pending_availability_mode",
+  );
+}
+
 type OptionalSettingsCol =
   | "friday_jummah_period"
   | "schedule_external_cohorts"
-  | "allow_theory_in_cse_labs";
+  | "allow_theory_in_cse_labs"
+  | "low_credit_cse_theory_consecutive"
+  | "guest_pending_availability_mode";
 
 const OPTIONAL_SETTINGS_COLS: readonly OptionalSettingsCol[] = [
   "friday_jummah_period",
   "schedule_external_cohorts",
   "allow_theory_in_cse_labs",
+  "low_credit_cse_theory_consecutive",
+  "guest_pending_availability_mode",
 ];
 
 function selectColumnsFor(optionalCols: readonly OptionalSettingsCol[]): string {

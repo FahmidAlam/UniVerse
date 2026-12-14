@@ -28,6 +28,7 @@ from room_policy import (
     is_physics_lab_course,
     is_physics_lab_room,
     parse_room_pool_override,
+    parse_theory_slot_mode,
     room_key,
     slot_overlaps_window,
     slot_within_window,
@@ -225,6 +226,21 @@ def effective_physics_codes(cfg: dict[str, Any]) -> set[str]:
     return codes
 
 
+def _lookup_room_meta(room_name: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    room_metadata = cfg.get("room_metadata")
+    if not room_metadata:
+        return {}
+    meta = room_metadata.get(room_name)
+    if meta is not None:
+        return meta
+    aliases = cfg.get("room_aliases") or {}
+    target_key = room_key(room_name, aliases)
+    for k, m in room_metadata.items():
+        if room_key(k, aliases) == target_key:
+            return m or {}
+    return {}
+
+
 def room_is_open_at(
     room_name: str,
     day_name: str,
@@ -232,17 +248,167 @@ def room_is_open_at(
     pmeta: dict[int, dict[str, Any]],
     cfg: dict[str, Any],
 ) -> bool:
-    """True when `room_name` is available at `(day_name, period_idx)` under R10/R11."""
-    meta = (cfg.get("room_metadata") or {}).get(room_name) or {}
+    """True when `room_name` is available at `(day_name, period_idx)` under R10/R11/R14.
+
+    Hard-excludes whole-day `unavailable_days` and per-slot `booked_slots`
+    before checking `available_slots` whitelists.
+    """
+    meta = _lookup_room_meta(room_name, cfg)
+    if not meta:
+        return True
+
+    raw_unavail = meta.get("unavailable_days")
+    if raw_unavail:
+        day_cf = str(day_name).strip().casefold()
+        for d in raw_unavail:
+            if str(d).strip().casefold() == day_cf:
+                return False
+
+    booked = meta.get("booked_slots")
     avail = meta.get("available_slots")
-    role = str(meta.get("room_pool_role") or "").strip().lower()
-    if avail:
+    if booked:
         pm = pmeta.get(int(period_idx))
+        for blk in booked:
+            if slot_overlaps_window(blk, day_name, int(period_idx), pm):
+                return False
+    else:
+        pm = None
+
+    if avail:
+        if pm is None:
+            pm = pmeta.get(int(period_idx))
         return any(slot_within_window(w, day_name, int(period_idx), pm) for w in avail)
     # If `available_slots` is explicitly empty on an ECL/Physics room, treat as zero availability.
-    if "available_slots" in meta and role in ("ecl_lab", "physics_lab"):
-        return False
+    if "available_slots" in meta:
+        role = str(meta.get("room_pool_role") or "").strip().lower()
+        if role in ("ecl_lab", "physics_lab"):
+            return False
     return True
+
+
+def effective_guest_pending_availability_mode(
+    profile: dict[str, Any] | None,
+    cfg: dict[str, Any],
+) -> str:
+    """Resolve how empty `available_slots` on guest/external faculty is handled.
+
+    Returns 'strict_whitelist' (classic R5 hard block) or 'open_until_declared'.
+    Per-faculty override wins over global settings/policy_snapshot.
+    """
+    if profile:
+        per_fac = str(profile.get("pending_availability_mode") or "inherit").strip().lower()
+        if per_fac in ("strict_whitelist", "open_until_declared"):
+            return per_fac
+    raw_global = cfg.get("guest_pending_availability_mode")
+    if raw_global is not None:
+        g = str(raw_global).strip().lower()
+        if g in ("strict_whitelist", "open_until_declared"):
+            return g
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if policy is not None:
+        p_mode = str(getattr(policy, "guest_pending_availability_mode", "strict_whitelist")).strip().lower()
+        if p_mode in ("strict_whitelist", "open_until_declared"):
+            return p_mode
+    return "strict_whitelist"
+
+
+def effective_low_credit_cse_theory_consecutive(cfg: dict[str, Any]) -> bool:
+    """True when 1-2 credit CSE theory courses default to 2 consecutive slots on 1 day (R13)."""
+    if "low_credit_cse_theory_consecutive" in cfg and cfg["low_credit_cse_theory_consecutive"] is not None:
+        return bool(cfg["low_credit_cse_theory_consecutive"])
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if policy is not None:
+        return bool(getattr(policy, "low_credit_cse_theory_consecutive", True))
+    return False
+
+
+def resolve_course_theory_slot_mode(
+    offering: dict[str, Any],
+    cfg: dict[str, Any],
+) -> str:
+    """Resolve per-course R13 theory slot mode: 'consecutive_pair', 'single_slot', or 'default'."""
+    direct = parse_theory_slot_mode(offering.get("theory_slot_mode"))
+    if direct in ("consecutive_pair", "single_slot"):
+        return direct
+
+    code = normalize_course_code(offering.get("code") or offering.get("subject_code"))
+    courses_catalog = cfg.get("courses_catalog") or {}
+    cat = courses_catalog.get(code)
+    if isinstance(cat, dict):
+        cat_mode = parse_theory_slot_mode(cat.get("theory_slot_mode")) or parse_theory_slot_mode(cat.get("notes"))
+        if cat_mode in ("consecutive_pair", "single_slot"):
+            return cat_mode
+
+    explicit_codes: set[str] = set()
+    for c_code in cfg.get("consecutive_theory_course_codes") or ():
+        nc = normalize_course_code(c_code)
+        if nc:
+            explicit_codes.add(nc)
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if policy is not None:
+        for c_code in getattr(policy, "consecutive_theory_course_codes", ()) or ():
+            nc = normalize_course_code(c_code)
+            if nc:
+                explicit_codes.add(nc)
+    if code and code in explicit_codes:
+        return "consecutive_pair"
+
+    return "default"
+
+
+def is_r13_consecutive_theory_offering(
+    offering: dict[str, Any],
+    cfg: dict[str, Any],
+) -> bool:
+    """Single source of truth for whether an offering requires an R13 2-consecutive-slot block.
+
+    Supports both global semester toggle (`low_credit_cse_theory_consecutive`) and
+    per-course overrides (`consecutive_pair` / `single_slot` / `consecutive_theory_course_codes`).
+    """
+    if offering.get("is_lab") or offering.get("is_service"):
+        return False
+
+    mode = resolve_course_theory_slot_mode(offering, cfg)
+    if mode == "consecutive_pair":
+        return True
+    if mode == "single_slot":
+        return False
+
+    if not effective_low_credit_cse_theory_consecutive(cfg):
+        return False
+
+    code = normalize_course_code(offering.get("code") or offering.get("subject_code"))
+    dept = offering.get("course_dept")
+    cr = offering.get("credit")
+    return (
+        is_cse_course(code, dept)
+        and cr is not None
+        and any(abs(float(cr) - target) < 1e-6 for target in (1.0, 1.5, 2.0))
+    )
+
+
+def is_single_slot_two_credit_theory_offering(
+    offering: dict[str, Any],
+    cfg: dict[str, Any],
+) -> bool:
+    """True when a 2.0-credit non-service theory offering runs as 1 class/week
+    (1-slot-per-class mode or explicit per-course `single_slot` override)."""
+    if offering.get("is_lab") or offering.get("is_service"):
+        return False
+    if is_r13_consecutive_theory_offering(offering, cfg):
+        return False
+    mode = resolve_course_theory_slot_mode(offering, cfg)
+    if mode == "single_slot":
+        return True
+    cr = offering.get("credit")
+    if cr is None or abs(float(cr) - 2.0) >= 1e-6:
+        return False
+    if cfg.get("low_credit_cse_theory_consecutive") is False:
+        return True
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if policy is not None and not bool(getattr(policy, "low_credit_cse_theory_consecutive", True)):
+        return True
+    return False
 
 
 def room_fits_students(room_name: str, students: int | None, cfg: dict[str, Any]) -> bool:
@@ -252,7 +418,15 @@ def room_fits_students(room_name: str, students: int | None, cfg: dict[str, Any]
     return cap is None or int(students) <= int(cap)
 
 
+DEFAULT_FACULTY_TARGET_MAX_CLASSES_PER_DAY = 4
 DEFAULT_MAX_FACULTY_CLASSES_PER_DAY = 5
+FACULTY_WORST_CASE_FIVE_PENALTY = 150
+DEFAULT_SECTION_MIN_CLASSES_PER_DAY = 2
+DEFAULT_SECTION_TARGET_MAX_CLASSES_PER_DAY = 5
+DEFAULT_SECTION_HARD_MAX_CLASSES_PER_DAY = 6
+SECTION_UNDER_MIN_DAILY_PENALTY = 90
+SECTION_UNDER_MIN_DAILY_SOFT_FALLBACK_PENALTY = 12
+SECTION_WORST_CASE_SIX_PENALTY = 240
 DEFAULT_MAX_SECTION_INTERNAL_GAP = 2
 DEFAULT_FRIDAY_LOAD_PENALTY_WEIGHT = 45
 CSE_LAB_OVERFLOW_SOFT_PENALTY = 12
@@ -271,6 +445,87 @@ def effective_max_faculty_classes_per_day(cfg: dict[str, Any]) -> int | None:
         val = int(getattr(policy, "max_faculty_classes_per_day", DEFAULT_MAX_FACULTY_CLASSES_PER_DAY))
         return val if val > 0 else None
     return DEFAULT_MAX_FACULTY_CLASSES_PER_DAY
+
+
+def effective_faculty_target_max_classes_per_day(cfg: dict[str, Any]) -> int | None:
+    """Resolve normal preferred faculty daily ceiling (default 4; 5 is worst-case only)."""
+    hard_cap = effective_max_faculty_classes_per_day(cfg)
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if "faculty_target_max_classes_per_day" in cfg:
+        raw = cfg.get("faculty_target_max_classes_per_day")
+        if raw is None:
+            return None
+        val = int(raw)
+        target = val if val > 0 else None
+    elif policy is not None:
+        val = int(
+            getattr(
+                policy,
+                "faculty_target_max_classes_per_day",
+                DEFAULT_FACULTY_TARGET_MAX_CLASSES_PER_DAY,
+            )
+        )
+        target = val if val > 0 else None
+    else:
+        target = DEFAULT_FACULTY_TARGET_MAX_CLASSES_PER_DAY
+
+    if target is not None and hard_cap is not None:
+        return min(target, hard_cap)
+    return target
+
+
+def effective_section_daily_bounds(cfg: dict[str, Any]) -> tuple[int, int | None, int | None]:
+    """Resolve `(target_min, target_max, hard_max)` daily class bounds for active section days.
+
+    Default: min 2, normal max 5, worst-case hard cap 6 (avoided unless needed for feasibility).
+    """
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+
+    if "section_min_classes_per_day" in cfg and cfg["section_min_classes_per_day"] is not None:
+        target_min = max(0, int(cfg["section_min_classes_per_day"]))
+    elif policy is not None:
+        target_min = max(
+            0,
+            int(getattr(policy, "section_min_classes_per_day", DEFAULT_SECTION_MIN_CLASSES_PER_DAY)),
+        )
+    else:
+        target_min = DEFAULT_SECTION_MIN_CLASSES_PER_DAY
+
+    if "section_target_max_classes_per_day" in cfg:
+        raw_tmax = cfg["section_target_max_classes_per_day"]
+        target_max = int(raw_tmax) if raw_tmax is not None and int(raw_tmax) > 0 else None
+    elif policy is not None:
+        val = int(
+            getattr(
+                policy,
+                "section_target_max_classes_per_day",
+                DEFAULT_SECTION_TARGET_MAX_CLASSES_PER_DAY,
+            )
+        )
+        target_max = val if val > 0 else None
+    else:
+        target_max = DEFAULT_SECTION_TARGET_MAX_CLASSES_PER_DAY
+
+    if "section_hard_max_classes_per_day" in cfg:
+        raw_hmax = cfg["section_hard_max_classes_per_day"]
+        hard_max = int(raw_hmax) if raw_hmax is not None and int(raw_hmax) > 0 else None
+    elif policy is not None:
+        val = int(
+            getattr(
+                policy,
+                "section_hard_max_classes_per_day",
+                DEFAULT_SECTION_HARD_MAX_CLASSES_PER_DAY,
+            )
+        )
+        hard_max = val if val > 0 else None
+    else:
+        hard_max = DEFAULT_SECTION_HARD_MAX_CLASSES_PER_DAY
+
+    if hard_max is not None and target_max is not None:
+        target_max = min(target_max, hard_max)
+    if target_max is not None and target_min > target_max:
+        target_min = target_max
+    return target_min, target_max, hard_max
 
 
 def effective_max_section_internal_gap(cfg: dict[str, Any]) -> int:
@@ -473,6 +728,9 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                 o["credit"] = float(cat["credit"])
             if not o.get("course_dept") and cat.get("dept_code"):
                 o["course_dept"] = cat["dept_code"]
+            cat_theory_mode = parse_theory_slot_mode(cat.get("theory_slot_mode")) or parse_theory_slot_mode(cat.get("notes"))
+            if cat_theory_mode in ("consecutive_pair", "single_slot"):
+                o["theory_slot_mode"] = cat_theory_mode
 
         if explicit_pool is not None:
             o["room_pool_override"] = explicit_pool
@@ -525,11 +783,18 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
 
             if is_lab and credit is not None:
                 cr = float(credit)
-                if abs(cr - 1.0) < 1e-6 or abs(cr - 1.5) < 1e-6:
-                    expected = 2
-                    if (source_natural is not None and source_natural != expected) or old_req != expected:
+                expected_lab: int | None = None
+                if abs(cr - 1.0) < 1e-6:
+                    expected_lab = 1
+                elif abs(cr - 1.5) < 1e-6:
+                    expected_lab = 2
+                elif abs(cr - 2.0) < 1e-6:
+                    expected_lab = 3
+
+                if expected_lab is not None:
+                    if (source_natural is not None and source_natural != expected_lab) or old_req != expected_lab:
                         msg = (
-                            f"{code} {o['cohort']}: R12 requires {expected} weekly classes for a "
+                            f"{code} {o['cohort']}: R12 requires {expected_lab} weekly class(es) for a "
                             f"{cr}-credit sessional (distribution had {source_natural or old_req}/wk)."
                         )
                         warnings.append(msg)
@@ -544,43 +809,18 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                                 proven=True,
                             )
                         )
-                    if old_req != expected:
-                        o["required_sessions"] = expected
+                    if old_req != expected_lab:
+                        o["required_sessions"] = expected_lab
                         o["sessions_basis"] = "r12_credit_policy"
                         changed = True
-                elif abs(cr - 2.0) < 1e-6:
-                    expected = 3
-                    if (source_natural is not None and source_natural != expected) or old_req != expected:
-                        msg = (
-                            f"{code} {o['cohort']}: R12 requires {expected} weekly classes for a "
-                            f"2.0-credit sessional (distribution had {source_natural or old_req}/wk)."
-                        )
-                        warnings.append(msg)
-                        policy_warnings.append(
-                            make_conflict(
-                                rule="R12",
-                                code="r12_credit_count_override",
-                                entity_type="course",
-                                entity_id=code,
-                                message=msg,
-                                severity="warning",
-                                proven=True,
-                            )
-                        )
-                    if old_req != expected:
-                        o["required_sessions"] = expected
-                        o["sessions_basis"] = "r12_credit_policy"
-                        changed = True
-            elif (not is_lab) and (not is_service) and is_cse_course(code, dept) and credit is not None:
-                cr = float(credit)
-                if policy.low_credit_cse_theory_consecutive and any(
-                    abs(cr - c) < 1e-6 for c in (1.0, 1.5, 2.0)
-                ):
+            elif (not is_lab) and (not is_service):
+                if is_r13_consecutive_theory_offering(o, cfg):
                     expected = 2
                     if (source_natural is not None and source_natural != expected) or old_req != expected:
+                        cr_label = f"{float(credit)}-credit " if credit is not None else ""
                         msg = (
                             f"{code} {o['cohort']}: R13/D2 requires {expected} consecutive weekly classes "
-                            f"for a {cr}-credit CSE theory course (distribution had {source_natural or old_req}/wk)."
+                            f"for {cr_label}theory course (distribution had {source_natural or old_req}/wk)."
                         )
                         warnings.append(msg)
                         policy_warnings.append(
@@ -598,11 +838,53 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                         o["required_sessions"] = expected
                         o["sessions_basis"] = "r13_credit_policy"
                         changed = True
-                elif abs(cr - 3.0) < 1e-6 and o.get("sessions_basis") == "fixed" and source_natural is not None:
+                elif is_single_slot_two_credit_theory_offering(o, cfg):
+                    expected = 1
+                    if (source_natural is not None and source_natural != expected) or old_req != expected:
+                        cr_label = f"{float(credit)}-credit " if credit is not None else ""
+                        msg = (
+                            f"{code} {o['cohort']}: R13 1-slot-per-class mode sets {expected} weekly class "
+                            f"for {cr_label}theory course (distribution had {source_natural or old_req}/wk)."
+                        )
+                        warnings.append(msg)
+                        policy_warnings.append(
+                            make_conflict(
+                                rule="R13",
+                                code="r13_credit_count_override",
+                                entity_type="course",
+                                entity_id=code,
+                                message=msg,
+                                severity="warning",
+                                proven=True,
+                            )
+                        )
+                    if old_req != expected:
+                        o["required_sessions"] = expected
+                        o["sessions_basis"] = "r13_single_slot_policy"
+                        changed = True
+                elif (
+                    is_cse_course(code, dept)
+                    and credit is not None
+                    and abs(float(credit) - 3.0) < 1e-6
+                    and o.get("sessions_basis") == "fixed"
+                    and source_natural is not None
+                ):
                     if old_req != source_natural:
                         o["required_sessions"] = source_natural
                         o["sessions_basis"] = "classes_total"
                         changed = True
+        elif (not o.get("is_lab")) and (not o.get("is_service")):
+            old_req = int(o.get("required_sessions", 2))
+            if is_r13_consecutive_theory_offering(o, cfg):
+                if old_req != 2:
+                    o["required_sessions"] = 2
+                    o["sessions_basis"] = "r13_credit_policy"
+                    changed = True
+            elif is_single_slot_two_credit_theory_offering(o, cfg):
+                if old_req != 1:
+                    o["required_sessions"] = 1
+                    o["sessions_basis"] = "r13_single_slot_policy"
+                    changed = True
 
     sessions = list(dataset.get("sessions") or [])
     if changed or courses_catalog:
@@ -840,6 +1122,7 @@ def check_presolve_inputs(
     auto_resolve = policy.auto_resolve_undeclared_off_days if policy is not None else True
 
     # R5: Guest faculty assigned to active sessions must declare non-empty available_slots
+    # unless pending-availability handling is set to 'open_until_declared'.
     for ac, profile in sorted(teacher_profiles.items()):
         if not profile.get("is_active", True):
             continue
@@ -848,7 +1131,8 @@ def check_presolve_inputs(
         emp = str(profile.get("employment_type") or "permanent").strip().lower()
         if emp == "guest":
             avail = profile.get("available_slots") or []
-            if len(avail) == 0:
+            pending_mode = effective_guest_pending_availability_mode(profile, cfg)
+            if len(avail) == 0 and pending_mode != "open_until_declared":
                 conflicts.append(
                     make_conflict(
                         rule="R5",
@@ -858,13 +1142,13 @@ def check_presolve_inputs(
                         message=(
                             f"Guest faculty {ac} has 0 declared available slots but is assigned to "
                             f"{assigned_teachers[ac]} weekly session(s). Undeclared guest availability "
-                            f"means zero open slots (R5)."
+                            f"means zero open slots under strict R5 (declare slots or switch to Open Until Declared)."
                         ),
                         proven=True,
                     )
                 )
 
-    # R7 / R6: Scope off-day checks strictly to assigned faculty; support Hybrid R7 auto-resolve
+    # R7 / R6 / Contractual: Scope off-day checks strictly to assigned faculty; support Hybrid R7 auto-resolve
     for ac, profile in sorted(teacher_profiles.items()):
         if not profile.get("is_active", True):
             continue
@@ -905,17 +1189,17 @@ def check_presolve_inputs(
                         proven=True,
                     )
                 )
-        elif emp == "adjunct":
+        elif emp in ("adjunct", "contractual"):
             if days and set(days) <= set(off_days):
                 conflicts.append(
                     make_conflict(
-                        rule="R6",
-                        code="adjunct_no_teachable_days",
+                        rule="R6" if emp == "adjunct" else "R7",
+                        code=f"{emp}_no_teachable_days",
                         entity_type="faculty",
                         entity_id=ac,
                         message=(
-                            f"Adjunct faculty {ac} has all {len(days)} academic day(s) marked as off-days, "
-                            f"leaving 0 teachable days for {assigned_teachers[ac]} assigned session(s) (R6)."
+                            f"{emp.capitalize()} faculty {ac} has all {len(days)} academic day(s) marked as off-days, "
+                            f"leaving 0 teachable days for {assigned_teachers[ac]} assigned session(s)."
                         ),
                         proven=True,
                     )
@@ -945,47 +1229,68 @@ def check_presolve_inputs(
     pidx = [int(p["idx"]) for p in periods]
     blocked = cfg.get("blocked_periods") or {}
 
-    # R10: ECL labs must have open windows when EEE labs exist
-    eee_lab_sessions = [
-        s for s in sessions
-        if s.get("is_lab")
-        and not is_physics_lab_course(s.get("code", ""), physics_codes)
-        and is_eee_course(
+    # R10 & R11: Classify lab sessions via single shared `classify_lab_kind`
+    offering_by_oid = {o["oid"]: o for o in offerings}
+    eee_lab_sessions: list[dict[str, Any]] = []
+    physics_sessions: list[dict[str, Any]] = []
+    for s in sessions:
+        if not s.get("is_lab") or is_teacher_busy_only_session(s, cfg):
+            continue
+        off = offering_by_oid.get(s["oid"]) or {}
+        kind = classify_lab_kind(
             s.get("code", ""),
-            next((o.get("course_dept") for o in offerings if o["oid"] == s["oid"]), None),
+            off.get("course_dept"),
+            physics_lab_course_codes=physics_codes,
+            is_physics_lab=bool(off.get("is_physics_lab")),
+            room_pool_override=off.get("room_pool_override"),
         )
-    ]
+        if kind == "ecl":
+            eee_lab_sessions.append(s)
+        elif kind == "physics":
+            physics_sessions.append(s)
+
     if eee_lab_sessions:
-        ecl_rooms = cfg.get("ecl_lab_rooms") or []
-        open_ecl_slots = sum(
-            1
-            for r in ecl_rooms
-            for dname in days
-            for p in pidx
-            if p not in blocked.get(dname, set()) and room_is_open_at(r, dname, p, pmeta, cfg)
-        )
-        if ecl_rooms and open_ecl_slots == 0:
+        ecl_rooms = resolved_room_pools_detailed(cfg)["ecl_lab"]
+        if not ecl_rooms:
+            codes = sorted({str(s["code"]).upper() for s in eee_lab_sessions})
             conflicts.append(
                 make_conflict(
                     rule="R10",
-                    code="ecl_lab_missing_windows",
+                    code="ecl_lab_no_room",
                     entity_type="room",
-                    entity_id=", ".join(ecl_rooms),
+                    entity_id=", ".join(codes),
                     message=(
-                        f"EEE laboratory course(s) require an ECL lab, but active ECL room(s) "
-                        f"({', '.join(ecl_rooms)}) have 0 open available_slots (R10)."
+                        f"No ECL laboratory room is configured or active for EEE lab course(s) "
+                        f"{', '.join(codes)}; EEE labs require an active ECL room (R10)."
                     ),
                     proven=True,
                 )
             )
+        else:
+            open_ecl_slots = sum(
+                1
+                for r in ecl_rooms
+                for dname in days
+                for p in pidx
+                if p not in blocked.get(dname, set()) and room_is_open_at(r, dname, p, pmeta, cfg)
+            )
+            if open_ecl_slots == 0:
+                conflicts.append(
+                    make_conflict(
+                        rule="R10",
+                        code="ecl_lab_missing_windows",
+                        entity_type="room",
+                        entity_id=", ".join(ecl_rooms),
+                        message=(
+                            f"EEE laboratory course(s) require an ECL lab, but active ECL room(s) "
+                            f"({', '.join(ecl_rooms)}) have 0 open available_slots (R10)."
+                        ),
+                        proven=True,
+                    )
+                )
 
-    # R11: Physics lab courses require active physics_lab room(s) with open windows
-    physics_sessions = [
-        s for s in sessions
-        if s.get("is_lab") and is_physics_lab_course(s.get("code", ""), physics_codes)
-    ]
     if physics_sessions:
-        phy_rooms = cfg.get("physics_lab_rooms") or []
+        phy_rooms = resolved_room_pools_detailed(cfg)["physics_lab"]
         if not phy_rooms:
             codes = sorted({str(s["code"]).upper() for s in physics_sessions})
             conflicts.append(
@@ -1053,13 +1358,28 @@ def session_slot_allowed_by_teachers_and_rooms(
         prof = teacher_profiles.get(str(t).strip().upper())
         if not prof:
             continue
+        # Hard Exclusion: Booked / External-dept busy slots (all faculty categories)
         for blk in prof.get("external_blocked_slots") or ():
             if slot_overlaps_window(blk, day_name, period_idx, pm):
                 return False
         emp = str(prof.get("employment_type") or "permanent").strip().lower()
+        avail = prof.get("available_slots") or ()
         if emp == "guest":
-            avail = prof.get("available_slots") or ()
-            if not avail or not any(slot_within_window(w, day_name, period_idx, pm) for w in avail):
+            if avail:
+                if not any(slot_within_window(w, day_name, period_idx, pm) for w in avail):
+                    return False
+            elif effective_guest_pending_availability_mode(prof, cfg) != "open_until_declared":
+                return False
+        elif avail:
+            # Explicit available_slots whitelist declared on contractual/adjunct/permanent faculty
+            if not any(slot_within_window(w, day_name, period_idx, pm) for w in avail):
+                return False
+
+        # Strict / Exclusive Preferred Window (any faculty category, e.g. SUST MKH/SDR)
+        pref_mode = str(prof.get("preferred_slots_mode") or "soft").strip().lower()
+        prefs = prof.get("preferred_slots") or ()
+        if pref_mode == "strict" and prefs:
+            if not any(slot_within_window(w, day_name, period_idx, pm) for w in prefs):
                 return False
 
     # Teacher-busy-only external/service rows only block the CSE teacher's slot
@@ -1242,21 +1562,53 @@ def add_policy_constraints(
                     if slot_var is not None:
                         penalties.append(friday_penalty * slot_var)
 
-    # ── Per-Faculty Daily Class Cap (hard <= 5 classes/day across all sessions)
+    # ── Per-Faculty Daily Class Load (0–4 normal, 5 worst-case only, hard <= 5, 0 always valid)
     max_faculty_daily = effective_max_faculty_classes_per_day(cfg)
-    if max_faculty_daily is not None:
-        for t, t_sessions in by_teacher.items():
-            for di in range(len(days)):
-                day_terms = [
-                    teacher_slot_var(s, t, di, p)
-                    for s in t_sessions
-                    for p in pidx
-                    if teacher_slot_var(s, t, di, p) is not None
-                ]
-                if len(day_terms) > max_faculty_daily:
-                    model.Add(sum(day_terms) <= max_faculty_daily)
+    target_faculty_daily = effective_faculty_target_max_classes_per_day(cfg)
+    for t, t_sessions in by_teacher.items():
+        tu_key = str(t).strip().upper()
+        need_hard = max_faculty_daily is not None and len(t_sessions) > max_faculty_daily
+        need_soft = target_faculty_daily is not None and len(t_sessions) > target_faculty_daily
+        if not need_hard and not need_soft:
+            continue
+        for di in range(len(days)):
+            day_terms = [
+                teacher_slot_var(s, t, di, p)
+                for s in t_sessions
+                for p in pidx
+                if teacher_slot_var(s, t, di, p) is not None
+            ]
+            if not day_terms:
+                continue
+            distinct_p = {
+                p
+                for s in t_sessions
+                for p in pidx
+                if teacher_slot_var(s, t, di, p) is not None
+            }
+            day_sum = sum(day_terms)
+            if need_hard and len(distinct_p) > max_faculty_daily:
+                model.Add(day_sum <= max_faculty_daily)
+            if need_soft and len(distinct_p) > target_faculty_daily:
+                upper_excess = (
+                    max(1, max_faculty_daily - target_faculty_daily)
+                    if max_faculty_daily is not None
+                    else max(1, len(distinct_p) - target_faculty_daily)
+                )
+                if upper_excess == 1:
+                    over_target = model.NewBoolVar(
+                        f"fac_over_{target_faculty_daily}_{tu_key}_{di}"
+                    )
+                else:
+                    over_target = model.NewIntVar(
+                        0,
+                        upper_excess,
+                        f"fac_over_{target_faculty_daily}_{tu_key}_{di}",
+                    )
+                model.Add(over_target >= day_sum - target_faculty_daily)
+                penalties.append(FACULTY_WORST_CASE_FIVE_PENALTY * over_target)
 
-    # ── R8: Individual faculty preferred slots (Tiered soft objective) ───────
+    # ── R8: Individual faculty preferred & avoided slots (Tiered soft objective) ──
     elig = cfg.get("eligibility") or {}
     elig_prio = elig.get("priority") or {}
     pref_weight_base = policy.faculty_preference_weight if policy is not None else 20
@@ -1268,6 +1620,8 @@ def add_policy_constraints(
             tu = str(t).strip().upper()
             prof = teacher_profiles.get(tu) or {}
             prefs = prof.get("preferred_slots") or ()
+            pref_mode = str(prof.get("preferred_slots_mode") or "soft").strip().lower()
+            avoided = prof.get("avoided_slots") or ()
             if prefs and pref_weight_base > 0:
                 for (di, p) in slots_for[s["sid"]]:
                     slot_var = teacher_slot_var(s, t, di, p)
@@ -1282,13 +1636,23 @@ def add_policy_constraints(
                             prio = int(raw_p) if isinstance(raw_p, int) and not isinstance(raw_p, bool) else 1
                             if matched_prio is None or prio < matched_prio:
                                 matched_prio = prio
-                    if matched_prio is None:
+                    if matched_prio is None and pref_mode != "strict":
                         penalties.append(pref_weight_base * slot_var)
-                    elif matched_prio > 1:
+                    elif matched_prio is not None and matched_prio > 1:
                         # Lower priority number (1) is preferred over 2, 3...
                         tier_pen = min(pref_weight_base // 2, (matched_prio - 1) * max(1, pref_weight_base // 5))
                         if tier_pen > 0:
                             penalties.append(tier_pen * slot_var)
+
+            if avoided and pref_weight_base > 0:
+                for (di, p) in slots_for[s["sid"]]:
+                    slot_var = teacher_slot_var(s, t, di, p)
+                    if slot_var is None:
+                        continue
+                    dname = days[di]
+                    pm = pmeta.get(p)
+                    if any(slot_within_window(w, dname, p, pm) for w in avoided):
+                        penalties.append(pref_weight_base * slot_var)
 
             ep = elig_prio.get((tu, code_u))
             if ep is not None and ep > 1 and s["oid"] not in teacher_candidates_by_oid:
@@ -1436,9 +1800,11 @@ def add_policy_constraints(
             model.Add(sum(day_off_map.values()) == 2)
             hybrid_off_day_vars[tu] = day_off_map
 
-    # ── Section Gap Integrity (ALWAYS active; never > 2 consecutive empty slots)
+    # ── Section Gap Integrity & Daily Class Count Bounds ────────────────────
     # Uses full chronologically ordered daily grid (`day_grid_pidx`) so blocked
     # slots (such as Friday Jummah) count honestly as elapsed empty class periods.
+    # Reuses the compact per-period occupancy bools (`len <= 7`) for both gap checks,
+    # active-day indicators (`sec_active_vars`), and 2-5/6 daily class bounds.
     gap_cohorts: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for s in sessions:
         if s.get("is_service"):
@@ -1448,20 +1814,137 @@ def add_policy_constraints(
 
     max_sec_gap = effective_max_section_internal_gap(cfg)
     gap_forbid_sec = max_sec_gap + 1
+    sec_target_min, sec_target_max, sec_hard_max = effective_section_daily_bounds(cfg)
+    same_day_ok_cfg = bool(cfg.get("allow_same_day_sessions", False))
+    same_day_exempt_cfg = cfg.get("same_day_exempt_courses") or set()
+    sec_active_vars: dict[tuple[tuple[str, str], int], cp_model.IntVar] = {}
+
     for sec, sec_sessions in gap_cohorts.items():
+        # Determine whether min >= sec_target_min on all active days is mathematically
+        # reachable for this section (respecting single-course same-day bans).
+        by_oid_counts: dict[int, int] = defaultdict(int)
+        for s in sec_sessions:
+            by_oid_counts[s["oid"]] += 1
+        min_days_required = 1
+        for oid, cnt in by_oid_counts.items():
+            off_obj = offering_of.get(oid) or {}
+            cr = off_obj.get("credit")
+            is_lab = bool(off_obj.get("is_lab"))
+            code_u = str(off_obj.get("code") or "").strip().upper()
+            is_r13_candidate = is_r13_consecutive_theory_offering(off_obj, cfg)
+            is_r12_two_cr = (
+                policy is not None
+                and is_lab
+                and cr is not None
+                and abs(float(cr) - 2.0) < 1e-6
+            )
+            if is_r13_candidate:
+                needed_days = 1
+            elif is_r12_two_cr:
+                needed_days = max(1, cnt - 1)
+            elif same_day_ok_cfg or code_u in same_day_exempt_cfg:
+                needed_days = 1
+            else:
+                needed_days = cnt
+            if needed_days > min_days_required:
+                min_days_required = needed_days
+
+        total_sec_sessions = len(sec_sessions)
+        min_daily_reachable = (
+            sec_target_min > 1
+            and total_sec_sessions >= sec_target_min * min_days_required
+        )
+        under_min_weight = (
+            SECTION_UNDER_MIN_DAILY_PENALTY
+            if min_daily_reachable
+            else SECTION_UNDER_MIN_DAILY_SOFT_FALLBACK_PENALTY
+        )
+
         for di in range(len(days)):
             seq = topology.day_grid_pidx.get(di, [])
-            if len(seq) < 3:
-                continue
             occ = []
+            occ_by_p: dict[int, cp_model.IntVar] = {}
             for p in seq:
                 terms = [x[(s["sid"], di, p)] for s in sec_sessions if (s["sid"], di, p) in x]
                 if terms:
-                    v = model.NewBoolVar(f"s_occ_{sec[0]}_{sec[1]}_{di}_{p}")
-                    model.Add(v == sum(terms))
+                    if len(terms) == 1:
+                        v = terms[0]
+                    else:
+                        v = model.NewBoolVar(f"s_occ_{sec[0]}_{sec[1]}_{di}_{p}")
+                        model.Add(v == sum(terms))
                     occ.append(v)
+                    occ_by_p[p] = v
                 else:
                     occ.append(None)
+
+            # Include any online periods outside regular day_grid_pidx in daily class count
+            all_day_occ_vars: list[cp_model.IntVar] = list(occ_by_p.values())
+            for p in pidx:
+                if p in occ_by_p:
+                    continue
+                terms = [x[(s["sid"], di, p)] for s in sec_sessions if (s["sid"], di, p) in x]
+                if terms:
+                    if len(terms) == 1:
+                        all_day_occ_vars.append(terms[0])
+                    else:
+                        v_extra = model.NewBoolVar(f"s_occ_{sec[0]}_{sec[1]}_{di}_{p}")
+                        model.Add(v_extra == sum(terms))
+                        all_day_occ_vars.append(v_extra)
+
+            v_act = model.NewBoolVar(f"sec_act_{sec[0]}_{sec[1]}_{di}")
+            for o_var in all_day_occ_vars:
+                model.Add(v_act >= o_var)
+            model.Add(v_act <= (sum(all_day_occ_vars) if all_day_occ_vars else 0))
+            sec_active_vars[(sec, di)] = v_act
+
+            if all_day_occ_vars:
+                day_sum = sum(all_day_occ_vars)
+                if (
+                    sec_hard_max is not None
+                    and len(all_day_occ_vars) > sec_hard_max
+                    and total_sec_sessions > sec_hard_max
+                ):
+                    model.Add(day_sum <= sec_hard_max)
+
+                if (
+                    sec_target_max is not None
+                    and len(all_day_occ_vars) > sec_target_max
+                    and total_sec_sessions > sec_target_max
+                ):
+                    cap_over = (
+                        max(1, sec_hard_max - sec_target_max)
+                        if sec_hard_max is not None
+                        else max(1, len(all_day_occ_vars) - sec_target_max)
+                    )
+                    if cap_over == 1:
+                        over_5 = model.NewBoolVar(
+                            f"sec_over_{sec_target_max}_{sec[0]}_{sec[1]}_{di}"
+                        )
+                    else:
+                        over_5 = model.NewIntVar(
+                            0,
+                            cap_over,
+                            f"sec_over_{sec_target_max}_{sec[0]}_{sec[1]}_{di}",
+                        )
+                    model.Add(over_5 >= day_sum - sec_target_max)
+                    penalties.append(SECTION_WORST_CASE_SIX_PENALTY * over_5)
+
+                if sec_target_min > 1 and total_sec_sessions >= sec_target_min:
+                    if sec_target_min == 2:
+                        shortfall = model.NewBoolVar(
+                            f"sec_under_{sec_target_min}_{sec[0]}_{sec[1]}_{di}"
+                        )
+                    else:
+                        shortfall = model.NewIntVar(
+                            0,
+                            sec_target_min - 1,
+                            f"sec_under_{sec_target_min}_{sec[0]}_{sec[1]}_{di}",
+                        )
+                    model.Add(shortfall >= sec_target_min * v_act - day_sum)
+                    penalties.append(under_min_weight * shortfall)
+
+            if len(seq) < 3:
+                continue
 
             for i in range(len(seq)):
                 if occ[i] is None:
@@ -1495,7 +1978,72 @@ def add_policy_constraints(
                     model.Add(hole2 >= occ[i] + occ[i + 3] - mid_sum - 1)
                     penalties.append(4 * hole2)
 
+    def _attach_r13_constraints() -> None:
+        """Attach R13 (D2) consecutive same-day block for low-credit CSE theory or per-course overrides."""
+        for o in offerings:
+            oid = o["oid"]
+            code = str(o.get("code") or "").strip().upper()
+            dept = o.get("course_dept")
+            cr = o.get("credit")
+            if is_r13_consecutive_theory_offering(o, cfg):
+                group = sorted(sessions_by_oid[oid], key=lambda s: s["occurrence"])
+                if len(group) != 2:
+                    continue
+                r13_block_oids.add(oid)
+                s0, s1 = group[0], group[1]
+                s0_slots = set(slots_for[s0["sid"]])
+                s1_slots = set(slots_for[s1["sid"]])
+                students = o.get("students")
+
+                block_vars: list[cp_model.IntVar] = []
+                for di, dname in enumerate(days):
+                    for p_a, p_b in topology.non_break_adj_pairs.get(di, []):
+                        if (di, p_a) not in s0_slots or (di, p_b) not in s1_slots:
+                            continue
+                        r13_rooms = (
+                            list(theory_rooms) + list(cse_rooms)
+                            if allow_cse_lab_overflow
+                            and is_cse_theory_overflow_eligible(
+                                code,
+                                dept,
+                                is_lab=False,
+                                room_pool_override=o.get("room_pool_override"),
+                            )
+                            else list(theory_rooms)
+                        )
+                        has_common_room = any(
+                            room_is_open_at(r, dname, p_a, pmeta, cfg)
+                            and room_is_open_at(r, dname, p_b, pmeta, cfg)
+                            and room_fits_students(r, students, cfg)
+                            for r in r13_rooms
+                        )
+                        if not has_common_room:
+                            continue
+                        bv = model.NewBoolVar(f"r13_blk_{oid}_{di}_{p_a}_{p_b}")
+                        model.Add(x[(s0["sid"], di, p_a)] == 1).OnlyEnforceIf(bv)
+                        model.Add(x[(s1["sid"], di, p_b)] == 1).OnlyEnforceIf(bv)
+                        r13_pair_vars[(oid, di, p_a, p_b)] = bv
+                        block_vars.append(bv)
+
+                if not block_vars:
+                    early_conflicts.append(
+                        make_conflict(
+                            rule="R13",
+                            code="r13_no_consecutive_slot_pair",
+                            entity_type="course",
+                            entity_id=f"{o['cohort']} {code}",
+                            message=(
+                                f"{code} ({o['cohort']}, {cr if cr is not None else '?'} cr theory) has no valid 2-slot "
+                                f"non-break-crossing same-day consecutive pair with a common theory room."
+                            ),
+                            proven=True,
+                        )
+                    )
+                else:
+                    model.AddExactlyOne(block_vars)
+
     if policy is None:
+        _attach_r13_constraints()
         return {
             "r13_block_oids": r13_block_oids,
             "r12_pair_vars": r12_pair_vars,
@@ -1503,6 +2051,7 @@ def add_policy_constraints(
             "early_conflicts": early_conflicts,
             "r6_adjunct_info": {},
             "hybrid_off_day_vars": hybrid_off_day_vars,
+            "sec_active_vars": sec_active_vars,
         }
 
     # ── R1 & R2 (D1): Independent Section Weekends & Batch Off-Day Fairness ─
@@ -1526,15 +2075,15 @@ def add_policy_constraints(
                 override_map.setdefault(key, (str(raw_wd[0]).strip(), str(raw_wd[1]).strip()))
 
     day_index = {d: i for i, d in enumerate(days)}
-    sec_active_vars: dict[tuple[tuple[str, str], int], cp_model.IntVar] = {}
     for sec, sec_sessions in non_service_by_cohort.items():
         for di in range(len(days)):
-            v = model.NewBoolVar(f"sec_act_{sec[0]}_{sec[1]}_{di}")
-            terms = [x[(s["sid"], di, p)] for s in sec_sessions for p in pidx if (s["sid"], di, p) in x]
-            for t_var in terms:
-                model.Add(v >= t_var)
-            model.Add(v <= (sum(terms) if terms else 0))
-            sec_active_vars[(sec, di)] = v
+            if (sec, di) not in sec_active_vars:
+                v = model.NewBoolVar(f"sec_act_{sec[0]}_{sec[1]}_{di}")
+                terms = [x[(s["sid"], di, p)] for s in sec_sessions for p in pidx if (s["sid"], di, p) in x]
+                for t_var in terms:
+                    model.Add(v >= t_var)
+                model.Add(v <= (sum(terms) if terms else 0))
+                sec_active_vars[(sec, di)] = v
 
         ov_days = override_map.get((sec[0], sec[1].upper()))
         if ov_days is not None and len(days) == 7:
@@ -1681,75 +2230,8 @@ def add_policy_constraints(
                 model.Add(over <= len(days) * category)
                 penalties.append(40 * (under + over))
 
-    # ── R13 (D2): CSE 1/1.5/2-credit consecutive same-day block & 3-cr spread
-    for o in offerings:
-        oid = o["oid"]
-        code = str(o.get("code") or "").strip().upper()
-        dept = o.get("course_dept")
-        cr = o.get("credit")
-        if (
-            policy.low_credit_cse_theory_consecutive
-            and not o.get("is_lab")
-            and not o.get("is_service")
-            and is_cse_course(code, dept)
-            and cr is not None
-            and any(abs(float(cr) - target) < 1e-6 for target in (1.0, 1.5, 2.0))
-        ):
-            group = sorted(sessions_by_oid[oid], key=lambda s: s["occurrence"])
-            if len(group) != 2:
-                continue
-            r13_block_oids.add(oid)
-            s0, s1 = group[0], group[1]
-            s0_slots = set(slots_for[s0["sid"]])
-            s1_slots = set(slots_for[s1["sid"]])
-            students = o.get("students")
-
-            block_vars: list[cp_model.IntVar] = []
-            for di, dname in enumerate(days):
-                for p_a, p_b in topology.non_break_adj_pairs.get(di, []):
-                    if (di, p_a) not in s0_slots or (di, p_b) not in s1_slots:
-                        continue
-                    r13_rooms = (
-                        list(theory_rooms) + list(cse_rooms)
-                        if allow_cse_lab_overflow
-                        and is_cse_theory_overflow_eligible(
-                            code,
-                            dept,
-                            is_lab=False,
-                            room_pool_override=o.get("room_pool_override"),
-                        )
-                        else list(theory_rooms)
-                    )
-                    has_common_room = any(
-                        room_is_open_at(r, dname, p_a, pmeta, cfg)
-                        and room_is_open_at(r, dname, p_b, pmeta, cfg)
-                        and room_fits_students(r, students, cfg)
-                        for r in r13_rooms
-                    )
-                    if not has_common_room:
-                        continue
-                    bv = model.NewBoolVar(f"r13_blk_{oid}_{di}_{p_a}_{p_b}")
-                    model.Add(x[(s0["sid"], di, p_a)] == 1).OnlyEnforceIf(bv)
-                    model.Add(x[(s1["sid"], di, p_b)] == 1).OnlyEnforceIf(bv)
-                    r13_pair_vars[(oid, di, p_a, p_b)] = bv
-                    block_vars.append(bv)
-
-            if not block_vars:
-                early_conflicts.append(
-                    make_conflict(
-                        rule="R13",
-                        code="r13_no_consecutive_slot_pair",
-                        entity_type="course",
-                        entity_id=f"{o['cohort']} {code}",
-                        message=(
-                            f"{code} ({o['cohort']}, {cr} cr CSE theory) has no valid 2-slot "
-                            f"non-break-crossing same-day consecutive pair with a common theory room."
-                        ),
-                        proven=True,
-                    )
-                )
-            else:
-                model.AddExactlyOne(block_vars)
+    # ── R13 (D2): Configurable low-credit CSE theory & per-course consecutive same-day block
+    _attach_r13_constraints()
 
     # ── R12 (D5): 2-credit sessional 2+1 pattern & break-crossing gate ─────
     for o in offerings:
@@ -1809,6 +2291,7 @@ def add_policy_constraints(
         "early_conflicts": early_conflicts,
         "r6_adjunct_info": adjunct_info,
         "hybrid_off_day_vars": hybrid_off_day_vars,
+        "sec_active_vars": sec_active_vars,
     }
 
 
@@ -1849,7 +2332,14 @@ def diagnose_infeasibility(
     over_teacher_set = {t for t, _, _ in over_teachers}
     for t, need, cap in over_teachers[:5]:
         prof = (cfg.get("teacher_profiles") or {}).get(str(t).strip().upper()) or {}
-        rule = "R5" if prof.get("employment_type") == "guest" else "R7"
+        if str(prof.get("preferred_slots_mode") or "soft").lower() == "strict" and prof.get("preferred_slots"):
+            rule = "R8"
+        elif prof.get("employment_type") == "guest":
+            rule = "R5"
+        elif prof.get("external_blocked_slots"):
+            rule = "R4"
+        else:
+            rule = "R7"
         conflicts.append(
             make_conflict(
                 rule=rule,
@@ -1904,16 +2394,23 @@ def diagnose_infeasibility(
                 )
             )
 
-    # 2. Proven atomic section pigeonhole deficit
+    # 2. Proven atomic section pigeonhole deficit & section daily cap deficit (<= 6 worst-case)
     sec_load: dict[tuple[str, str], int] = defaultdict(int)
     sec_cap: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
+    sec_non_service_load: dict[tuple[str, str], int] = defaultdict(int)
+    sec_non_service_cap: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
     for s in sessions:
         for grp in atomic_groups(s["batch"], s["section"]):
             sec_load[grp] += 1
             sec_cap[grp].update(slots_for.get(s["sid"], []))
+            if not s.get("is_service"):
+                sec_non_service_load[grp] += 1
+                sec_non_service_cap[grp].update(slots_for.get(s["sid"], []))
+    over_sec_set: set[tuple[str, str]] = set()
     for grp, need in sorted(sec_load.items()):
         cap = len(sec_cap[grp])
         if need > cap:
+            over_sec_set.add(grp)
             label = f"{grp[0]}-{grp[1]}" if grp[1] else grp[0]
             conflicts.append(
                 make_conflict(
@@ -1925,6 +2422,40 @@ def diagnose_infeasibility(
                     proven=True,
                 )
             )
+
+    _sec_tmin, _sec_tmax, sec_hard_max = effective_section_daily_bounds(cfg)
+    if sec_hard_max is not None:
+        for grp, need in sorted(sec_non_service_load.items()):
+            if grp in over_sec_set:
+                continue
+            per_day_counts: dict[int, int] = defaultdict(int)
+            for di, _p in sec_non_service_cap[grp]:
+                per_day_counts[di] += 1
+            active_days = len(per_day_counts)
+            max_active_days = active_days
+            if policy_obj is not None and len(days) == 7 and grp[1]:
+                max_active_days = min(active_days, 5)
+            day_caps = sorted(
+                (min(cnt, sec_hard_max) for cnt in per_day_counts.values()),
+                reverse=True,
+            )
+            effective_cap = sum(day_caps[:max_active_days])
+            if need > effective_cap:
+                label = f"{grp[0]}-{grp[1]}" if grp[1] else grp[0]
+                conflicts.append(
+                    make_conflict(
+                        rule="SECTION_DAILY_CAP",
+                        code="section_daily_cap_exceeded",
+                        entity_type="section",
+                        entity_id=label,
+                        message=(
+                            f"Section {label} needs {need} weekly session(s), which exceeds the "
+                            f"worst-case max {sec_hard_max} classes/day ceiling across "
+                            f"{max_active_days} active teaching day(s) (capacity: {effective_cap})."
+                        ),
+                        proven=True,
+                    )
+                )
 
     # 3. Proven room pool deficit across all 5 room types (R10/R11/R14)
     pools = resolved_room_pools_detailed(cfg)
@@ -2148,25 +2679,46 @@ def validate_policy_compliance(
                             "r4_external_block_violations",
                             {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
                         )
-                if str(prof.get("employment_type") or "").lower() == "guest":
-                    avail = prof.get("available_slots") or ()
-                    if not avail or not any(slot_within_window(w, dname, pidx_val, pm) for w in avail):
+                emp = str(prof.get("employment_type") or "").lower()
+                avail = prof.get("available_slots") or ()
+                if emp == "guest":
+                    if avail:
+                        if not any(slot_within_window(w, dname, pidx_val, pm) for w in avail):
+                            _record_violation(
+                                "r5_guest_availability_violations",
+                                {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
+                            )
+                    elif effective_guest_pending_availability_mode(prof, cfg) != "open_until_declared":
+                        _record_violation(
+                            "r5_guest_availability_violations",
+                            {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
+                        )
+                elif avail:
+                    if not any(slot_within_window(w, dname, pidx_val, pm) for w in avail):
                         _record_violation(
                             "r5_guest_availability_violations",
                             {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
                         )
 
+                pref_mode = str(prof.get("preferred_slots_mode") or "soft").strip().lower()
+                prefs = prof.get("preferred_slots") or ()
+                if pref_mode == "strict" and prefs:
+                    if not any(slot_within_window(w, dname, pidx_val, pm) for w in prefs):
+                        _record_violation(
+                            "r8_strict_window_violations",
+                            {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
+                        )
+
         room = str(r.get("room") or "")
-        if room and room != "TBA":
+        if room and room != "TBA" and room != TEACHER_BUSY_ONLY_ROOM:
             phys = room_key(room, aliases)
             meta = next(
                 (m for k, m in (cfg.get("room_metadata") or {}).items() if room_key(k, aliases) == phys),
                 {},
             )
-            avail = meta.get("available_slots") or ()
             room_role = classify_room_pool_role(meta or room, aliases)
-            if pidx_val is not None and avail:
-                if not any(slot_within_window(w, dname, pidx_val, pm) for w in avail):
+            if pidx_val is not None and meta:
+                if not room_is_open_at(room, dname, pidx_val, pmeta, cfg):
                     if room_role == "physics_lab":
                         rule_key = "r11_physics_lab_violations"
                     elif room_role == "ecl_lab":
@@ -2186,11 +2738,14 @@ def validate_policy_compliance(
                         {"room": room, "code": r["subject_code"], "cohort": cohort, "reason": "Must use physics_lab room"},
                     )
 
-    # ── Per-Faculty Daily Class Cap (hard <= 5 classes/day) & R9 SUST gap ──
+    # ── Per-Faculty Daily Class Load (0–4 normal, 5 worst-case, hard <= 5) & R9 SUST gap
     max_faculty_daily = effective_max_faculty_classes_per_day(cfg)
+    target_faculty_daily = effective_faculty_target_max_classes_per_day(cfg)
     sust_max_gap = policy.sust_adjunct_max_gap if policy is not None else 2
     by_teacher_day: dict[tuple[str, str], set[int]] = defaultdict(set)
     teacher_day_row_count: dict[tuple[str, str], int] = defaultdict(int)
+    scheduled_teachers_set: set[str] = set()
+    teacher_active_day_counts: dict[str, int] = defaultdict(int)
     for r in all_rows:
         if r.get("period") is None:
             continue
@@ -2198,14 +2753,21 @@ def validate_policy_compliance(
             tu = str(t).strip().upper()
             if not tu:
                 continue
+            scheduled_teachers_set.add(tu)
             by_teacher_day[(tu, str(r["day"]))].add(int(r["period"]))
             teacher_day_row_count[(tu, str(r["day"]))] += 1
 
     max_faculty_daily_observed = 0
     teachers_at_cap: set[str] = set()
+    faculty_days_at_worst_case = 0
     for (tu, dname), cnt in sorted(teacher_day_row_count.items()):
+        if cnt > 0:
+            teacher_active_day_counts[tu] += 1
         if cnt > max_faculty_daily_observed:
             max_faculty_daily_observed = cnt
+        if target_faculty_daily is not None and cnt > target_faculty_daily:
+            if max_faculty_daily is None or cnt <= max_faculty_daily:
+                faculty_days_at_worst_case += 1
         if max_faculty_daily is not None:
             if cnt == max_faculty_daily:
                 teachers_at_cap.add(tu)
@@ -2219,6 +2781,9 @@ def validate_policy_compliance(
                         "max_allowed": max_faculty_daily,
                     },
                 )
+    teachers_with_zero_class_days = sum(
+        1 for tu in scheduled_teachers_set if teacher_active_day_counts.get(tu, 0) < len(days)
+    )
 
     day_idx_map = {d: i for i, d in enumerate(days)}
     sust_split_days = 0
@@ -2253,9 +2818,11 @@ def validate_policy_compliance(
             if (used & pre) and (used & post):
                 sust_split_days += 1
 
-    # ── R8 Faculty preference soft metric ──────────────────────────────────
+    # ── R8 Faculty preference & avoided-slot soft metric ───────────────────
     pref_matched = 0
     pref_total = 0
+    avoided_hits = 0
+    avoided_total = 0
     for r in all_rows:
         if r.get("period") is None:
             continue
@@ -2269,6 +2836,11 @@ def validate_policy_compliance(
                 pref_total += 1
                 if any(slot_within_window(w, dname, pidx_val, pm) for w in prefs):
                     pref_matched += 1
+            avoided = prof.get("avoided_slots") or ()
+            if avoided:
+                avoided_total += 1
+                if any(slot_within_window(w, dname, pidx_val, pm) for w in avoided):
+                    avoided_hits += 1
 
     # ── R6 Adjunct distinct-course soft metric ─────────────────────────────
     adjunct_metrics: list[dict[str, Any]] = []
@@ -2313,12 +2885,19 @@ def validate_policy_compliance(
             }
         )
 
-    # ── Universal Section Gap Integrity Check (ALWAYS active; <= 2 empty slots)
+    # ── Universal Section Gap & Daily Load Bounds Check (<= 2 empty slots; 2–5 normal, 6 worst-case)
     r12_paired = 0
     r12_total = 0
     r3_single_holes = 0
     section_max_gap_observed = 0
     max_sec_gap_allowed = effective_max_section_internal_gap(cfg)
+    sec_target_min, sec_target_max, sec_hard_max = effective_section_daily_bounds(cfg)
+    sec_min_active_observed: int | None = None
+    sec_max_daily_observed = 0
+    sec_days_below_min = 0
+    sec_days_at_worst_case_six = 0
+    sec_worst_case_examples: list[str] = []
+    sec_under_min_examples: list[str] = []
 
     all_sec_day_periods: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     for r in all_rows:
@@ -2329,7 +2908,31 @@ def validate_policy_compliance(
 
     for sec, day_map in sorted(all_sec_day_periods.items()):
         sec_label = f"{sec[0]}-{sec[1]}" if sec[1] else sec[0]
-        for dname, plist in day_map.items():
+        for dname, plist in sorted(day_map.items()):
+            day_cnt = len(plist)
+            if day_cnt > 0:
+                if sec_min_active_observed is None or day_cnt < sec_min_active_observed:
+                    sec_min_active_observed = day_cnt
+                if day_cnt > sec_max_daily_observed:
+                    sec_max_daily_observed = day_cnt
+                if sec_hard_max is not None and day_cnt > sec_hard_max:
+                    _record_violation(
+                        "section_daily_cap_violations",
+                        {
+                            "section": sec_label,
+                            "day": dname,
+                            "classes": day_cnt,
+                            "max_allowed": sec_hard_max,
+                        },
+                    )
+                elif sec_target_max is not None and day_cnt > sec_target_max:
+                    sec_days_at_worst_case_six += 1
+                    if len(sec_worst_case_examples) < 20:
+                        sec_worst_case_examples.append(f"{sec_label} ({dname}: {day_cnt})")
+                if sec_target_min > 1 and day_cnt < sec_target_min:
+                    sec_days_below_min += 1
+                    if len(sec_under_min_examples) < 20:
+                        sec_under_min_examples.append(f"{sec_label} ({dname}: {day_cnt})")
             di = day_idx_map.get(dname)
             if di is None or len(plist) < 2:
                 continue
@@ -2354,7 +2957,40 @@ def validate_policy_compliance(
                             )
                         run = 0
 
-    # ── Committee Policy Mode hard checks (R1, R2, R12, R13) ───────────────
+    # ── Universal R13 consecutive-pair validation (global toggle OR per-course override) ─
+    rows_by_cc_all: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in all_rows:
+        cohort = f"{r['batch']}-{r['section']}" if r.get("section") else str(r["batch"])
+        rows_by_cc_all[(cohort, r["subject_code"])].append(r)
+
+    for o in offerings:
+        if not is_r13_consecutive_theory_offering(o, cfg):
+            continue
+        cc_rows = rows_by_cc_all.get((o["cohort"], o["code"]), [])
+        code = str(o["code"]).strip().upper()
+        if len(cc_rows) != 2:
+            _record_violation(
+                "r13_low_credit_theory_violations",
+                {"cohort": o["cohort"], "code": code, "reason": f"Expected 2 classes, got {len(cc_rows)}"},
+            )
+        else:
+            r0, r1 = sorted(cc_rows, key=lambda item: int(item.get("period") or 0))
+            di = day_idx_map.get(str(r0["day"]))
+            pair = (int(r0["period"]), int(r1["period"])) if r0.get("period") and r1.get("period") else None
+            valid_nb = set(topology.non_break_adj_pairs.get(di, [])) if di is not None else set()
+            if r0["day"] != r1["day"] or pair not in valid_nb or room_key(r0["room"], aliases) != room_key(r1["room"], aliases):
+                _record_violation(
+                    "r13_low_credit_theory_violations",
+                    {
+                        "cohort": o["cohort"],
+                        "code": code,
+                        "days": [r0["day"], r1["day"]],
+                        "periods": [r0.get("period"), r1.get("period")],
+                        "rooms": [r0["room"], r1["room"]],
+                    },
+                )
+
+    # ── Committee Policy Mode hard checks (R1, R2, R12) ────────────────────
     if policy is not None:
         # Build atomic section day->periods & active days
         sec_day_periods: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
@@ -2425,36 +3061,6 @@ def validate_policy_compliance(
             code = str(o["code"]).strip().upper()
             cr = o.get("credit")
             is_lab = bool(o.get("is_lab"))
-            is_service = bool(o.get("is_service"))
-            dept = o.get("course_dept")
-
-            # R13 low-credit CSE theory
-            if (
-                policy.low_credit_cse_theory_consecutive
-                and not is_lab
-                and not is_service
-                and is_cse_course(code, dept)
-                and cr is not None
-                and any(abs(float(cr) - c) < 1e-6 for c in (1.0, 1.5, 2.0))
-            ):
-                if len(cc_rows) != 2:
-                    _record_violation("r13_low_credit_theory_violations", {"cohort": o["cohort"], "code": code, "reason": f"Expected 2 classes, got {len(cc_rows)}"})
-                else:
-                    r0, r1 = sorted(cc_rows, key=lambda item: int(item.get("period") or 0))
-                    di = day_idx_map.get(str(r0["day"]))
-                    pair = (int(r0["period"]), int(r1["period"])) if r0.get("period") and r1.get("period") else None
-                    valid_nb = set(topology.non_break_adj_pairs.get(di, [])) if di is not None else set()
-                    if r0["day"] != r1["day"] or pair not in valid_nb or room_key(r0["room"], aliases) != room_key(r1["room"], aliases):
-                        _record_violation(
-                            "r13_low_credit_theory_violations",
-                            {
-                                "cohort": o["cohort"],
-                                "code": code,
-                                "days": [r0["day"], r1["day"]],
-                                "periods": [r0.get("period"), r1.get("period")],
-                                "rooms": [r0["room"], r1["room"]],
-                            },
-                        )
 
             # R12 2-credit sessional consecutive same-lab & D5 break crossing
             if is_lab and cr is not None and abs(float(cr) - 2.0) < 1e-6:
@@ -2541,7 +3147,7 @@ def validate_policy_compliance(
                             "required_min": required_min,
                         },
                     )
-        elif emp == "adjunct":
+        elif emp in ("adjunct", "contractual"):
             resolved = list(free)
             if declared and set(free) == set(declared):
                 provenance = "declared"
@@ -2550,12 +3156,17 @@ def validate_policy_compliance(
             else:
                 provenance = "solver_resolved"
         else:  # guest
-            avail_days = {
-                str(w.get("day") if isinstance(w, dict) else getattr(w, "day", "")).strip()
-                for w in (prof.get("available_slots") or ())
-            }
-            resolved = [d for d in days if d not in avail_days or d in declared]
-            provenance = "declared"
+            avail_slots = prof.get("available_slots") or ()
+            if avail_slots:
+                avail_days = {
+                    str(w.get("day") if isinstance(w, dict) else getattr(w, "day", "")).strip()
+                    for w in avail_slots
+                }
+                resolved = [d for d in days if d not in avail_days or d in declared]
+                provenance = "declared"
+            else:
+                resolved = list(free)
+                provenance = "declared" if declared else "solver_resolved"
 
         resolved_faculty_off_days.append(
             {
@@ -2587,6 +3198,8 @@ def validate_policy_compliance(
             "matched_slots": pref_matched,
             "total_with_preferences": pref_total,
             "satisfaction_pct": round((pref_matched / pref_total) * 100.0, 1) if pref_total else None,
+            "avoided_hits": avoided_hits,
+            "total_with_avoided": avoided_total,
         },
         "r9_sust_compactness": {
             "sust_faculty_count": sust_checked,
@@ -2610,8 +3223,23 @@ def validate_policy_compliance(
         },
         "max_faculty_daily_classes": {
             "max_observed": max_faculty_daily_observed,
+            "target_max": target_faculty_daily,
             "cap": max_faculty_daily,
+            "days_at_worst_case": faculty_days_at_worst_case,
             "teachers_at_cap": sorted(teachers_at_cap),
+            "teachers_with_zero_class_days": teachers_with_zero_class_days,
+            "zero_class_days_allowed": True,
+        },
+        "section_daily_classes": {
+            "min_active_observed": sec_min_active_observed or 0,
+            "max_observed": sec_max_daily_observed,
+            "target_min": sec_target_min,
+            "target_max": sec_target_max,
+            "hard_cap": sec_hard_max,
+            "days_below_target_min": sec_days_below_min,
+            "days_at_worst_case_six": sec_days_at_worst_case_six,
+            "worst_case_sections": sec_worst_case_examples,
+            "under_min_sections": sec_under_min_examples,
         },
         "cse_lab_theory_overflow": {
             "enabled": effective_allow_theory_in_cse_labs(cfg),

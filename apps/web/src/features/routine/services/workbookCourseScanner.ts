@@ -96,6 +96,53 @@ export function parseRoomPoolOverride(
   return null;
 }
 
+export type CourseTheorySlotMode = "default" | "consecutive_pair" | "single_slot";
+
+const THEORY_SLOT_MODE_TAG_RE =
+  /\[r13:(consecutive_pair|consecutive|single_slot|single|default)\]/i;
+
+export function parseTheorySlotMode(
+  value: string | null | undefined,
+): CourseTheorySlotMode | null {
+  if (!value) return null;
+  const raw = value.trim().toLowerCase();
+  if (raw === "consecutive_pair" || raw === "consecutive") {
+    return "consecutive_pair";
+  }
+  if (raw === "single_slot" || raw === "single") {
+    return "single_slot";
+  }
+  if (raw === "default") {
+    return "default";
+  }
+  const m = THEORY_SLOT_MODE_TAG_RE.exec(raw);
+  if (m?.[1]) {
+    const tok = m[1].toLowerCase();
+    if (tok === "consecutive_pair" || tok === "consecutive") {
+      return "consecutive_pair";
+    }
+    if (tok === "single_slot" || tok === "single") {
+      return "single_slot";
+    }
+    return "default";
+  }
+  return null;
+}
+
+export function encodeTheorySlotModeNote(
+  existingNotes: string | null | undefined,
+  mode: CourseTheorySlotMode | null | undefined,
+): string | null {
+  const stripped = (existingNotes ?? "")
+    .replace(
+      /\s*\[r13:(?:consecutive_pair|consecutive|single_slot|single|default)\]\s*/gi,
+      " ",
+    )
+    .trim();
+  if (!mode || mode === "default") return stripped || null;
+  return stripped ? `${stripped} [r13:${mode}]` : `[r13:${mode}]`;
+}
+
 export function encodeRoomPoolOverrideNote(
   existingNotes: string | null | undefined,
   pool: CourseRoomPool | null,
@@ -120,8 +167,54 @@ function isEeeCourse(code: string, dept: string | null): boolean {
   return cleanCode.startsWith("EEE") || cleanDept === "EEE";
 }
 
-function isPhysicsCourse(code: string): boolean {
-  return code.trim().toUpperCase().startsWith("PHY");
+function isPhysicsCourse(code: string, dept: string | null = null): boolean {
+  const cleanCode = code.trim().toUpperCase();
+  const cleanDept = (dept ?? "").trim().toUpperCase();
+  return (
+    cleanCode.startsWith("PHY") ||
+    cleanDept === "PHY" ||
+    cleanDept === "PHYSICS"
+  );
+}
+
+/**
+ * Authoritative credit-to-weekly-class mapping mirrored 1:1 with
+ * `engine/policy_constraints.py` and `engine/preflight.py`:
+ * - Lab: 1.0 cr -> 1/wk, 1.5 cr -> 2/wk, 2.0 cr -> 3/wk
+ * - Theory: 3.0 cr -> 2/wk; 2.0 cr -> 2/wk when consecutive (R13 default for CSE
+ *   or explicit `consecutive_pair` exception such as ML), else 1/wk in 1-slot mode.
+ */
+export function recommendedWeeklySessionsForCourse(params: {
+  credit: number | null | undefined;
+  classType: "theory" | "lab";
+  deptCode?: string | null;
+  code?: string | null;
+  theorySlotMode?: CourseTheorySlotMode | null;
+  lowCreditCseTheoryConsecutive?: boolean;
+}): number | null {
+  const cr = params.credit;
+  if (typeof cr !== "number" || !Number.isFinite(cr) || cr <= 0) return null;
+
+  if (params.classType === "lab") {
+    if (Math.abs(cr - 1.0) < 1e-6) return 1;
+    if (Math.abs(cr - 1.5) < 1e-6) return 2;
+    if (Math.abs(cr - 2.0) < 1e-6) return 3;
+    return null;
+  }
+
+  const mode = params.theorySlotMode ?? "default";
+  if (mode === "consecutive_pair") return 2;
+  if (mode === "single_slot") return Math.abs(cr - 2.0) < 1e-6 ? 1 : 2;
+
+  if (Math.abs(cr - 3.0) < 1e-6) return 2;
+  if (Math.abs(cr - 2.0) < 1e-6) {
+    const lowCreditConsec = params.lowCreditCseTheoryConsecutive !== false;
+    const cleanCode = (params.code ?? "").trim().toUpperCase();
+    const cleanDept = (params.deptCode ?? "").trim().toUpperCase();
+    const isCse = cleanCode.startsWith("CSE") || cleanDept === "CSE";
+    return lowCreditConsec && isCse ? 2 : 1;
+  }
+  return null;
 }
 
 function inferIsLabDynamic(
@@ -201,7 +294,7 @@ function routeLabPool(
   if (
     isPhysicsLabFlag ||
     physicsLabCourseCodes.has(cleanCode) ||
-    isPhysicsCourse(cleanCode)
+    isPhysicsCourse(cleanCode, dept)
   ) {
     return { pool: "physics_lab", label: "Physics Lab" };
   }
