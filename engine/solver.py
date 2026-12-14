@@ -146,11 +146,14 @@ def _normalize_config(cfg: dict) -> dict:
     excluded = _int_set(settings.get("excluded_periods", cfg.get("excluded_periods")))
     online = settings.get("online_periods", cfg.get("online_periods"))
     if online is None:
-        # Legacy default, now expressed as data: the printed template's last
-        # column is the 7:00pm "OL Class" slot the department holds in reserve.
-        # It used to be dropped by a hard-coded `idx <= 6` filter in solve();
-        # Timetable Settings can now enable it without a code change.
-        online = [7]
+        # Legacy default: the printed 6-slot template placed the 7:00pm "OL Class"
+        # reserve slot at idx 7 (start >= 18:30). Do NOT accidentally exclude a
+        # regular daytime 7th slot (e.g. 17:10-18:25 in a 7-slot R15 grid).
+        p7 = next((p for p in periods if int(p["idx"]) == 7), None)
+        if p7 is not None and _minutes(p7["start"]) >= 18 * 60 + 30:
+            online = [7]
+        else:
+            online = [8]
     online_set = _int_set(online)
     allow_online = bool(
         settings.get(
@@ -438,6 +441,79 @@ def _normalize_config(cfg: dict) -> dict:
         else None
     )
 
+    raw_target_faculty_daily = settings.get(
+        "faculty_target_max_classes_per_day",
+        cfg.get(
+            "faculty_target_max_classes_per_day",
+            committee_policy.faculty_target_max_classes_per_day
+            if committee_policy is not None
+            else policy_constraints.DEFAULT_FACULTY_TARGET_MAX_CLASSES_PER_DAY,
+        ),
+    )
+    faculty_target_max_classes_per_day = (
+        int(raw_target_faculty_daily)
+        if raw_target_faculty_daily is not None and int(raw_target_faculty_daily) > 0
+        else None
+    )
+    if max_faculty_classes_per_day is not None and faculty_target_max_classes_per_day is not None:
+        faculty_target_max_classes_per_day = min(
+            max_faculty_classes_per_day,
+            faculty_target_max_classes_per_day,
+        )
+
+    raw_sec_min_daily = settings.get(
+        "section_min_classes_per_day",
+        cfg.get(
+            "section_min_classes_per_day",
+            committee_policy.section_min_classes_per_day
+            if committee_policy is not None
+            else policy_constraints.DEFAULT_SECTION_MIN_CLASSES_PER_DAY,
+        ),
+    )
+    section_min_classes_per_day = (
+        max(0, int(raw_sec_min_daily))
+        if raw_sec_min_daily is not None
+        else policy_constraints.DEFAULT_SECTION_MIN_CLASSES_PER_DAY
+    )
+
+    raw_sec_target_max = settings.get(
+        "section_target_max_classes_per_day",
+        cfg.get(
+            "section_target_max_classes_per_day",
+            committee_policy.section_target_max_classes_per_day
+            if committee_policy is not None
+            else policy_constraints.DEFAULT_SECTION_TARGET_MAX_CLASSES_PER_DAY,
+        ),
+    )
+    section_target_max_classes_per_day = (
+        int(raw_sec_target_max)
+        if raw_sec_target_max is not None and int(raw_sec_target_max) > 0
+        else None
+    )
+
+    raw_sec_hard_max = settings.get(
+        "section_hard_max_classes_per_day",
+        cfg.get(
+            "section_hard_max_classes_per_day",
+            committee_policy.section_hard_max_classes_per_day
+            if committee_policy is not None
+            else policy_constraints.DEFAULT_SECTION_HARD_MAX_CLASSES_PER_DAY,
+        ),
+    )
+    section_hard_max_classes_per_day = (
+        int(raw_sec_hard_max)
+        if raw_sec_hard_max is not None and int(raw_sec_hard_max) > 0
+        else None
+    )
+    if (
+        section_hard_max_classes_per_day is not None
+        and section_target_max_classes_per_day is not None
+    ):
+        section_target_max_classes_per_day = min(
+            section_hard_max_classes_per_day,
+            section_target_max_classes_per_day,
+        )
+
     raw_max_sec_gap = settings.get(
         "max_section_internal_gap",
         cfg.get(
@@ -486,6 +562,10 @@ def _normalize_config(cfg: dict) -> dict:
         "room_pools": room_pools,
         "allow_theory_in_cse_labs": allow_theory_in_cse_labs,
         "max_faculty_classes_per_day": max_faculty_classes_per_day,
+        "faculty_target_max_classes_per_day": faculty_target_max_classes_per_day,
+        "section_min_classes_per_day": section_min_classes_per_day,
+        "section_target_max_classes_per_day": section_target_max_classes_per_day,
+        "section_hard_max_classes_per_day": section_hard_max_classes_per_day,
         "max_section_internal_gap": max_section_internal_gap,
         "friday_penalty_weight": friday_penalty_weight,
         "room_metadata": room_meta_map,
@@ -719,7 +799,9 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             return payload
         raise policy_constraints.SolverOutcomeError(msg, payload)
 
-    online_set = _int_set(cfg.get("online_periods") or [7])
+    online_set = _int_set(
+        cfg["online_periods"] if "online_periods" in cfg and cfg["online_periods"] is not None else [7]
+    )
     topology = policy_constraints.build_grid_topology(
         days=days,
         periods=periods,
@@ -1122,14 +1204,22 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                 model.Add(adj <= sum(zs))
                 penalties.append(w.get("lab_adjacency", 10) * (1 - adj))
 
+    sec_active_vars = policy_meta.get("sec_active_vars") or {}
+    compact_w = w.get("compactness", 3)
     for cohort, group in by_cohort.items():
         for di in range(len(days)):
-            used = model.NewBoolVar(f"used_{cohort}_{di}")
+            existing_act = sec_active_vars.get((cohort, di))
+            if existing_act is not None:
+                penalties.append(compact_w * existing_act)
+                continue
             terms = [x[(s["sid"], di, p)] for s in group for p in pidx
                      if (s["sid"], di, p) in x]
+            if not terms:
+                continue
+            used = model.NewBoolVar(f"used_{cohort}_{di}")
             for t in terms:
                 model.Add(used >= t)
-            penalties.append(w.get("compactness", 3) * used)
+            penalties.append(compact_w * used)
 
     last_p = max(pidx)
     for s in sessions:
@@ -1146,6 +1236,13 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
     solver.parameters.linearization_level = runtime_cfg["linearization_level"]
     if runtime_cfg["max_memory_in_mb"] > 0 and hasattr(solver.parameters, "max_memory_in_mb"):
         solver.parameters.max_memory_in_mb = runtime_cfg["max_memory_in_mb"]
+    if len(sessions) >= 200 and runtime_cfg["linearization_level"] == 0:
+        if hasattr(solver.parameters, "cp_model_probing_level"):
+            solver.parameters.cp_model_probing_level = 0
+        if hasattr(solver.parameters, "max_presolve_iterations"):
+            solver.parameters.max_presolve_iterations = 1
+        if runtime_cfg["num_search_workers"] == 2 and hasattr(solver.parameters, "subsolvers"):
+            solver.parameters.subsolvers.extend(["no_lp", "quick_restart"])
     gc.collect()
     progress(0.5)
     t0 = time.time()
@@ -1957,7 +2054,9 @@ def _validate(dataset, cfg, all_rows, days, pmeta,
                            "periods": sorted(x["period"] for x in rs),
                            "teacher": rs[0]["teacher_code"]})
 
-    online_set = _int_set(cfg.get("online_periods") or [7])
+    online_set = _int_set(
+        cfg["online_periods"] if "online_periods" in cfg and cfg["online_periods"] is not None else [7]
+    )
     periods_list = [p for p in (cfg.get("periods") or []) if int(p["idx"]) not in (cfg.get("excluded_periods") or set())]
     if not periods_list:
         periods_list = list(pmeta.values())

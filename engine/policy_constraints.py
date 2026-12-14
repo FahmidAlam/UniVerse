@@ -252,7 +252,15 @@ def room_fits_students(room_name: str, students: int | None, cfg: dict[str, Any]
     return cap is None or int(students) <= int(cap)
 
 
+DEFAULT_FACULTY_TARGET_MAX_CLASSES_PER_DAY = 4
 DEFAULT_MAX_FACULTY_CLASSES_PER_DAY = 5
+FACULTY_WORST_CASE_FIVE_PENALTY = 150
+DEFAULT_SECTION_MIN_CLASSES_PER_DAY = 2
+DEFAULT_SECTION_TARGET_MAX_CLASSES_PER_DAY = 5
+DEFAULT_SECTION_HARD_MAX_CLASSES_PER_DAY = 6
+SECTION_UNDER_MIN_DAILY_PENALTY = 90
+SECTION_UNDER_MIN_DAILY_SOFT_FALLBACK_PENALTY = 12
+SECTION_WORST_CASE_SIX_PENALTY = 240
 DEFAULT_MAX_SECTION_INTERNAL_GAP = 2
 DEFAULT_FRIDAY_LOAD_PENALTY_WEIGHT = 45
 CSE_LAB_OVERFLOW_SOFT_PENALTY = 12
@@ -271,6 +279,87 @@ def effective_max_faculty_classes_per_day(cfg: dict[str, Any]) -> int | None:
         val = int(getattr(policy, "max_faculty_classes_per_day", DEFAULT_MAX_FACULTY_CLASSES_PER_DAY))
         return val if val > 0 else None
     return DEFAULT_MAX_FACULTY_CLASSES_PER_DAY
+
+
+def effective_faculty_target_max_classes_per_day(cfg: dict[str, Any]) -> int | None:
+    """Resolve normal preferred faculty daily ceiling (default 4; 5 is worst-case only)."""
+    hard_cap = effective_max_faculty_classes_per_day(cfg)
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+    if "faculty_target_max_classes_per_day" in cfg:
+        raw = cfg.get("faculty_target_max_classes_per_day")
+        if raw is None:
+            return None
+        val = int(raw)
+        target = val if val > 0 else None
+    elif policy is not None:
+        val = int(
+            getattr(
+                policy,
+                "faculty_target_max_classes_per_day",
+                DEFAULT_FACULTY_TARGET_MAX_CLASSES_PER_DAY,
+            )
+        )
+        target = val if val > 0 else None
+    else:
+        target = DEFAULT_FACULTY_TARGET_MAX_CLASSES_PER_DAY
+
+    if target is not None and hard_cap is not None:
+        return min(target, hard_cap)
+    return target
+
+
+def effective_section_daily_bounds(cfg: dict[str, Any]) -> tuple[int, int | None, int | None]:
+    """Resolve `(target_min, target_max, hard_max)` daily class bounds for active section days.
+
+    Default: min 2, normal max 5, worst-case hard cap 6 (avoided unless needed for feasibility).
+    """
+    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
+
+    if "section_min_classes_per_day" in cfg and cfg["section_min_classes_per_day"] is not None:
+        target_min = max(0, int(cfg["section_min_classes_per_day"]))
+    elif policy is not None:
+        target_min = max(
+            0,
+            int(getattr(policy, "section_min_classes_per_day", DEFAULT_SECTION_MIN_CLASSES_PER_DAY)),
+        )
+    else:
+        target_min = DEFAULT_SECTION_MIN_CLASSES_PER_DAY
+
+    if "section_target_max_classes_per_day" in cfg:
+        raw_tmax = cfg["section_target_max_classes_per_day"]
+        target_max = int(raw_tmax) if raw_tmax is not None and int(raw_tmax) > 0 else None
+    elif policy is not None:
+        val = int(
+            getattr(
+                policy,
+                "section_target_max_classes_per_day",
+                DEFAULT_SECTION_TARGET_MAX_CLASSES_PER_DAY,
+            )
+        )
+        target_max = val if val > 0 else None
+    else:
+        target_max = DEFAULT_SECTION_TARGET_MAX_CLASSES_PER_DAY
+
+    if "section_hard_max_classes_per_day" in cfg:
+        raw_hmax = cfg["section_hard_max_classes_per_day"]
+        hard_max = int(raw_hmax) if raw_hmax is not None and int(raw_hmax) > 0 else None
+    elif policy is not None:
+        val = int(
+            getattr(
+                policy,
+                "section_hard_max_classes_per_day",
+                DEFAULT_SECTION_HARD_MAX_CLASSES_PER_DAY,
+            )
+        )
+        hard_max = val if val > 0 else None
+    else:
+        hard_max = DEFAULT_SECTION_HARD_MAX_CLASSES_PER_DAY
+
+    if hard_max is not None and target_max is not None:
+        target_max = min(target_max, hard_max)
+    if target_max is not None and target_min > target_max:
+        target_min = target_max
+    return target_min, target_max, hard_max
 
 
 def effective_max_section_internal_gap(cfg: dict[str, Any]) -> int:
@@ -1242,19 +1331,51 @@ def add_policy_constraints(
                     if slot_var is not None:
                         penalties.append(friday_penalty * slot_var)
 
-    # ── Per-Faculty Daily Class Cap (hard <= 5 classes/day across all sessions)
+    # ── Per-Faculty Daily Class Load (0–4 normal, 5 worst-case only, hard <= 5, 0 always valid)
     max_faculty_daily = effective_max_faculty_classes_per_day(cfg)
-    if max_faculty_daily is not None:
-        for t, t_sessions in by_teacher.items():
-            for di in range(len(days)):
-                day_terms = [
-                    teacher_slot_var(s, t, di, p)
-                    for s in t_sessions
-                    for p in pidx
-                    if teacher_slot_var(s, t, di, p) is not None
-                ]
-                if len(day_terms) > max_faculty_daily:
-                    model.Add(sum(day_terms) <= max_faculty_daily)
+    target_faculty_daily = effective_faculty_target_max_classes_per_day(cfg)
+    for t, t_sessions in by_teacher.items():
+        tu_key = str(t).strip().upper()
+        need_hard = max_faculty_daily is not None and len(t_sessions) > max_faculty_daily
+        need_soft = target_faculty_daily is not None and len(t_sessions) > target_faculty_daily
+        if not need_hard and not need_soft:
+            continue
+        for di in range(len(days)):
+            day_terms = [
+                teacher_slot_var(s, t, di, p)
+                for s in t_sessions
+                for p in pidx
+                if teacher_slot_var(s, t, di, p) is not None
+            ]
+            if not day_terms:
+                continue
+            distinct_p = {
+                p
+                for s in t_sessions
+                for p in pidx
+                if teacher_slot_var(s, t, di, p) is not None
+            }
+            day_sum = sum(day_terms)
+            if need_hard and len(distinct_p) > max_faculty_daily:
+                model.Add(day_sum <= max_faculty_daily)
+            if need_soft and len(distinct_p) > target_faculty_daily:
+                upper_excess = (
+                    max(1, max_faculty_daily - target_faculty_daily)
+                    if max_faculty_daily is not None
+                    else max(1, len(distinct_p) - target_faculty_daily)
+                )
+                if upper_excess == 1:
+                    over_target = model.NewBoolVar(
+                        f"fac_over_{target_faculty_daily}_{tu_key}_{di}"
+                    )
+                else:
+                    over_target = model.NewIntVar(
+                        0,
+                        upper_excess,
+                        f"fac_over_{target_faculty_daily}_{tu_key}_{di}",
+                    )
+                model.Add(over_target >= day_sum - target_faculty_daily)
+                penalties.append(FACULTY_WORST_CASE_FIVE_PENALTY * over_target)
 
     # ── R8: Individual faculty preferred slots (Tiered soft objective) ───────
     elig = cfg.get("eligibility") or {}
@@ -1436,9 +1557,11 @@ def add_policy_constraints(
             model.Add(sum(day_off_map.values()) == 2)
             hybrid_off_day_vars[tu] = day_off_map
 
-    # ── Section Gap Integrity (ALWAYS active; never > 2 consecutive empty slots)
+    # ── Section Gap Integrity & Daily Class Count Bounds ────────────────────
     # Uses full chronologically ordered daily grid (`day_grid_pidx`) so blocked
     # slots (such as Friday Jummah) count honestly as elapsed empty class periods.
+    # Reuses the compact per-period occupancy bools (`len <= 7`) for both gap checks,
+    # active-day indicators (`sec_active_vars`), and 2-5/6 daily class bounds.
     gap_cohorts: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for s in sessions:
         if s.get("is_service"):
@@ -1448,20 +1571,145 @@ def add_policy_constraints(
 
     max_sec_gap = effective_max_section_internal_gap(cfg)
     gap_forbid_sec = max_sec_gap + 1
+    sec_target_min, sec_target_max, sec_hard_max = effective_section_daily_bounds(cfg)
+    same_day_ok_cfg = bool(cfg.get("allow_same_day_sessions", False))
+    same_day_exempt_cfg = cfg.get("same_day_exempt_courses") or set()
+    sec_active_vars: dict[tuple[tuple[str, str], int], cp_model.IntVar] = {}
+
     for sec, sec_sessions in gap_cohorts.items():
+        # Determine whether min >= sec_target_min on all active days is mathematically
+        # reachable for this section (respecting single-course same-day bans).
+        by_oid_counts: dict[int, int] = defaultdict(int)
+        for s in sec_sessions:
+            by_oid_counts[s["oid"]] += 1
+        min_days_required = 1
+        for oid, cnt in by_oid_counts.items():
+            off_obj = offering_of.get(oid) or {}
+            cr = off_obj.get("credit")
+            is_lab = bool(off_obj.get("is_lab"))
+            code_u = str(off_obj.get("code") or "").strip().upper()
+            is_r13_candidate = (
+                policy is not None
+                and policy.low_credit_cse_theory_consecutive
+                and not is_lab
+                and not off_obj.get("is_service")
+                and is_cse_course(code_u, off_obj.get("course_dept"))
+                and cr is not None
+                and any(abs(float(cr) - target) < 1e-6 for target in (1.0, 1.5, 2.0))
+            )
+            is_r12_two_cr = (
+                policy is not None
+                and is_lab
+                and cr is not None
+                and abs(float(cr) - 2.0) < 1e-6
+            )
+            if is_r13_candidate:
+                needed_days = 1
+            elif is_r12_two_cr:
+                needed_days = max(1, cnt - 1)
+            elif same_day_ok_cfg or code_u in same_day_exempt_cfg:
+                needed_days = 1
+            else:
+                needed_days = cnt
+            if needed_days > min_days_required:
+                min_days_required = needed_days
+
+        total_sec_sessions = len(sec_sessions)
+        min_daily_reachable = (
+            sec_target_min > 1
+            and total_sec_sessions >= sec_target_min * min_days_required
+        )
+        under_min_weight = (
+            SECTION_UNDER_MIN_DAILY_PENALTY
+            if min_daily_reachable
+            else SECTION_UNDER_MIN_DAILY_SOFT_FALLBACK_PENALTY
+        )
+
         for di in range(len(days)):
             seq = topology.day_grid_pidx.get(di, [])
-            if len(seq) < 3:
-                continue
             occ = []
+            occ_by_p: dict[int, cp_model.IntVar] = {}
             for p in seq:
                 terms = [x[(s["sid"], di, p)] for s in sec_sessions if (s["sid"], di, p) in x]
                 if terms:
-                    v = model.NewBoolVar(f"s_occ_{sec[0]}_{sec[1]}_{di}_{p}")
-                    model.Add(v == sum(terms))
+                    if len(terms) == 1:
+                        v = terms[0]
+                    else:
+                        v = model.NewBoolVar(f"s_occ_{sec[0]}_{sec[1]}_{di}_{p}")
+                        model.Add(v == sum(terms))
                     occ.append(v)
+                    occ_by_p[p] = v
                 else:
                     occ.append(None)
+
+            # Include any online periods outside regular day_grid_pidx in daily class count
+            all_day_occ_vars: list[cp_model.IntVar] = list(occ_by_p.values())
+            for p in pidx:
+                if p in occ_by_p:
+                    continue
+                terms = [x[(s["sid"], di, p)] for s in sec_sessions if (s["sid"], di, p) in x]
+                if terms:
+                    if len(terms) == 1:
+                        all_day_occ_vars.append(terms[0])
+                    else:
+                        v_extra = model.NewBoolVar(f"s_occ_{sec[0]}_{sec[1]}_{di}_{p}")
+                        model.Add(v_extra == sum(terms))
+                        all_day_occ_vars.append(v_extra)
+
+            v_act = model.NewBoolVar(f"sec_act_{sec[0]}_{sec[1]}_{di}")
+            for o_var in all_day_occ_vars:
+                model.Add(v_act >= o_var)
+            model.Add(v_act <= (sum(all_day_occ_vars) if all_day_occ_vars else 0))
+            sec_active_vars[(sec, di)] = v_act
+
+            if all_day_occ_vars:
+                day_sum = sum(all_day_occ_vars)
+                if (
+                    sec_hard_max is not None
+                    and len(all_day_occ_vars) > sec_hard_max
+                    and total_sec_sessions > sec_hard_max
+                ):
+                    model.Add(day_sum <= sec_hard_max)
+
+                if (
+                    sec_target_max is not None
+                    and len(all_day_occ_vars) > sec_target_max
+                    and total_sec_sessions > sec_target_max
+                ):
+                    cap_over = (
+                        max(1, sec_hard_max - sec_target_max)
+                        if sec_hard_max is not None
+                        else max(1, len(all_day_occ_vars) - sec_target_max)
+                    )
+                    if cap_over == 1:
+                        over_5 = model.NewBoolVar(
+                            f"sec_over_{sec_target_max}_{sec[0]}_{sec[1]}_{di}"
+                        )
+                    else:
+                        over_5 = model.NewIntVar(
+                            0,
+                            cap_over,
+                            f"sec_over_{sec_target_max}_{sec[0]}_{sec[1]}_{di}",
+                        )
+                    model.Add(over_5 >= day_sum - sec_target_max)
+                    penalties.append(SECTION_WORST_CASE_SIX_PENALTY * over_5)
+
+                if sec_target_min > 1 and total_sec_sessions >= sec_target_min:
+                    if sec_target_min == 2:
+                        shortfall = model.NewBoolVar(
+                            f"sec_under_{sec_target_min}_{sec[0]}_{sec[1]}_{di}"
+                        )
+                    else:
+                        shortfall = model.NewIntVar(
+                            0,
+                            sec_target_min - 1,
+                            f"sec_under_{sec_target_min}_{sec[0]}_{sec[1]}_{di}",
+                        )
+                    model.Add(shortfall >= sec_target_min * v_act - day_sum)
+                    penalties.append(under_min_weight * shortfall)
+
+            if len(seq) < 3:
+                continue
 
             for i in range(len(seq)):
                 if occ[i] is None:
@@ -1503,6 +1751,7 @@ def add_policy_constraints(
             "early_conflicts": early_conflicts,
             "r6_adjunct_info": {},
             "hybrid_off_day_vars": hybrid_off_day_vars,
+            "sec_active_vars": sec_active_vars,
         }
 
     # ── R1 & R2 (D1): Independent Section Weekends & Batch Off-Day Fairness ─
@@ -1526,15 +1775,15 @@ def add_policy_constraints(
                 override_map.setdefault(key, (str(raw_wd[0]).strip(), str(raw_wd[1]).strip()))
 
     day_index = {d: i for i, d in enumerate(days)}
-    sec_active_vars: dict[tuple[tuple[str, str], int], cp_model.IntVar] = {}
     for sec, sec_sessions in non_service_by_cohort.items():
         for di in range(len(days)):
-            v = model.NewBoolVar(f"sec_act_{sec[0]}_{sec[1]}_{di}")
-            terms = [x[(s["sid"], di, p)] for s in sec_sessions for p in pidx if (s["sid"], di, p) in x]
-            for t_var in terms:
-                model.Add(v >= t_var)
-            model.Add(v <= (sum(terms) if terms else 0))
-            sec_active_vars[(sec, di)] = v
+            if (sec, di) not in sec_active_vars:
+                v = model.NewBoolVar(f"sec_act_{sec[0]}_{sec[1]}_{di}")
+                terms = [x[(s["sid"], di, p)] for s in sec_sessions for p in pidx if (s["sid"], di, p) in x]
+                for t_var in terms:
+                    model.Add(v >= t_var)
+                model.Add(v <= (sum(terms) if terms else 0))
+                sec_active_vars[(sec, di)] = v
 
         ov_days = override_map.get((sec[0], sec[1].upper()))
         if ov_days is not None and len(days) == 7:
@@ -1809,6 +2058,7 @@ def add_policy_constraints(
         "early_conflicts": early_conflicts,
         "r6_adjunct_info": adjunct_info,
         "hybrid_off_day_vars": hybrid_off_day_vars,
+        "sec_active_vars": sec_active_vars,
     }
 
 
@@ -1904,16 +2154,23 @@ def diagnose_infeasibility(
                 )
             )
 
-    # 2. Proven atomic section pigeonhole deficit
+    # 2. Proven atomic section pigeonhole deficit & section daily cap deficit (<= 6 worst-case)
     sec_load: dict[tuple[str, str], int] = defaultdict(int)
     sec_cap: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
+    sec_non_service_load: dict[tuple[str, str], int] = defaultdict(int)
+    sec_non_service_cap: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
     for s in sessions:
         for grp in atomic_groups(s["batch"], s["section"]):
             sec_load[grp] += 1
             sec_cap[grp].update(slots_for.get(s["sid"], []))
+            if not s.get("is_service"):
+                sec_non_service_load[grp] += 1
+                sec_non_service_cap[grp].update(slots_for.get(s["sid"], []))
+    over_sec_set: set[tuple[str, str]] = set()
     for grp, need in sorted(sec_load.items()):
         cap = len(sec_cap[grp])
         if need > cap:
+            over_sec_set.add(grp)
             label = f"{grp[0]}-{grp[1]}" if grp[1] else grp[0]
             conflicts.append(
                 make_conflict(
@@ -1925,6 +2182,40 @@ def diagnose_infeasibility(
                     proven=True,
                 )
             )
+
+    _sec_tmin, _sec_tmax, sec_hard_max = effective_section_daily_bounds(cfg)
+    if sec_hard_max is not None:
+        for grp, need in sorted(sec_non_service_load.items()):
+            if grp in over_sec_set:
+                continue
+            per_day_counts: dict[int, int] = defaultdict(int)
+            for di, _p in sec_non_service_cap[grp]:
+                per_day_counts[di] += 1
+            active_days = len(per_day_counts)
+            max_active_days = active_days
+            if policy_obj is not None and len(days) == 7 and grp[1]:
+                max_active_days = min(active_days, 5)
+            day_caps = sorted(
+                (min(cnt, sec_hard_max) for cnt in per_day_counts.values()),
+                reverse=True,
+            )
+            effective_cap = sum(day_caps[:max_active_days])
+            if need > effective_cap:
+                label = f"{grp[0]}-{grp[1]}" if grp[1] else grp[0]
+                conflicts.append(
+                    make_conflict(
+                        rule="SECTION_DAILY_CAP",
+                        code="section_daily_cap_exceeded",
+                        entity_type="section",
+                        entity_id=label,
+                        message=(
+                            f"Section {label} needs {need} weekly session(s), which exceeds the "
+                            f"worst-case max {sec_hard_max} classes/day ceiling across "
+                            f"{max_active_days} active teaching day(s) (capacity: {effective_cap})."
+                        ),
+                        proven=True,
+                    )
+                )
 
     # 3. Proven room pool deficit across all 5 room types (R10/R11/R14)
     pools = resolved_room_pools_detailed(cfg)
@@ -2186,11 +2477,14 @@ def validate_policy_compliance(
                         {"room": room, "code": r["subject_code"], "cohort": cohort, "reason": "Must use physics_lab room"},
                     )
 
-    # ── Per-Faculty Daily Class Cap (hard <= 5 classes/day) & R9 SUST gap ──
+    # ── Per-Faculty Daily Class Load (0–4 normal, 5 worst-case, hard <= 5) & R9 SUST gap
     max_faculty_daily = effective_max_faculty_classes_per_day(cfg)
+    target_faculty_daily = effective_faculty_target_max_classes_per_day(cfg)
     sust_max_gap = policy.sust_adjunct_max_gap if policy is not None else 2
     by_teacher_day: dict[tuple[str, str], set[int]] = defaultdict(set)
     teacher_day_row_count: dict[tuple[str, str], int] = defaultdict(int)
+    scheduled_teachers_set: set[str] = set()
+    teacher_active_day_counts: dict[str, int] = defaultdict(int)
     for r in all_rows:
         if r.get("period") is None:
             continue
@@ -2198,14 +2492,21 @@ def validate_policy_compliance(
             tu = str(t).strip().upper()
             if not tu:
                 continue
+            scheduled_teachers_set.add(tu)
             by_teacher_day[(tu, str(r["day"]))].add(int(r["period"]))
             teacher_day_row_count[(tu, str(r["day"]))] += 1
 
     max_faculty_daily_observed = 0
     teachers_at_cap: set[str] = set()
+    faculty_days_at_worst_case = 0
     for (tu, dname), cnt in sorted(teacher_day_row_count.items()):
+        if cnt > 0:
+            teacher_active_day_counts[tu] += 1
         if cnt > max_faculty_daily_observed:
             max_faculty_daily_observed = cnt
+        if target_faculty_daily is not None and cnt > target_faculty_daily:
+            if max_faculty_daily is None or cnt <= max_faculty_daily:
+                faculty_days_at_worst_case += 1
         if max_faculty_daily is not None:
             if cnt == max_faculty_daily:
                 teachers_at_cap.add(tu)
@@ -2219,6 +2520,9 @@ def validate_policy_compliance(
                         "max_allowed": max_faculty_daily,
                     },
                 )
+    teachers_with_zero_class_days = sum(
+        1 for tu in scheduled_teachers_set if teacher_active_day_counts.get(tu, 0) < len(days)
+    )
 
     day_idx_map = {d: i for i, d in enumerate(days)}
     sust_split_days = 0
@@ -2313,12 +2617,19 @@ def validate_policy_compliance(
             }
         )
 
-    # ── Universal Section Gap Integrity Check (ALWAYS active; <= 2 empty slots)
+    # ── Universal Section Gap & Daily Load Bounds Check (<= 2 empty slots; 2–5 normal, 6 worst-case)
     r12_paired = 0
     r12_total = 0
     r3_single_holes = 0
     section_max_gap_observed = 0
     max_sec_gap_allowed = effective_max_section_internal_gap(cfg)
+    sec_target_min, sec_target_max, sec_hard_max = effective_section_daily_bounds(cfg)
+    sec_min_active_observed: int | None = None
+    sec_max_daily_observed = 0
+    sec_days_below_min = 0
+    sec_days_at_worst_case_six = 0
+    sec_worst_case_examples: list[str] = []
+    sec_under_min_examples: list[str] = []
 
     all_sec_day_periods: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     for r in all_rows:
@@ -2329,7 +2640,31 @@ def validate_policy_compliance(
 
     for sec, day_map in sorted(all_sec_day_periods.items()):
         sec_label = f"{sec[0]}-{sec[1]}" if sec[1] else sec[0]
-        for dname, plist in day_map.items():
+        for dname, plist in sorted(day_map.items()):
+            day_cnt = len(plist)
+            if day_cnt > 0:
+                if sec_min_active_observed is None or day_cnt < sec_min_active_observed:
+                    sec_min_active_observed = day_cnt
+                if day_cnt > sec_max_daily_observed:
+                    sec_max_daily_observed = day_cnt
+                if sec_hard_max is not None and day_cnt > sec_hard_max:
+                    _record_violation(
+                        "section_daily_cap_violations",
+                        {
+                            "section": sec_label,
+                            "day": dname,
+                            "classes": day_cnt,
+                            "max_allowed": sec_hard_max,
+                        },
+                    )
+                elif sec_target_max is not None and day_cnt > sec_target_max:
+                    sec_days_at_worst_case_six += 1
+                    if len(sec_worst_case_examples) < 20:
+                        sec_worst_case_examples.append(f"{sec_label} ({dname}: {day_cnt})")
+                if sec_target_min > 1 and day_cnt < sec_target_min:
+                    sec_days_below_min += 1
+                    if len(sec_under_min_examples) < 20:
+                        sec_under_min_examples.append(f"{sec_label} ({dname}: {day_cnt})")
             di = day_idx_map.get(dname)
             if di is None or len(plist) < 2:
                 continue
@@ -2610,8 +2945,23 @@ def validate_policy_compliance(
         },
         "max_faculty_daily_classes": {
             "max_observed": max_faculty_daily_observed,
+            "target_max": target_faculty_daily,
             "cap": max_faculty_daily,
+            "days_at_worst_case": faculty_days_at_worst_case,
             "teachers_at_cap": sorted(teachers_at_cap),
+            "teachers_with_zero_class_days": teachers_with_zero_class_days,
+            "zero_class_days_allowed": True,
+        },
+        "section_daily_classes": {
+            "min_active_observed": sec_min_active_observed or 0,
+            "max_observed": sec_max_daily_observed,
+            "target_min": sec_target_min,
+            "target_max": sec_target_max,
+            "hard_cap": sec_hard_max,
+            "days_below_target_min": sec_days_below_min,
+            "days_at_worst_case_six": sec_days_at_worst_case_six,
+            "worst_case_sections": sec_worst_case_examples,
+            "under_min_sections": sec_under_min_examples,
         },
         "cse_lab_theory_overflow": {
             "enabled": effective_allow_theory_in_cse_labs(cfg),

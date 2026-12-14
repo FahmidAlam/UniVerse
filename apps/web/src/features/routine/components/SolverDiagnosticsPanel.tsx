@@ -613,8 +613,9 @@ export function SolverDiagnosticsPanel({
 
           {(soft.friday_classes ||
             soft.max_faculty_daily_classes ||
+            soft.section_daily_classes ||
             soft.cse_lab_theory_overflow) && (
-            <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+            <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] sm:grid-cols-2 lg:grid-cols-4 sm:divide-x sm:divide-y-0">
               {soft.friday_classes && (
                 <div className="px-3.5 py-2.5">
                   <div className="text-[11px] text-[var(--ink-muted)]">
@@ -628,13 +629,34 @@ export function SolverDiagnosticsPanel({
               {soft.max_faculty_daily_classes && (
                 <div className="px-3.5 py-2.5">
                   <div className="text-[11px] text-[var(--ink-muted)]">
-                    Peak Faculty Daily Load
+                    Faculty Daily Load (0–4 normal)
                   </div>
                   <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
-                    {soft.max_faculty_daily_classes.max_observed}
+                    Peak {soft.max_faculty_daily_classes.max_observed}
                     {soft.max_faculty_daily_classes.cap !== null
                       ? ` / ${soft.max_faculty_daily_classes.cap} max`
                       : " classes/day"}
+                    {(soft.max_faculty_daily_classes.days_at_worst_case ?? 0) > 0 && (
+                      <span className="ml-1.5 text-[11px] font-medium text-[var(--sem-joint-ink)]">
+                        · {soft.max_faculty_daily_classes.days_at_worst_case}d at 5
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+              {soft.section_daily_classes && (
+                <div className="px-3.5 py-2.5">
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    Section Daily Load (2–5 target)
+                  </div>
+                  <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+                    {soft.section_daily_classes.min_active_observed}–
+                    {soft.section_daily_classes.max_observed}/day
+                    {soft.section_daily_classes.days_at_worst_case_six > 0 && (
+                      <span className="ml-1.5 text-[11px] font-medium text-[var(--sem-joint-ink)]">
+                        · {soft.section_daily_classes.days_at_worst_case_six}d at 6
+                      </span>
+                    )}
                   </div>
                 </div>
               )}

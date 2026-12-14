@@ -270,7 +270,7 @@ describe("Stage 3 Dynamic Command Dashboard & Verified Telemetry", () => {
     );
   });
 
-  it("renders compact BentoGauge inside room-coverage-ring with 48+1 ticks and 4 direct-link KPI MagicCards", () => {
+  it("renders compact BentoGauge inside room-coverage-ring with 48+1 ticks for Scheduling Health and 4 direct-link KPI MagicCards", () => {
     render(
       <MemoryRouter>
         <AdminDashboardView
@@ -284,11 +284,13 @@ describe("Stage 3 Dynamic Command Dashboard & Verified Telemetry", () => {
     );
 
     const ring = screen.getByTestId("room-coverage-ring");
-    const meter = within(ring).getByRole("meter", { name: "Room Coverage" });
-    expect(meter.getAttribute("aria-valuenow")).toBe("60");
+    const meter = within(ring).getByRole("meter", { name: "Scheduling Health" });
+    expect(meter.getAttribute("aria-valuenow")).toBe("100");
     expect(ring.querySelectorAll("[data-gauge-tick]").length).toBe(49);
-    expect(ring.textContent).toContain("12 of 20 rooms assigned >= 1×");
-    expect(ring.textContent).toContain("12 non-TBA rooms used at least once");
+    expect(ring.textContent).toContain("Room Coverage");
+    expect(ring.textContent).toContain("12 / 20");
+    expect(ring.textContent).toContain("(60%)");
+    expect(ring.textContent).toContain("Healthy");
 
     const kpiStrip = screen.getByTestId("dashboard-kpi-strip");
     const expectedLinks = [

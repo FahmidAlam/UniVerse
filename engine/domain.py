@@ -717,6 +717,10 @@ class CommitteePolicySnapshot:
     friday_jummah_period: int | None = None
     auto_resolve_undeclared_off_days: bool = True
     max_faculty_classes_per_day: int = 5
+    faculty_target_max_classes_per_day: int = 4
+    section_min_classes_per_day: int = 2
+    section_target_max_classes_per_day: int = 5
+    section_hard_max_classes_per_day: int = 6
     friday_load_penalty_weight: int = 45
     allow_theory_in_cse_labs: bool = False
 
@@ -737,6 +741,16 @@ class CommitteePolicySnapshot:
             raise ValueError('friday_jummah_period must be between 1 and 12 when set')
         if isinstance(self.max_faculty_classes_per_day, bool) or not 1 <= self.max_faculty_classes_per_day <= 12:
             raise ValueError('max_faculty_classes_per_day must be between 1 and 12')
+        if isinstance(self.faculty_target_max_classes_per_day, bool) or not 1 <= self.faculty_target_max_classes_per_day <= self.max_faculty_classes_per_day:
+            raise ValueError('faculty_target_max_classes_per_day must be between 1 and max_faculty_classes_per_day')
+        if isinstance(self.section_min_classes_per_day, bool) or not 0 <= self.section_min_classes_per_day <= 6:
+            raise ValueError('section_min_classes_per_day must be between 0 and 6')
+        if isinstance(self.section_target_max_classes_per_day, bool) or not 1 <= self.section_target_max_classes_per_day <= 12:
+            raise ValueError('section_target_max_classes_per_day must be between 1 and 12')
+        if isinstance(self.section_hard_max_classes_per_day, bool) or not self.section_target_max_classes_per_day <= self.section_hard_max_classes_per_day <= 12:
+            raise ValueError('section_hard_max_classes_per_day must be between section_target_max_classes_per_day and 12')
+        if self.section_min_classes_per_day > self.section_target_max_classes_per_day:
+            raise ValueError('section_min_classes_per_day cannot exceed section_target_max_classes_per_day')
         if isinstance(self.friday_load_penalty_weight, bool) or not 0 <= self.friday_load_penalty_weight <= 500:
             raise ValueError('friday_load_penalty_weight must be between 0 and 500')
 
@@ -779,6 +793,22 @@ class CommitteePolicySnapshot:
         else:
             parsed_jummah = int(raw_jummah)
 
+        max_fac_daily = int(merged.get('max_faculty_classes_per_day', 5))
+        raw_fac_target = merged.get('faculty_target_max_classes_per_day')
+        fac_target_daily = (
+            min(max_fac_daily, int(raw_fac_target))
+            if raw_fac_target is not None
+            else min(max_fac_daily, 4)
+        )
+        sec_min_daily = int(merged.get('section_min_classes_per_day', 2))
+        sec_target_max = int(merged.get('section_target_max_classes_per_day', 5))
+        raw_sec_hard_max = merged.get('section_hard_max_classes_per_day')
+        sec_hard_max = (
+            max(sec_target_max, int(raw_sec_hard_max))
+            if raw_sec_hard_max is not None
+            else max(sec_target_max, 6)
+        )
+
         return cls(
             schema_version=int(merged.get('schema_version', 1)),
             default_section_weekend=weekend,
@@ -799,7 +829,11 @@ class CommitteePolicySnapshot:
             friday_no_p4=bool(merged.get('friday_no_p4', True)),
             friday_jummah_period=parsed_jummah,
             auto_resolve_undeclared_off_days=bool(merged.get('auto_resolve_undeclared_off_days', True)),
-            max_faculty_classes_per_day=int(merged.get('max_faculty_classes_per_day', 5)),
+            max_faculty_classes_per_day=max_fac_daily,
+            faculty_target_max_classes_per_day=fac_target_daily,
+            section_min_classes_per_day=sec_min_daily,
+            section_target_max_classes_per_day=sec_target_max,
+            section_hard_max_classes_per_day=sec_hard_max,
             friday_load_penalty_weight=int(merged.get('friday_load_penalty_weight', 45)),
             allow_theory_in_cse_labs=bool(
                 merged.get(
@@ -831,6 +865,10 @@ class CommitteePolicySnapshot:
             'friday_jummah_period': self.friday_jummah_period,
             'auto_resolve_undeclared_off_days': self.auto_resolve_undeclared_off_days,
             'max_faculty_classes_per_day': self.max_faculty_classes_per_day,
+            'faculty_target_max_classes_per_day': self.faculty_target_max_classes_per_day,
+            'section_min_classes_per_day': self.section_min_classes_per_day,
+            'section_target_max_classes_per_day': self.section_target_max_classes_per_day,
+            'section_hard_max_classes_per_day': self.section_hard_max_classes_per_day,
             'friday_load_penalty_weight': self.friday_load_penalty_weight,
             'allow_theory_in_cse_labs': self.allow_theory_in_cse_labs,
         }

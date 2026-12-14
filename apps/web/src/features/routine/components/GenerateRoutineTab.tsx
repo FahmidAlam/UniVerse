@@ -1454,7 +1454,7 @@ export function GenerateRoutineTab({
               </p>
             </div>
             <Link
-              to="/admin/settings"
+              to="/admin/timetable/settings"
               className="shrink-0 text-[11.5px] font-medium text-[var(--accent-brand)] hover:underline"
             >
               Change saved default

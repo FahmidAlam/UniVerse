@@ -204,7 +204,7 @@ export function AdminRoutinePage() {
 
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              to="/admin/timetable/eligibility"
+              to="/admin/timetable/course-eligibility"
               className="btn-secondary !h-[34px] !px-3 !text-[12px] no-underline"
             >
               <Table size={14} aria-hidden="true" />
@@ -248,7 +248,9 @@ export function AdminRoutinePage() {
               setActiveSource("candidate");
               navigate("/admin/timetable/grid?from=generate");
             }}
-            onOpenDistributionSheet={() => navigate("/admin/timetable/eligibility")}
+            onOpenDistributionSheet={() =>
+              navigate("/admin/timetable/course-eligibility")
+            }
           />
         )}
         {activeTab === "archive" && (

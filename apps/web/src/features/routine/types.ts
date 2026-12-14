@@ -275,8 +275,23 @@ export interface SolverSoftMetrics {
   };
   max_faculty_daily_classes?: {
     max_observed: number;
+    target_max?: number | null;
     cap: number | null;
+    days_at_worst_case?: number;
     teachers_at_cap: string[];
+    teachers_with_zero_class_days?: number;
+    zero_class_days_allowed?: boolean;
+  };
+  section_daily_classes?: {
+    min_active_observed: number;
+    max_observed: number;
+    target_min: number;
+    target_max: number | null;
+    hard_cap: number | null;
+    days_below_target_min: number;
+    days_at_worst_case_six: number;
+    worst_case_sections?: string[];
+    under_min_sections?: string[];
   };
   cse_lab_theory_overflow?: {
     enabled: boolean;

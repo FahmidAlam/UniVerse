@@ -392,7 +392,7 @@ export function PolicyStudioStage({
               <p className="text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
                 Set daily class slots, default consecutive 2-day section weekends, and batch fairness bounds. Clock times and non-numeric/Retake cohort mode live in{" "}
                 <Link
-                  to="/admin/settings"
+                  to="/admin/timetable/settings"
                   className="font-medium text-[var(--accent-brand)] hover:underline"
                 >
                   Timetable Settings
