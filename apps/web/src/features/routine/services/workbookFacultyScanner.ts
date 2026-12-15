@@ -221,11 +221,30 @@ async function readZipTextEntry(
   }
   if (entry.compressionMethod === 8 && typeof DecompressionStream !== "undefined") {
     const ds = new DecompressionStream("deflate-raw");
+    const reader = ds.readable.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalLen = 0;
+    const readLoop = (async () => {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          totalLen += value.byteLength;
+        }
+      }
+    })();
     const writer = ds.writable.getWriter();
-    void writer.write(new Uint8Array(entry.compressedData));
-    void writer.close();
-    const out = await new Response(ds.readable).arrayBuffer();
-    return new TextDecoder("utf-8").decode(out);
+    await writer.write(new Uint8Array(entry.compressedData));
+    await writer.close();
+    await readLoop;
+    const merged = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder("utf-8").decode(merged);
   }
   return null;
 }
@@ -304,11 +323,165 @@ function resolveCourseDistributionSheetPath(
   return "xl/worksheets/sheet1.xml";
 }
 
+const EXPLICIT_EXCLUDE_TOKENS = new Set([
+  "yes",
+  "true",
+  "1",
+  "exclude",
+  "excluded",
+  "ignore",
+  "ignored",
+  "skip",
+  "skipped",
+  "drop",
+  "dropped",
+  "other dept",
+  "other department",
+  "other-dept",
+]);
+
+/** Standard OOXML legacy indexed color palette (indices 0..63). */
+const OOXML_INDEXED_RGB: Readonly<Record<number, string>> = {
+  2: "FF0000",
+  10: "FF0000",
+  16: "800000",
+  29: "FF8080",
+  45: "FF99CC",
+  53: "993300",
+};
+
+export interface CellStyleFlags {
+  redFill: boolean;
+  redFont: boolean;
+  strike: boolean;
+}
+
+export function isRedRgbHex(rgbHex: string | null | undefined): boolean {
+  if (!rgbHex) return false;
+  const clean = rgbHex.trim().toUpperCase().replace(/^#/, "");
+  const hex =
+    clean.length === 8
+      ? clean.startsWith("00")
+        ? ""
+        : clean.slice(2)
+      : clean.length === 6
+        ? clean
+        : "";
+  if (hex.length !== 6) return false;
+  const r = Number.parseInt(hex.slice(0, 2), 16);
+  const g = Number.parseInt(hex.slice(2, 4), 16);
+  const b = Number.parseInt(hex.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return false;
+  if (r < 140) return false;
+  if (r - Math.max(g, b) < 35) return false;
+  if (g > r * 0.85 || b > r * 0.85) return false;
+  if (g - b > 45) return false;
+  if (Math.abs(g - b) > Math.max(45, (r - Math.min(g, b)) * 0.45)) return false;
+  return true;
+}
+
+function extractColorHexFromAttrs(attrs: string): string | null {
+  const rgbMatch = /\brgb="([0-9A-Fa-f]{6,8})"/.exec(attrs);
+  if (rgbMatch?.[1]) return rgbMatch[1];
+  const indexedMatch = /\bindexed="(\d+)"/.exec(attrs);
+  if (indexedMatch?.[1]) {
+    const idx = Number.parseInt(indexedMatch[1], 10);
+    return OOXML_INDEXED_RGB[idx] ?? null;
+  }
+  return null;
+}
+
+export function parseWorkbookStyleFlags(
+  stylesXml: string | null,
+): Map<number, CellStyleFlags> {
+  const result = new Map<number, CellStyleFlags>();
+  if (!stylesXml) return result;
+
+  // 1. Parse <fills>
+  const redFillIds = new Set<number>();
+  const fillsBlock = /<fills\b[^>]*>([\s\S]*?)<\/fills>/.exec(stylesXml)?.[1];
+  if (fillsBlock) {
+    const fillRe = /<fill\b[^>]*>([\s\S]*?)<\/fill>/g;
+    let fm: RegExpExecArray | null;
+    let fillIdx = 0;
+    while ((fm = fillRe.exec(fillsBlock)) !== null) {
+      const fillBody = fm[1] ?? "";
+      const pfMatch = /<patternFill\b([^>]*?)(?:\/>|>([\s\S]*?)<\/patternFill>)/.exec(
+        fillBody,
+      );
+      if (pfMatch) {
+        const pfAttrs = pfMatch[1] ?? "";
+        const pfBody = pfMatch[2] ?? "";
+        const pType = (/\bpatternType="([^"]+)"/.exec(pfAttrs)?.[1] ?? "").toLowerCase();
+        if (pType && pType !== "none" && pType !== "gray125") {
+          const fgAttrs = /<fgColor\b([^>]*?)\/?>/.exec(pfBody)?.[1] ?? "";
+          const bgAttrs = /<bgColor\b([^>]*?)\/?>/.exec(pfBody)?.[1] ?? "";
+          const fgHex = extractColorHexFromAttrs(fgAttrs);
+          const bgHex = extractColorHexFromAttrs(bgAttrs);
+          if (isRedRgbHex(fgHex) || (!fgHex && isRedRgbHex(bgHex))) {
+            redFillIds.add(fillIdx);
+          }
+        }
+      }
+      fillIdx += 1;
+    }
+  }
+
+  // 2. Parse <fonts>
+  const fontFlags: Array<{ redFont: boolean; strike: boolean }> = [];
+  const fontsBlock = /<fonts\b[^>]*>([\s\S]*?)<\/fonts>/.exec(stylesXml)?.[1];
+  if (fontsBlock) {
+    const fontRe = /<font\b[^>]*>([\s\S]*?)<\/font>/g;
+    let fnm: RegExpExecArray | null;
+    while ((fnm = fontRe.exec(fontsBlock)) !== null) {
+      const fontBody = fnm[1] ?? "";
+      const colorAttrs = /<color\b([^>]*?)\/?>/.exec(fontBody)?.[1] ?? "";
+      const redFont = isRedRgbHex(extractColorHexFromAttrs(colorAttrs));
+      const strikeMatch = /<strike\b([^>]*?)\/?>/.exec(fontBody);
+      let strike = false;
+      if (strikeMatch) {
+        const val = (/\bval="([^"]+)"/.exec(strikeMatch[1] ?? "")?.[1] ?? "1").toLowerCase();
+        strike = val !== "0" && val !== "false";
+      }
+      fontFlags.push({ redFont, strike });
+    }
+  }
+
+  // 3. Parse <cellXfs>
+  const cellXfsBlock = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(stylesXml)?.[1];
+  if (cellXfsBlock) {
+    const xfRe = /<xf\b([^>]*?)(?:\/>|>[\s\S]*?<\/xf>)/g;
+    let xm: RegExpExecArray | null;
+    let xfIdx = 0;
+    while ((xm = xfRe.exec(cellXfsBlock)) !== null) {
+      const attrs = xm[1] ?? "";
+      const fillIdMatch = /\bfillId="(\d+)"/.exec(attrs);
+      const fontIdMatch = /\bfontId="(\d+)"/.exec(attrs);
+      const fillId = fillIdMatch?.[1] ? Number.parseInt(fillIdMatch[1], 10) : -1;
+      const fontId = fontIdMatch?.[1] ? Number.parseInt(fontIdMatch[1], 10) : -1;
+      const ff = fontId >= 0 ? fontFlags[fontId] : undefined;
+      const flags: CellStyleFlags = {
+        redFill: redFillIds.has(fillId),
+        redFont: Boolean(ff?.redFont),
+        strike: Boolean(ff?.strike),
+      };
+      if (flags.redFill || flags.redFont || flags.strike) {
+        result.set(xfIdx, flags);
+      }
+      xfIdx += 1;
+    }
+  }
+
+  return result;
+}
+
 export function parseWorksheetRows(
   sheetXml: string,
   sharedStrings: readonly string[],
+  styleFlags?: ReadonlyMap<number, CellStyleFlags>,
 ): Map<number, Map<number, string>> {
   const rows = new Map<number, Map<number, string>>();
+  const rowStyles = new Map<number, Map<number, CellStyleFlags>>();
   const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
   const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
 
@@ -328,15 +501,25 @@ export function parseWorksheetRows(
     if (rowNum < 1) continue;
 
     const cells = new Map<number, string>();
+    const styles = new Map<number, CellStyleFlags>();
     let cm: RegExpExecArray | null;
     cellRe.lastIndex = 0;
     while ((cm = cellRe.exec(rowBody)) !== null) {
       const cAttrs = cm[1] ?? "";
       const cBody = cm[2];
-      if (cBody === undefined) continue; // self-closing empty <c .../>
       const refMatch = /\br="([A-Z]+)\d+"/.exec(cAttrs);
       if (!refMatch?.[1]) continue;
       const colIdx = colLettersToIndex(refMatch[1]);
+
+      if (styleFlags && styleFlags.size > 0) {
+        const sMatch = /\bs="(\d+)"/.exec(cAttrs);
+        if (sMatch?.[1]) {
+          const sf = styleFlags.get(Number.parseInt(sMatch[1], 10));
+          if (sf) styles.set(colIdx, sf);
+        }
+      }
+
+      if (cBody === undefined) continue; // self-closing empty <c .../>
       const typeMatch = /\bt="([^"]+)"/.exec(cAttrs);
       const cellType = typeMatch?.[1] ?? "";
 
@@ -363,8 +546,91 @@ export function parseWorksheetRows(
     }
     if (cells.size > 0) {
       rows.set(rowNum, cells);
+      if (styles.size > 0) {
+        rowStyles.set(rowNum, styles);
+      }
     }
   }
+
+  // Filter out red-marked, struck-through, or explicitly excluded data rows
+  // mirroring `engine/ingest.py::row_is_excluded_by_style_or_marker`.
+  const headerRowNum = findCourseDistributionHeaderRow(rows);
+  const headerRow = rows.get(headerRowNum);
+  let batchCol: number | null = 0;
+  let sectionCol: number | null = 1;
+  let codeCol: number | null = 2;
+  let titleCol: number | null = 3;
+  let teacherCol: number | null = 8;
+  let excludeCol: number | null = null;
+  if (headerRow) {
+    batchCol = null;
+    sectionCol = null;
+    codeCol = null;
+    titleCol = null;
+    teacherCol = null;
+    for (const [colIdx, label] of headerRow.entries()) {
+      const lower = label.trim().toLowerCase();
+      if (lower.startsWith("batch")) batchCol = colIdx;
+      else if (lower.startsWith("section")) sectionCol = colIdx;
+      else if (lower.startsWith("course code")) codeCol = colIdx;
+      else if (lower.startsWith("course title")) titleCol = colIdx;
+      else if (
+        lower.startsWith("teacher") ||
+        lower.includes("teacher") ||
+        lower.includes("faculty") ||
+        lower.includes("instructor")
+      ) {
+        teacherCol = colIdx;
+      } else if (
+        lower.startsWith("exclude") ||
+        lower.startsWith("ignore") ||
+        lower.startsWith("skip") ||
+        lower.startsWith("row status") ||
+        lower === "status"
+      ) {
+        excludeCol = colIdx;
+      }
+    }
+  }
+
+  for (const [rowNum, cells] of Array.from(rows.entries())) {
+    if (rowNum <= headerRowNum) continue;
+    if (excludeCol !== null) {
+      const flag = (cells.get(excludeCol) ?? "").trim().toLowerCase();
+      if (flag && EXPLICIT_EXCLUDE_TOKENS.has(flag)) {
+        rows.delete(rowNum);
+        continue;
+      }
+    }
+    const styles = rowStyles.get(rowNum);
+    if (!styles || styles.size === 0) continue;
+
+    const batchFlags = batchCol !== null ? styles.get(batchCol) : undefined;
+    const sectionFlags = sectionCol !== null ? styles.get(sectionCol) : undefined;
+    const codeFlags = codeCol !== null ? styles.get(codeCol) : undefined;
+    const titleFlags = titleCol !== null ? styles.get(titleCol) : undefined;
+    const teacherFlags = teacherCol !== null ? styles.get(teacherCol) : undefined;
+
+    const batchHasText = batchCol !== null && Boolean(cells.get(batchCol)?.trim());
+    const codeHasText = codeCol !== null && Boolean(cells.get(codeCol)?.trim());
+    const titleHasText = titleCol !== null && Boolean(cells.get(titleCol)?.trim());
+    const teacherHasText = teacherCol !== null && Boolean(cells.get(teacherCol)?.trim());
+
+    const isRedRow =
+      Boolean(batchFlags?.redFill) ||
+      (Boolean(sectionFlags?.redFill) && Boolean(codeFlags?.redFill)) ||
+      (batchHasText && Boolean(batchFlags?.redFont)) ||
+      (codeHasText && Boolean(codeFlags?.redFont)) ||
+      (teacherHasText && Boolean(teacherFlags?.redFont)) ||
+      (batchHasText && Boolean(batchFlags?.strike)) ||
+      (codeHasText && Boolean(codeFlags?.strike)) ||
+      (!codeHasText && titleHasText && Boolean(titleFlags?.strike));
+
+    if (isRedRow) {
+      rows.delete(rowNum);
+    }
+  }
+
   return rows;
 }
 
@@ -398,10 +664,11 @@ export async function parseCourseDistributionXlsxRows(
   const entries = readZipEntries(bytes);
   if (entries.size === 0) return null;
 
-  const [workbookXml, relsXml, sharedStringsXml] = await Promise.all([
+  const [workbookXml, relsXml, sharedStringsXml, stylesXml] = await Promise.all([
     readZipTextEntry(entries, "xl/workbook.xml"),
     readZipTextEntry(entries, "xl/_rels/workbook.xml.rels"),
     readZipTextEntry(entries, "xl/sharedStrings.xml"),
+    readZipTextEntry(entries, "xl/styles.xml"),
   ]);
 
   const sheetPath = resolveCourseDistributionSheetPath(workbookXml, relsXml);
@@ -409,7 +676,8 @@ export async function parseCourseDistributionXlsxRows(
   if (!sheetXml) return null;
 
   const sharedStrings = parseSharedStrings(sharedStringsXml);
-  return parseWorksheetRows(sheetXml, sharedStrings);
+  const styleFlags = parseWorkbookStyleFlags(stylesXml);
+  return parseWorksheetRows(sheetXml, sharedStrings, styleFlags);
 }
 
 export function scanTeachersFromRowMap(

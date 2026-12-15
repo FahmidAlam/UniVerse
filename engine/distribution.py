@@ -87,8 +87,29 @@ class DistributionDraft:
         if SHEET not in formulas.sheetnames:
             raise ValidationError(f'Workbook has no {SHEET!r} sheet')
         formula_sheet, cached_sheet = formulas[SHEET], cached[SHEET]
+        hmap = ingest._header_map(formula_sheet)
+        c_batch = ingest._col(hmap, "batch")
+        c_section = ingest._col(hmap, "section")
+        c_code = ingest._col(hmap, "course code")
+        c_title = ingest._col(hmap, "course title")
+        c_teacher = ingest._col(hmap, "teacher")
+        c_exclude = ingest._col(hmap, "exclude", "ignore", "skip", "row status", "status")
         cells = {}
         for row in range(ingest.DATA_START, (formula_sheet.max_row or ingest.DATA_START) + 1):
+            row_dim = formula_sheet.row_dimensions[row]
+            if row_dim.hidden or row_dim.height == 0:
+                continue
+            if ingest.row_is_excluded_by_style_or_marker(
+                formula_sheet,
+                row,
+                c_batch=c_batch,
+                c_section=c_section,
+                c_code=c_code,
+                c_title=c_title,
+                c_teacher=c_teacher,
+                c_exclude=c_exclude,
+            ):
+                continue
             for column in EDITABLE_COLUMNS:
                 formula_value = formula_sheet[f'{column}{row}'].value
                 if formula_value is None:

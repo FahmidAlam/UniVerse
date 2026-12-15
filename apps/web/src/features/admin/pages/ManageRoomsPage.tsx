@@ -256,12 +256,25 @@ export function ManageRoomsPage() {
         unavailable_days: values.unavailable_days,
         calendar_pool: values.calendar_pool as RoomCalendarPool,
       };
-      if (selectedId === "new" || !selectedRoom) {
+      if (selectedId === "new" || !selectedId) {
         return createRoom(input, isDevPreview);
       }
-      return updateRoom(selectedRoom.id, input, isDevPreview);
+      return updateRoom(selectedId, input, isDevPreview);
     },
     onSuccess: (saved) => {
+      queryClient.setQueryData<TimetableRoomRecord[]>(
+        ["admin-timetable-rooms", isDevPreview],
+        (prev) => {
+          if (!prev) return [saved];
+          const idx = prev.findIndex((r) => r.id === saved.id);
+          if (idx === -1) {
+            return [...prev, saved].sort((a, b) => a.name.localeCompare(b.name));
+          }
+          const next = [...prev];
+          next[idx] = saved;
+          return next.sort((a, b) => a.name.localeCompare(b.name));
+        },
+      );
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-rooms"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
       void queryClient.invalidateQueries({
@@ -762,7 +775,10 @@ export function ManageRoomsPage() {
         detail={
           <form
             id="room-inspector-form"
-            onSubmit={handleSubmit((vals) => saveMutation.mutate(vals))}
+            onSubmit={handleSubmit((vals) => {
+              if (saveMutation.isPending) return;
+              saveMutation.mutate(vals);
+            })}
             className="flex flex-col gap-4"
             noValidate
           >

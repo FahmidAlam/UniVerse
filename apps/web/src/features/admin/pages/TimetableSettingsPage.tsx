@@ -261,6 +261,10 @@ export function TimetableSettingsPage() {
     mutationFn: (nextSettings: TimetableSettingsRecord) =>
       saveTimetableSettings(nextSettings, isDevPreview),
     onSuccess: (persisted) => {
+      queryClient.setQueryData<TimetableSettingsRecord>(
+        ["admin-timetable-settings", isDevPreview],
+        structuredClone(persisted),
+      );
       void queryClient.invalidateQueries({
         queryKey: ["admin-timetable-settings"],
       });
@@ -1842,6 +1846,7 @@ export function TimetableSettingsPage() {
                 toast.error(validationError);
                 return;
               }
+              if (saveMutation.isPending) return;
               saveMutation.mutate(draft);
             }}
           />

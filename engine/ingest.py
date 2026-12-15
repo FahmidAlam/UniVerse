@@ -95,6 +95,7 @@ MAX_PLAUSIBLE_SESSIONS = 6
 EXCLUDE_NO_CODE = "no_course_code"
 EXCLUDE_NO_BATCH = "no_batch"
 EXCLUDE_NO_SECTION = "no_section"
+EXCLUDE_RED_MARKED = "red_marked_row"
 # Historical report compatibility only; new imports retain these rows pending.
 EXCLUDE_NO_TEACHER = "no_teacher"
 
@@ -102,11 +103,167 @@ EXCLUSION_DETAIL = {
     EXCLUDE_NO_CODE: "Row has no course code.",
     EXCLUDE_NO_BATCH: "Row has no batch — not a timetabled cohort offering.",
     EXCLUDE_NO_SECTION: "Row has no section — not a scheduled cohort offering.",
+    EXCLUDE_RED_MARKED: (
+        "Row is red-marked, struck through, or explicitly flagged as excluded "
+        "(e.g. other-department / non-timetabled offering)."
+    ),
     EXCLUDE_NO_TEACHER: (
         "Row has no teacher — typically a project/thesis/internship course "
         "that is not timetabled."
     ),
 }
+
+_EXPLICIT_EXCLUDE_TOKENS = frozenset({
+    "yes",
+    "true",
+    "1",
+    "exclude",
+    "excluded",
+    "ignore",
+    "ignored",
+    "skip",
+    "skipped",
+    "drop",
+    "dropped",
+    "other dept",
+    "other department",
+    "other-dept",
+})
+
+
+def _extract_color_hex(color_obj) -> str | None:
+    """Resolve an openpyxl Color object to a 6-char uppercase RGB hex string."""
+    if color_obj is None:
+        return None
+    ctype = getattr(color_obj, "type", None)
+    if ctype == "rgb":
+        rgb = getattr(color_obj, "rgb", None)
+        if isinstance(rgb, str):
+            clean = rgb.strip().upper().lstrip("#")
+            if len(clean) == 8:
+                if clean[:2] == "00":
+                    return None
+                return clean[2:]
+            if len(clean) == 6:
+                return clean
+        return None
+    if ctype == "indexed":
+        idx = getattr(color_obj, "indexed", None)
+        try:
+            idx_int = int(idx)
+        except (TypeError, ValueError):
+            return None
+        from openpyxl.styles.colors import COLOR_INDEX
+        if 0 <= idx_int < len(COLOR_INDEX):
+            raw = str(COLOR_INDEX[idx_int]).strip().upper()
+            return raw[-6:] if len(raw) >= 6 else None
+    return None
+
+
+def _is_red_rgb_hex(rgb_hex: str | None) -> bool:
+    """True for red/rose highlights and red fonts, false for yellow/orange/blue/gray."""
+    if not rgb_hex or len(rgb_hex) != 6:
+        return False
+    try:
+        r = int(rgb_hex[0:2], 16)
+        g = int(rgb_hex[2:4], 16)
+        b = int(rgb_hex[4:6], 16)
+    except ValueError:
+        return False
+    if r < 140:
+        return False
+    if r - max(g, b) < 35:
+        return False
+    if g > r * 0.85 or b > r * 0.85:
+        return False
+    # Reject orange / warm amber (green noticeably higher than blue)
+    if g - b > 45:
+        return False
+    if abs(g - b) > max(45, (r - min(g, b)) * 0.45):
+        return False
+    return True
+
+
+def _cell_has_red_fill(cell) -> bool:
+    fill = getattr(cell, "fill", None)
+    if fill is None:
+        return False
+    fill_type = getattr(fill, "fill_type", None)
+    if not fill_type or str(fill_type).lower() == "none":
+        return False
+    fg_hex = _extract_color_hex(getattr(fill, "fgColor", None))
+    if _is_red_rgb_hex(fg_hex):
+        return True
+    start_hex = _extract_color_hex(getattr(fill, "start_color", None))
+    return _is_red_rgb_hex(start_hex)
+
+
+def _cell_has_red_font(cell) -> bool:
+    font = getattr(cell, "font", None)
+    if font is None:
+        return False
+    return _is_red_rgb_hex(_extract_color_hex(getattr(font, "color", None)))
+
+
+def _cell_has_strike(cell) -> bool:
+    font = getattr(cell, "font", None)
+    return bool(getattr(font, "strike", False)) if font is not None else False
+
+
+def row_is_excluded_by_style_or_marker(
+    ws,
+    row_idx: int,
+    *,
+    c_batch: int | None,
+    c_section: int | None,
+    c_code: int | None,
+    c_title: int | None = None,
+    c_teacher: int | None = None,
+    c_exclude: int | None = None,
+) -> bool:
+    """Detect red-marked other-department rows, red-font rows, struck rows, or explicit exclude markers.
+
+    Preserves CSE project/thesis rows where only Course Code + Course Title cells
+    are highlighted red while Batch/Section cells remain uncolored.
+    """
+    if c_exclude is not None:
+        raw_flag = ws.cell(row=row_idx, column=c_exclude).value
+        if raw_flag is not None and str(raw_flag).strip().casefold() in _EXPLICIT_EXCLUDE_TOKENS:
+            return True
+
+    batch_cell = ws.cell(row=row_idx, column=c_batch) if c_batch is not None else None
+    section_cell = ws.cell(row=row_idx, column=c_section) if c_section is not None else None
+    code_cell = ws.cell(row=row_idx, column=c_code) if c_code is not None else None
+    title_cell = ws.cell(row=row_idx, column=c_title) if c_title is not None else None
+    teacher_cell = ws.cell(row=row_idx, column=c_teacher) if c_teacher is not None else None
+
+    # Full-row / batch-anchored red fill (e.g. Spring 2027 other-department block R530-R541)
+    if batch_cell is not None and _cell_has_red_fill(batch_cell):
+        return True
+    if section_cell is not None and code_cell is not None:
+        if _cell_has_red_fill(section_cell) and _cell_has_red_fill(code_cell):
+            return True
+
+    # Red font on core identity cells (Batch, Course Code, or Teacher)
+    for cell in (batch_cell, code_cell, teacher_cell):
+        if cell is not None and cell.value is not None and str(cell.value).strip():
+            if _cell_has_red_font(cell):
+                return True
+
+    # Strikethrough on Batch or Course Code (or Title when Code is absent)
+    if batch_cell is not None and batch_cell.value is not None and _cell_has_strike(batch_cell):
+        return True
+    if code_cell is not None and code_cell.value is not None and _cell_has_strike(code_cell):
+        return True
+    if (
+        (code_cell is None or not code_cell.value)
+        and title_cell is not None
+        and title_cell.value is not None
+        and _cell_has_strike(title_cell)
+    ):
+        return True
+
+    return False
 
 
 @dataclass
@@ -346,6 +503,7 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
     cDur = _col(h, "class duration")
     cWk = _col(h, "class/week", "class /week", "class per week")
     cService = _col(h, "is service", "is_service")
+    cExclude = _col(h, "exclude", "ignore", "skip", "row status", "status")
     missing = [n for n, c in {"Batch": cB, "Section": cS, "Course Code": cCode,
                               "Teacher": cTea}.items() if c is None]
     if missing:
@@ -365,9 +523,30 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
             continue
         code = ws.cell(row=r, column=cCode).value
         batch = _norm_batch(ws.cell(row=r, column=cB).value)
+        raw_title = ws.cell(row=r, column=cTitle).value if cTitle else None
+        raw_teacher_val = ws.cell(row=r, column=cTea).value
+        is_red_excluded = row_is_excluded_by_style_or_marker(
+            ws,
+            r,
+            c_batch=cB,
+            c_section=cS,
+            c_code=cCode,
+            c_title=cTitle,
+            c_teacher=cTea,
+            c_exclude=cExclude,
+        )
         if not code and not batch:
+            if is_red_excluded and (raw_title or raw_teacher_val):
+                sec_raw = ws.cell(row=r, column=cS).value
+                sec_str = str(sec_raw).strip() if sec_raw is not None else None
+                excluded.append(_exclusion(r, None, None, sec_str or None, EXCLUDE_RED_MARKED))
             continue  # blank spacer row, not a real omission
         code = normalize_course_code(code) if code else None
+        if is_red_excluded:
+            sec_raw = ws.cell(row=r, column=cS).value
+            sec_str = str(sec_raw).strip() if sec_raw is not None else None
+            excluded.append(_exclusion(r, code, batch, sec_str or None, EXCLUDE_RED_MARKED))
+            continue
         if not code:
             excluded.append(_exclusion(r, None, batch, None, EXCLUDE_NO_CODE))
             continue

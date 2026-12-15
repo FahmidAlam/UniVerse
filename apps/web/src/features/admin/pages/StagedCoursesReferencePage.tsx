@@ -177,12 +177,14 @@ export function ManageCoursesPage() {
   const watchedClassType = watch("class_type");
   const watchedCredit = watch("credit");
   const watchedCode = watch("code");
+  const watchedTitle = watch("title");
   const watchedDeptCode = watch("dept_code");
   const watchedTheoryMode = watch("theory_slot_mode");
   const autoWeeklySessions = recommendedWeeklySessionsForCourse({
     credit: Number.parseFloat(watchedCredit),
     classType: watchedClassType,
     code: watchedCode,
+    title: watchedTitle,
     deptCode: watchedDeptCode,
     theorySlotMode: watchedTheoryMode,
   });
@@ -235,12 +237,26 @@ export function ManageCoursesPage() {
         is_active: values.is_active,
         notes: values.notes ?? null,
       };
-      if (selectedId === "new" || !selectedCourse) {
+      if (selectedId === "new" || !selectedId) {
         return createCatalogCourse(input, isDevPreview);
       }
-      return updateCatalogCourse(selectedCourse.id, input, isDevPreview);
+      return updateCatalogCourse(selectedId, input, isDevPreview);
     },
     onSuccess: (saved) => {
+      queryClient.setQueryData<{ live: boolean; courses: CatalogCourseRecord[] }>(
+        ["admin-catalog-courses", isDevPreview],
+        (prev) => {
+          const list = prev?.courses ?? [];
+          const idx = list.findIndex((c) => c.id === saved.id);
+          const next =
+            idx === -1
+              ? [...list, saved].sort((a, b) => a.code.localeCompare(b.code))
+              : list
+                  .map((c, i) => (i === idx ? saved : c))
+                  .sort((a, b) => a.code.localeCompare(b.code));
+          return { live: prev?.live ?? true, courses: next };
+        },
+      );
       void queryClient.invalidateQueries({ queryKey: ["admin-catalog-courses"] });
       void queryClient.invalidateQueries({
         queryKey: ["admin-engine-baseline-config"],
@@ -854,7 +870,10 @@ export function ManageCoursesPage() {
         detail={
           <form
             id="course-inspector-form"
-            onSubmit={handleSubmit((vals) => saveMutation.mutate(vals))}
+            onSubmit={handleSubmit((vals) => {
+              if (saveMutation.isPending) return;
+              saveMutation.mutate(vals);
+            })}
             className="flex flex-col gap-4"
             noValidate
           >

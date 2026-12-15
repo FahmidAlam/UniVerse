@@ -184,15 +184,19 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
           },
     ),
 
-  setWorkbook: (file, bytes) =>
+  setWorkbook: (file, bytes) => {
+    persistSessionJobId(null);
     set({
       selectedWorkbookName: file.name,
       selectedWorkbookSize: file.size,
       selectedWorkbookBytes: bytes,
       selectedWorkbookFile: file,
+      jobId: null,
       solverPhase: "idle",
       activeJobState: null,
       progress: 0,
+      startedAtMs: null,
+      elapsedMs: 0,
       errorKind: null,
       errorMessage: null,
       solverDiagnostics: null,
@@ -200,7 +204,8 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       candidateWorkbookBlob: null,
       publishResult: null,
       activeSource: "live",
-    }),
+    });
+  },
 
   clearWorkbook: () => {
     persistSessionJobId(null);
@@ -286,9 +291,12 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
   setReconnectingInfo: (info) => set({ reconnectingInfo: info }),
 
   tickElapsed: () => {
-    const started = get().startedAtMs;
-    if (started !== null) {
-      set({ elapsedMs: Date.now() - started });
+    const { solverPhase, startedAtMs } = get();
+    if (
+      (solverPhase === "submitting" || solverPhase === "polling") &&
+      startedAtMs !== null
+    ) {
+      set({ elapsedMs: Math.max(0, Date.now() - startedAtMs) });
     }
   },
 
@@ -301,7 +309,8 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       progress: 1,
       isRateLimitedBackoff: false,
       reconnectingInfo: null,
-      elapsedMs: started !== null ? Date.now() - started : get().elapsedMs,
+      startedAtMs: null,
+      elapsedMs: started !== null ? Math.max(0, Date.now() - started) : get().elapsedMs,
       candidateResult: result,
       candidateConfigSnapshot: configSnapshot,
       candidateSemesterLabel: semesterLabel,
@@ -319,12 +328,14 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
     const started = get().startedAtMs;
     set({
       solverPhase: "error",
+      activeJobState: "failed",
       errorKind: kind,
       errorMessage: message,
       solverDiagnostics: diagnostics,
       isRateLimitedBackoff: false,
       reconnectingInfo: null,
-      elapsedMs: started !== null ? Date.now() - started : get().elapsedMs,
+      startedAtMs: null,
+      elapsedMs: started !== null ? Math.max(0, Date.now() - started) : get().elapsedMs,
     });
   },
 

@@ -284,12 +284,27 @@ export function ManageFacultyPage() {
         pending_availability_mode:
           values.pending_availability_mode as FacultyPendingAvailabilityMode,
       };
-      if (selectedId === "new" || !selectedFaculty) {
+      if (selectedId === "new" || !selectedId) {
         return createFaculty(input, isDevPreview);
       }
-      return updateFaculty(selectedFaculty.id, input, isDevPreview);
+      return updateFaculty(selectedId, input, isDevPreview);
     },
     onSuccess: (saved) => {
+      queryClient.setQueryData<TimetableFacultyRecord[]>(
+        ["admin-timetable-faculty", isDevPreview],
+        (prev) => {
+          if (!prev) return [saved];
+          const idx = prev.findIndex((f) => f.id === saved.id);
+          if (idx === -1) {
+            return [...prev, saved].sort((a, b) =>
+              a.acronym.localeCompare(b.acronym),
+            );
+          }
+          const next = [...prev];
+          next[idx] = saved;
+          return next.sort((a, b) => a.acronym.localeCompare(b.acronym));
+        },
+      );
       void queryClient.invalidateQueries({ queryKey: ["admin-timetable-faculty"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
       void queryClient.invalidateQueries({
@@ -808,7 +823,10 @@ export function ManageFacultyPage() {
         detail={
           <form
             id="faculty-inspector-form"
-            onSubmit={handleSubmit((vals) => saveMutation.mutate(vals))}
+            onSubmit={handleSubmit((vals) => {
+              if (saveMutation.isPending) return;
+              saveMutation.mutate(vals);
+            })}
             className="flex flex-col gap-4"
             noValidate
           >

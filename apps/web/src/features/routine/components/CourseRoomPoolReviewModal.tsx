@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/Dialog";
 import {
   createCatalogCourse,
+  fetchCatalogCourses,
   updateCatalogCourse,
 } from "@/features/admin/services/coursesService";
 import {
@@ -186,7 +187,25 @@ export function CourseRoomPoolReviewModal({
           if (existing) {
             await updateCatalogCourse(existing.id, payload, false);
           } else {
-            await createCatalogCourse(payload, false);
+            try {
+              await createCatalogCourse(payload, false);
+            } catch (createErr) {
+              const msg =
+                createErr instanceof Error ? createErr.message : String(createErr);
+              if (!msg.toLowerCase().includes("already exists")) {
+                throw createErr;
+              }
+              const live = await fetchCatalogCourses(false);
+              const match = live.courses.find(
+                (c) =>
+                  c.code.trim().toUpperCase() ===
+                  payload.code.trim().toUpperCase(),
+              );
+              if (!match) {
+                throw createErr;
+              }
+              await updateCatalogCourse(match.id, payload, false);
+            }
           }
           savedCount += 1;
         } catch (err) {

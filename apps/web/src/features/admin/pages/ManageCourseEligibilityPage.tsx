@@ -33,6 +33,7 @@ import {
 import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
@@ -44,6 +45,7 @@ import {
   fetchDistributionBoardSnapshot,
   fetchDynamicCourseOptions,
   fetchEligibilityRecords,
+  resetCourseMatrixAndEligibility,
   resolveDistributionPairingsToEligibility,
   saveMatrixAndSyncEligibility,
   type DerivedDistributionPairing,
@@ -271,6 +273,7 @@ export function ManageCourseEligibilityPage() {
 
   const [editableRows, setEditableRows] = useState<DistributionBoardRow[]>([]);
   const [matrixDirty, setMatrixDirty] = useState(false);
+  const [resetAllDialogOpen, setResetAllDialogOpen] = useState(false);
   const [boardSearch, setBoardSearch] = useState(initialSearch);
   const deferredBoardSearch = useDeferredValue(boardSearch);
   const [boardBatchFilter, setBoardBatchFilter] = useState<string>("all");
@@ -643,15 +646,26 @@ export function ManageCourseEligibilityPage() {
         records,
         isDevPreview,
       ),
-    onSuccess: ({ snapshot, resolution }) => {
+    onSuccess: async ({ snapshot, resolution }) => {
+      queryClient.setQueryData(
+        ["admin-distribution-board", isDevPreview],
+        snapshot,
+      );
       setEditableRows(snapshot.rows);
       setMatrixDirty(false);
       invalidateAllRelated();
+      await queryClient.refetchQueries({
+        queryKey: ["admin-timetable-eligibility", isDevPreview],
+      });
       setBoardBatchFilter("all");
       setBoardDeptFilter("all");
       setBoardStatusFilter("all");
+      const changedAssignments =
+        resolution.upsertedCount + resolution.mergedCount;
       toast.success(
-        `Imported ${snapshot.rowCount} row(s) from ${snapshot.sourceName} and saved ${resolution.upsertedCount + resolution.mergedCount} assignment(s).`,
+        changedAssignments > 0
+          ? `Imported ${snapshot.rowCount} row(s) from ${snapshot.sourceName} and saved ${changedAssignments} assignment(s).`
+          : `Imported ${snapshot.rowCount} row(s) from ${snapshot.sourceName} (all assignments already up to date).`,
       );
     },
     onError: (err) => {
@@ -694,15 +708,23 @@ export function ManageCourseEligibilityPage() {
         isDevPreview,
       );
     },
-    onSuccess: ({ snapshot, resolution }) => {
+    onSuccess: async ({ snapshot, resolution }) => {
+      queryClient.setQueryData(
+        ["admin-distribution-board", isDevPreview],
+        snapshot,
+      );
       setEditableRows(snapshot.rows);
       setMatrixDirty(false);
       invalidateAllRelated();
+      await queryClient.refetchQueries({
+        queryKey: ["admin-timetable-eligibility", isDevPreview],
+      });
+      const changedAssignments =
+        resolution.upsertedCount + resolution.mergedCount;
       toast.success(
-        `Saved ${snapshot.rowCount} matrix row(s)` +
-          (resolution.upsertedCount + resolution.mergedCount > 0
-            ? ` and updated ${resolution.upsertedCount + resolution.mergedCount} teaching assignment(s).`
-            : "."),
+        changedAssignments > 0
+          ? `Saved ${snapshot.rowCount} matrix row(s) and updated ${changedAssignments} teaching assignment(s).`
+          : `Saved ${snapshot.rowCount} matrix row(s) — all teaching assignments are up to date.`,
       );
     },
     onError: (err) => {
@@ -741,6 +763,7 @@ export function ManageCourseEligibilityPage() {
   const clearBoardMutation = useMutation({
     mutationFn: () => clearDistributionBoardSnapshot(isDevPreview),
     onSuccess: () => {
+      queryClient.setQueryData(["admin-distribution-board", isDevPreview], null);
       setEditableRows([]);
       setMatrixDirty(false);
       invalidateAllRelated();
@@ -753,6 +776,30 @@ export function ManageCourseEligibilityPage() {
       });
     },
   });
+
+  const resetAllMutation = useMutation({
+    mutationFn: () => resetCourseMatrixAndEligibility(isDevPreview),
+    onSuccess: () => {
+      queryClient.setQueryData(["admin-distribution-board", isDevPreview], null);
+      queryClient.setQueryData(["admin-timetable-eligibility", isDevPreview], []);
+      setEditableRows([]);
+      setMatrixDirty(false);
+      setResetAllDialogOpen(false);
+      invalidateAllRelated();
+      toast.success("Cleared course matrix and all eligibility rules for a fresh import.");
+    },
+    onError: (err) => {
+      toast.error("Could not reset matrix & eligibility", {
+        description:
+          err instanceof Error ? err.message : "Database delete failed.",
+      });
+    },
+  });
+
+  const triggerSaveMatrix = useCallback(() => {
+    if (saveMatrixMutation.isPending) return;
+    saveMatrixMutation.mutate();
+  }, [saveMatrixMutation]);
 
   const handleDistributionFileChange = async (
     event: React.ChangeEvent<HTMLInputElement>,
@@ -912,11 +959,24 @@ export function ManageCourseEligibilityPage() {
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={clearBoardMutation.isPending}
+                disabled={clearBoardMutation.isPending || resetAllMutation.isPending}
                 onClick={() => clearBoardMutation.mutate()}
               >
                 <Trash size={14} aria-hidden="true" />
                 <span>Clear</span>
+              </Button>
+            )}
+            {(boardRows.length > 0 || records.length > 0) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="reset-matrix-and-eligibility-button"
+                disabled={clearBoardMutation.isPending || resetAllMutation.isPending}
+                onClick={() => setResetAllDialogOpen(true)}
+              >
+                <Trash size={14} aria-hidden="true" />
+                <span>Reset All</span>
               </Button>
             )}
             <Button
@@ -965,7 +1025,7 @@ export function ManageCourseEligibilityPage() {
                   (!matrixDirty &&
                     distributionPlan.summary.resolvablePairings === 0)
                 }
-                onClick={() => saveMatrixMutation.mutate()}
+                onClick={triggerSaveMatrix}
               >
                 <CheckCircle size={15} aria-hidden="true" />
                 <span>
@@ -1217,11 +1277,25 @@ export function ManageCourseEligibilityPage() {
                 setEditableRows(boardSnapshot?.rows ?? []);
                 setMatrixDirty(false);
               }}
-              onSave={() => saveMatrixMutation.mutate()}
+              onSave={triggerSaveMatrix}
             />
           </>
         )}
       </section>
+
+      <ConfirmDialog
+        open={resetAllDialogOpen}
+        onOpenChange={setResetAllDialogOpen}
+        title="Reset Course Matrix & Eligibility Rules?"
+        description="This removes all saved course matrix rows and clears stale course-eligibility pairings so you can import a fresh semester workbook cleanly. Faculty, rooms, courses, and routine archives are untouched."
+        confirmLabel="Reset Matrix & Eligibility"
+        tone="destructive"
+        isPending={resetAllMutation.isPending}
+        onConfirm={() => {
+          if (resetAllMutation.isPending) return;
+          resetAllMutation.mutate();
+        }}
+      />
     </div>
   );
 }

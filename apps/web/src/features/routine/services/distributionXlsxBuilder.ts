@@ -41,21 +41,45 @@ export const CANONICAL_DISTRIBUTION_HEADERS = [
   "Class/Week",
 ] as const;
 
-export function isLabCourseCode(code: string, title = ""): boolean {
+const LAB_TITLE_RE =
+  /\b(lab|laboratory|sessional|practical|workshop|drawing|cad|simulation)\b/i;
+const PROJECT_TITLE_RE = /\b(project|thesis|internship|capstone)\b/i;
+const ML_TITLE_RE = /\bmachine\s+learning\b/i;
+const ML_ABBREV_RE = /(?<![A-Za-z])ML(?![A-Za-z])/;
+
+export function isLabCourseCode(
+  code: string,
+  title = "",
+  credit?: number | null,
+): boolean {
+  if (LAB_TITLE_RE.test(title)) return true;
+  if (PROJECT_TITLE_RE.test(title)) return false;
   const trimmed = code.trim();
   const m = /(\d+)\s*$/.exec(trimmed);
   if (m) {
     const lastDigit = Number.parseInt(m[1]!.slice(-1), 10);
-    if (Number.isFinite(lastDigit) && lastDigit % 2 === 0) return true;
+    if (
+      Number.isFinite(lastDigit) &&
+      lastDigit % 2 === 0 &&
+      (credit == null || credit <= 2.0)
+    ) {
+      return true;
+    }
   }
-  const lower = title.toLowerCase();
-  return lower.includes("sessional") || lower.includes("lab");
+  return false;
+}
+
+export interface ComputeDistributionSessionsOptions {
+  lowCreditCseTheoryConsecutive?: boolean;
+  title?: string | null;
+  theorySlotMode?: "default" | "consecutive_pair" | "single_slot" | null;
 }
 
 export function computeDistributionSessions(
   credit: number | null,
   weeksInTerm: number,
   isLab: boolean,
+  options?: ComputeDistributionSessionsOptions,
 ): {
   totalClasses: number;
   classesPerWeek: number;
@@ -70,13 +94,32 @@ export function computeDistributionSessions(
     if (cr >= 2) {
       classesPerWeek = 3;
       ruleBadge = "Sessional · 3/wk";
+    } else if (cr <= 1.0 + 1e-6) {
+      classesPerWeek = 1;
+      ruleBadge = "1 Cr Sessional · 1/wk";
     } else {
       classesPerWeek = 2;
       ruleBadge = "Sessional · 2/wk";
     }
   } else if (cr <= 2) {
-    classesPerWeek = 2;
-    ruleBadge = "1–2 Cr Theory · 1-Day 2-Slot Block";
+    const mode = options?.theorySlotMode ?? "default";
+    const title = (options?.title ?? "").trim();
+    const isMl = Boolean(title) && (ML_TITLE_RE.test(title) || ML_ABBREV_RE.test(title));
+    if (mode === "single_slot") {
+      classesPerWeek = 1;
+      ruleBadge = "2 Cr Theory · 1/wk";
+    } else if (mode === "consecutive_pair" || isMl) {
+      classesPerWeek = 2;
+      ruleBadge = isMl
+        ? "2 Cr Theory (ML) · 2 Consecutive/wk"
+        : "1–2 Cr Theory · 1-Day 2-Slot Block";
+    } else if (options?.lowCreditCseTheoryConsecutive === false) {
+      classesPerWeek = 1;
+      ruleBadge = "2 Cr Theory · 1/wk";
+    } else {
+      classesPerWeek = 2;
+      ruleBadge = "1–2 Cr Theory · 1-Day 2-Slot Block";
+    }
   }
 
   return {
@@ -154,8 +197,10 @@ export function parseDistributionPaste(
     if (!batch && !courseCode) continue;
 
     const credit = parseOptionalNumber(cols[4]);
-    const isLab = isLabCourseCode(courseCode, courseTitle);
-    const derived = computeDistributionSessions(credit, weeksInTerm, isLab);
+    const isLab = isLabCourseCode(courseCode, courseTitle, credit);
+    const derived = computeDistributionSessions(credit, weeksInTerm, isLab, {
+      title: courseTitle,
+    });
 
     const parsedTotal = parseOptionalNumber(cols[9]);
     const parsedDuration = parseOptionalNumber(cols[10]);
