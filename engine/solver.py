@@ -960,6 +960,8 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             for p in pidx:
                 if p in day_blocked:
                     continue
+                if s.get("is_lab") and p in online_set:
+                    continue
                 if not policy_constraints.session_slot_allowed_by_teachers_and_rooms(
                     slot_session, off_obj, dname, p, pmeta, cfg, physics_codes
                 ):
@@ -1293,31 +1295,101 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             if (s["sid"], di, last_p) in x:
                 penalties.append(w.get("late_slot", 1) * x[(s["sid"], di, last_p)])
 
-    model.Minimize(sum(penalties))
+    # Strict last-resort online slot policy:
+    # Online periods (e.g. P8 19:00-20:20) may ONLY be used for sessions that
+    # cannot physically fit into the normal on-campus periods.
+    # 1. Assign a dominant penalty (5000 per online session) so soft preferences
+    #    (Friday penalty, compactness, spread, etc.) never push a class online.
+    # 2. Run a 2-phase lexicographic solve when online periods are enabled:
+    #    Phase 1 minimizes total online sessions and hard-caps `sum(online_vars)
+    #    <= min_online`; Phase 2 optimizes all normal soft quality terms under
+    #    that cap (falling back to Phase 1's incumbent if Phase 2 times out).
+    online_vars = [
+        x[(s["sid"], di, p)]
+        for s in sessions
+        for (di, p) in slots_for[s["sid"]]
+        if p in online_set
+    ]
+    if online_vars:
+        online_last_resort_w = max(5000, int(w.get("online_slot", 5000)))
+        for ov in online_vars:
+            penalties.append(online_last_resort_w * ov)
 
     runtime_cfg = get_solver_runtime_config()
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = time_limit_s
-    solver.parameters.num_search_workers = runtime_cfg["num_search_workers"]
-    solver.parameters.linearization_level = runtime_cfg["linearization_level"]
-    if runtime_cfg["max_memory_in_mb"] > 0 and hasattr(solver.parameters, "max_memory_in_mb"):
-        solver.parameters.max_memory_in_mb = runtime_cfg["max_memory_in_mb"]
-    if len(sessions) >= 200 and runtime_cfg["linearization_level"] == 0:
-        if hasattr(solver.parameters, "cp_model_probing_level"):
-            solver.parameters.cp_model_probing_level = 0
-        if hasattr(solver.parameters, "max_presolve_iterations"):
-            solver.parameters.max_presolve_iterations = 1
-        if runtime_cfg["num_search_workers"] == 2 and hasattr(solver.parameters, "subsolvers"):
-            solver.parameters.subsolvers.extend(["no_lp", "quick_restart"])
+
+    def _configure_cp_solver(cp_s: cp_model.CpSolver, limit_s: float) -> None:
+        cp_s.parameters.max_time_in_seconds = max(0.01, float(limit_s))
+        cp_s.parameters.num_search_workers = runtime_cfg["num_search_workers"]
+        cp_s.parameters.linearization_level = runtime_cfg["linearization_level"]
+        if runtime_cfg["max_memory_in_mb"] > 0 and hasattr(cp_s.parameters, "max_memory_in_mb"):
+            cp_s.parameters.max_memory_in_mb = runtime_cfg["max_memory_in_mb"]
+        if len(sessions) >= 200 and runtime_cfg["linearization_level"] == 0:
+            if hasattr(cp_s.parameters, "cp_model_probing_level"):
+                cp_s.parameters.cp_model_probing_level = 0
+            if hasattr(cp_s.parameters, "max_presolve_iterations"):
+                cp_s.parameters.max_presolve_iterations = 1
+            if runtime_cfg["num_search_workers"] == 2 and hasattr(cp_s.parameters, "subsolvers"):
+                cp_s.parameters.subsolvers.extend(["no_lp", "quick_restart"])
+
     gc.collect()
     progress(0.5)
     t0 = time.time()
-    status = solver.Solve(model)
+
+    solver = cp_model.CpSolver()
+    status = cp_model.UNKNOWN
+
+    if online_vars and time_limit_s > 0.5:
+        phase1_limit = (
+            min(max(3.0, time_limit_s * 0.35), 45.0)
+            if time_limit_s >= 10.0
+            else max(0.5, time_limit_s * 0.45)
+        )
+        model.Minimize(sum(online_vars))
+        solver_p1 = cp_model.CpSolver()
+        _configure_cp_solver(solver_p1, phase1_limit)
+        status_p1 = solver_p1.Solve(model)
+        p1_elapsed = time.time() - t0
+
+        if status_p1 == cp_model.INFEASIBLE:
+            solver = solver_p1
+            status = status_p1
+        elif status_p1 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            min_online = int(round(solver_p1.ObjectiveValue()))
+            model.Add(sum(online_vars) <= min_online)
+            # Warm-start Phase 2 from Phase 1's proven minimum-online assignment
+            model.ClearHints()
+            for var in x.values():
+                model.AddHint(var, solver_p1.Value(var))
+            for var in teacher_assign_vars.values():
+                model.AddHint(var, solver_p1.Value(var))
+
+            model.Minimize(sum(penalties))
+            remaining_s = max(1.0, float(time_limit_s) - p1_elapsed)
+            solver_p2 = cp_model.CpSolver()
+            _configure_cp_solver(solver_p2, remaining_s)
+            status_p2 = solver_p2.Solve(model)
+            if status_p2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                solver = solver_p2
+                status = status_p2
+            else:
+                solver = solver_p1
+                status = status_p1
+        else:
+            # Phase 1 hit time limit without an incumbent; run combined objective with remaining time
+            model.Minimize(sum(penalties))
+            remaining_s = max(1.0, float(time_limit_s) - p1_elapsed)
+            _configure_cp_solver(solver, remaining_s)
+            status = solver.Solve(model)
+    else:
+        model.Minimize(sum(penalties))
+        _configure_cp_solver(solver, time_limit_s)
+        status = solver.Solve(model)
+
     solve_ms = int((time.time() - t0) * 1000)
     progress(0.82)
 
     raw_status = solver.StatusName(status)
-    wall_s = float(solver.WallTime())
+    wall_s = float(time.time() - t0)
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         if status == cp_model.INFEASIBLE:
@@ -1497,6 +1569,9 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             "objective": int(solver.ObjectiveValue()),
             "lab_theory_pairs": len(lt_pairs),
             "lab_theory_adjacent": adj_ok,
+            "online_sessions": sum(
+                1 for r in (rows + service_rows) if int(r.get("period") or 0) in online_set
+            ),
             "resolved_faculty_off_days": validation.get("resolved_faculty_off_days", []),
         },
         "validation": validation,

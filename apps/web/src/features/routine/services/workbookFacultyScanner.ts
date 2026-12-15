@@ -475,6 +475,35 @@ export function parseWorkbookStyleFlags(
   return result;
 }
 
+const PROJECT_TITLE_RE = /\b(project|thesis|internship|capstone)\b/i;
+const LAB_TITLE_RE =
+  /\b(lab|laboratory|sessional|practical|workshop|drawing|cad|simulation)\b/i;
+
+export function isNonTimetabledProjectRow(params: {
+  title?: string | null;
+  dept?: string | null;
+  teacherRaw?: string | null;
+  isCodeTitleRed?: boolean;
+}): boolean {
+  const deptClean = (params.dept ?? "").trim().toLowerCase();
+  if (
+    deptClean === "project" ||
+    deptClean.startsWith("project/") ||
+    deptClean === "thesis"
+  ) {
+    return true;
+  }
+  const titleClean = (params.title ?? "").trim();
+  if (!titleClean) return false;
+  if (PROJECT_TITLE_RE.test(titleClean) && !LAB_TITLE_RE.test(titleClean)) {
+    const teachers = normalizeTeacherAcronyms(params.teacherRaw ?? "");
+    if (teachers.length === 0 || Boolean(params.isCodeTitleRed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function parseWorksheetRows(
   sheetXml: string,
   sharedStrings: readonly string[],
@@ -560,6 +589,7 @@ export function parseWorksheetRows(
   let sectionCol: number | null = 1;
   let codeCol: number | null = 2;
   let titleCol: number | null = 3;
+  let deptCol: number | null = 6;
   let teacherCol: number | null = 8;
   let excludeCol: number | null = null;
   if (headerRow) {
@@ -567,6 +597,7 @@ export function parseWorksheetRows(
     sectionCol = null;
     codeCol = null;
     titleCol = null;
+    deptCol = null;
     teacherCol = null;
     for (const [colIdx, label] of headerRow.entries()) {
       const lower = label.trim().toLowerCase();
@@ -574,6 +605,7 @@ export function parseWorksheetRows(
       else if (lower.startsWith("section")) sectionCol = colIdx;
       else if (lower.startsWith("course code")) codeCol = colIdx;
       else if (lower.startsWith("course title")) titleCol = colIdx;
+      else if (lower.startsWith("conducting")) deptCol = colIdx;
       else if (
         lower.startsWith("teacher") ||
         lower.includes("teacher") ||
@@ -603,12 +635,26 @@ export function parseWorksheetRows(
       }
     }
     const styles = rowStyles.get(rowNum);
+    const codeFlags = styles && codeCol !== null ? styles.get(codeCol) : undefined;
+    const titleFlags = styles && titleCol !== null ? styles.get(titleCol) : undefined;
+    const codeTitleRed = Boolean(codeFlags?.redFill) && Boolean(titleFlags?.redFill);
+
+    if (
+      isNonTimetabledProjectRow({
+        title: titleCol !== null ? cells.get(titleCol) : null,
+        dept: deptCol !== null ? cells.get(deptCol) : null,
+        teacherRaw: teacherCol !== null ? cells.get(teacherCol) : null,
+        isCodeTitleRed: codeTitleRed,
+      })
+    ) {
+      rows.delete(rowNum);
+      continue;
+    }
+
     if (!styles || styles.size === 0) continue;
 
     const batchFlags = batchCol !== null ? styles.get(batchCol) : undefined;
     const sectionFlags = sectionCol !== null ? styles.get(sectionCol) : undefined;
-    const codeFlags = codeCol !== null ? styles.get(codeCol) : undefined;
-    const titleFlags = titleCol !== null ? styles.get(titleCol) : undefined;
     const teacherFlags = teacherCol !== null ? styles.get(teacherCol) : undefined;
 
     const batchHasText = batchCol !== null && Boolean(cells.get(batchCol)?.trim());

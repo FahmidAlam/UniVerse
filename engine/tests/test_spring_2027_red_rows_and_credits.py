@@ -273,12 +273,22 @@ def test_real_spring_2027_workbook_skips_red_other_dept_rows_and_enforces_credit
     excluded_batches = {e["batch"] for e in red_excluded if e["batch"]}
     assert {"CE", "EEE", "BuA", "THM", "ENG"}.issubset(excluded_batches)
 
-    # Zero service-dept cohorts and zero red-row-only teacher EMT leaked into offerings
+    # All 23 non-timetabled Project/Thesis rows (CSE-3240, CSE-4140, CSE-4240) are strictly excluded
+    proj_excluded = [
+        e for e in ds["excluded"] if e["reason"] == ingest.EXCLUDE_NON_TIMETABLED_PROJECT
+    ]
+    assert len(proj_excluded) == 23
+    assert {e["code"] for e in proj_excluded} == {"CSE-3240", "CSE-4140", "CSE-4240"}
+    assert ds["meta"]["pending_faculty_offerings"] == 0
+    assert ds["meta"]["offerings"] == 491
+    assert ds["meta"]["sessions"] == 941
+    assert len(ds["sessions"]) == 941
+
+    # Zero service-dept cohorts, zero Project courses, and zero red-row-only teacher EMT leaked into offerings
     assert "EMT" not in ds["teachers_used"]
     assert all(not o["is_service"] for o in ds["offerings"])
-
-    # Valid CSE, GED, EEE, and PHY offerings are all retained
     codes = {o["code"] for o in ds["offerings"]}
+    assert codes.isdisjoint({"CSE-3240", "CSE-4140", "CSE-4240"})
     assert {"CSE-1101", "CSE-4116", "CSE-4267", "EEE-1222", "PHY-1272", "GED-1131"}.issubset(codes)
 
     # Committee credit rules beat Spring 2027's broken Class/Week=3 formula across every offering
@@ -400,3 +410,62 @@ def test_spring_2027_pdf_constraints_align_with_credit_rules_in_cpsat_solve():
             assert r["day"] not in {"Friday", "Saturday"}
         if r["room"] == "RKB-106":
             assert not (r["day"] == "Monday" and r["period"] == 2)
+
+
+def test_online_slot_is_strictly_last_resort_zero_when_daytime_fits_and_exact_minimum_when_needed():
+    # Case A: 2 daytime periods on 1 day (Sunday) with 1 room -> 2 slots available for 2 sessions.
+    # Even with Online P8 enabled, solver MUST place 0 classes in Online P8.
+    periods_with_online = [
+        {"idx": 1, "label": "08:50-10:05", "start": "08:50", "end": "10:05", "col": "D"},
+        {"idx": 2, "label": "10:10-11:25", "start": "10:10", "end": "11:25", "col": "E"},
+        {"idx": 8, "label": "19:00-20:20", "start": "19:00", "end": "20:20", "col": "L"},
+    ]
+    base_raw = {
+        "days": ["Sunday"],
+        "rooms": [
+            {"name": "RAB-302", "is_lab": False, "is_gallery": False, "room_pool_role": "general", "is_active": True},
+        ],
+        "teachers": [
+            {"acronym": "T1", "off_days": [], "employment_type": "adjunct", "is_active": True},
+            {"acronym": "T2", "off_days": [], "employment_type": "adjunct", "is_active": True},
+            {"acronym": "T3", "off_days": [], "employment_type": "adjunct", "is_active": True},
+        ],
+        "settings": {
+            "semester_label": "Spring 2027",
+            "periods": periods_with_online,
+            "online_periods": [8],
+            "allow_online_periods": True,
+            "weeks_in_term": 14,
+            "fixed_sessions_per_week": None,
+            "friday_no_p4": False,
+            "weights": {"different_days": 8, "compactness": 3, "spread": 2, "late_slot": 1, "friday_penalty": 45},
+        },
+    }
+    cfg = solver.load_config(override=base_raw)
+
+    # 2 sessions fit in 2 daytime slots (P1, P2) -> MUST use 0 online slots
+    wb_fits = build_workbook(
+        [
+            make_row(batch="66", section="A", code="CSE-1101", title="Intro", credit=2.0, dept="CSE", teacher="T1", classes=14, per_week=1),
+            make_row(batch="67", section="A", code="CSE-1103", title="Discrete", credit=2.0, dept="CSE", teacher="T2", classes=14, per_week=1),
+        ]
+    )
+    ds_fits = ingest.ingest_bytes(wb_fits, weeks_in_term=14)
+    res_fits = solver.solve(ds_fits, cfg, time_limit_s=10)
+    assert res_fits["validation"]["ok"] is True
+    assert res_fits["stats"]["online_sessions"] == 0
+    assert all(int(r["period"]) != 8 for r in res_fits["rows"])
+
+    # 3 sessions in 1 room with only 2 daytime slots -> physically requires EXACTLY 1 online slot (not 2 or 3!)
+    wb_overflow = build_workbook(
+        [
+            make_row(batch="66", section="A", code="CSE-1101", title="Intro", credit=2.0, dept="CSE", teacher="T1", classes=14, per_week=1),
+            make_row(batch="67", section="A", code="CSE-1103", title="Discrete", credit=2.0, dept="CSE", teacher="T2", classes=14, per_week=1),
+            make_row(batch="68", section="A", code="CSE-1105", title="Logic", credit=2.0, dept="CSE", teacher="T3", classes=14, per_week=1),
+        ]
+    )
+    ds_overflow = ingest.ingest_bytes(wb_overflow, weeks_in_term=14)
+    res_overflow = solver.solve(ds_overflow, cfg, time_limit_s=10)
+    assert res_overflow["validation"]["ok"] is True
+    assert res_overflow["stats"]["online_sessions"] == 1
+    assert sum(1 for r in res_overflow["rows"] if int(r["period"]) == 8) == 1

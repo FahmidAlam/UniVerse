@@ -1,4 +1,7 @@
 ﻿import { isSupabaseConfigured, supabase } from "@/services/supabase";
+import {
+  isNonTimetabledProjectRow,
+} from "@/features/routine/services/workbookFacultyScanner";
 import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
 import {
   fetchCatalogCourses,
@@ -1372,7 +1375,18 @@ export function boardRowsToOfferingRows(
   const safeWeeks = Math.max(1, Math.round(weeksInTerm || 14));
 
   return rows
-    .filter((r) => Boolean(normalizeCourseCode(r.courseCode)))
+    .filter(
+      (r) =>
+        Boolean(normalizeCourseCode(r.courseCode)) &&
+        !isNonTimetabledProjectRow({
+          title: r.courseTitle,
+          dept: r.conductingDept,
+          teacherRaw:
+            r.teacherAcronyms.length > 0
+              ? r.teacherAcronyms.join(" / ")
+              : r.teacherRaw,
+        }),
+    )
     .map((r) => {
       const code = normalizeCourseCode(r.courseCode);
       const cat = catalogByCode.get(code) ?? null;

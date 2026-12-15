@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any
 
@@ -983,6 +983,15 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
     out["sessions"] = sessions
     out["warnings"] = warnings
     out["policy_warnings"] = policy_warnings
+    if isinstance(dataset.get("meta"), dict):
+        meta = dict(dataset["meta"])
+        meta["sessions"] = len(sessions)
+        meta["render_sessions"] = sum(1 for s in sessions if not s.get("is_service"))
+        meta["service_sessions"] = sum(1 for s in sessions if s.get("is_service"))
+        meta["sessions_per_week_histogram"] = dict(
+            sorted(Counter(int(o["required_sessions"]) for o in offerings).items())
+        )
+        out["meta"] = meta
     return out
 
 
