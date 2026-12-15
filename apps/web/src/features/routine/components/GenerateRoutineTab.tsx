@@ -68,7 +68,6 @@ import {
   isRoutineTeacherCodesLive,
 } from "@/features/routine/services/routineService";
 import {
-  DEFAULT_SOLVE_TIME_LIMIT_S,
   downloadJobWorkbook,
   EngineJobError,
   extractOutcomeDiagnostics,
@@ -79,6 +78,7 @@ import {
   runResilientJobPolling,
   submitGenerationJob,
   triggerBrowserDownload,
+  UI_DEFAULT_SOLVE_TIME_LIMIT_S,
 } from "@/features/routine/services/timetableEngineService";
 import {
   assessBaselineConfigForPublish,
@@ -195,7 +195,9 @@ export function GenerateRoutineTab({
     readSessionJobId(),
   );
   const [isCheckingJobStatus, setIsCheckingJobStatus] = useState(false);
-  const [timeLimitS, setTimeLimitS] = useState<number>(DEFAULT_SOLVE_TIME_LIMIT_S);
+  const [timeLimitS, setTimeLimitS] = useState<number>(
+    UI_DEFAULT_SOLVE_TIME_LIMIT_S,
+  );
   const [scheduleExternalCohortsOverride, setScheduleExternalCohortsOverride] =
     useState<boolean | null>(null);
   const [allowTheoryInCseLabsOverride, setAllowTheoryInCseLabsOverride] =
@@ -707,6 +709,7 @@ export function GenerateRoutineTab({
 
       const result = await runResilientJobPolling({
         jobId: job_id,
+        timeLimitS,
         signal: abortCtrl.signal,
         onBackoff: (active) => setRateLimitedBackoff(active),
         onReconnecting: (info) =>
@@ -807,6 +810,7 @@ export function GenerateRoutineTab({
 
       const result = await runResilientJobPolling({
         jobId: targetId,
+        timeLimitS: Math.max(timeLimitS, 900),
         signal: abortCtrl.signal,
         onBackoff: (active) => setRateLimitedBackoff(active),
         onReconnecting: (info) =>
@@ -1456,9 +1460,9 @@ export function GenerateRoutineTab({
               label="Solver Time Limit"
               unit="sec"
               min={60}
-              max={360}
-              step={15}
-              majorEvery={4}
+              max={1200}
+              step={30}
+              majorEvery={5}
               value={timeLimitS}
               disabled={isBusy}
               onChange={setTimeLimitS}
@@ -1469,10 +1473,11 @@ export function GenerateRoutineTab({
               className="flex flex-wrap items-center gap-1.5"
             >
               {[
-                { sec: 90, label: "Quick · 90s" },
-                { sec: 180, label: "Balanced · 180s" },
-                { sec: 240, label: "Deep 100% · 240s" },
-                { sec: 360, label: "Max · 360s" },
+                { sec: 180, label: "Quick · 3m" },
+                { sec: 360, label: "Balanced · 6m" },
+                { sec: 600, label: "Deep 100% · 10m" },
+                { sec: 900, label: "Extended · 15m" },
+                { sec: 1200, label: "Max · 20m" },
               ].map((preset) => {
                 const active = timeLimitS === preset.sec;
                 return (
@@ -1496,9 +1501,10 @@ export function GenerateRoutineTab({
               })}
             </div>
             <p className="text-[11.5px] leading-snug text-[var(--ink-muted)]">
-              Higher budgets let Phase 1 exhaust 100% of daytime CSE rooms &amp; labs
-              before Phase 2 polishes 2–5 daily bounds and left/right packing. The
-              solver finishes early whenever optimal is reached.
+              On cloud single-core workers, 10–15m gives Phase 1 room to exhaust
+              100% of daytime CSE rooms &amp; labs before Phase 2 polishes 2–5
+              daily bounds and left/right packing. The solver exits early as soon
+              as optimal is proven.
             </p>
           </div>
         </div>
