@@ -274,6 +274,13 @@ PDF_FACULTY_CONSTRAINTS: dict[str, dict[str, Any]] = {
     },
 }
 
+OPEN_DAYTIME_SLOTS_48: list[dict[str, Any]] = [
+    {"day": d, "period_idx": p}
+    for d in ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    for p in range(1, 8)
+    if not (d == "Friday" and p == 4)
+]
+
 # ── Verified rooms & labs from `Teacher OFF Day and Slot Information.pdf` (Page 2)
 #    plus ECL-1 & Physics Lab required by Spring 2027 EEE/PHY lab offerings ───
 PDF_ROOMS: list[dict[str, Any]] = [
@@ -323,8 +330,26 @@ PDF_ROOMS: list[dict[str, Any]] = [
     {"name": "ACL-4", "building": "Ragib Ali Building", "is_lab": True, "is_gallery": False, "room_pool_role": "cse_lab", "calendar_pool": "tri_semester", "dept": "CSE"},
     {"name": "ACL-5", "building": "Ragib Ali Building", "is_lab": True, "is_gallery": False, "room_pool_role": "cse_lab", "calendar_pool": "all", "dept": "CSE"},
     {"name": "NL", "building": "Ragib Ali Building", "is_lab": True, "is_gallery": False, "room_pool_role": "cse_lab", "calendar_pool": "all", "dept": "CSE"},
-    {"name": "ECL-1", "building": "Rabeya Khatun Building", "is_lab": True, "is_gallery": False, "room_pool_role": "ecl_lab", "calendar_pool": "all", "dept": "EEE"},
-    {"name": "Physics Lab", "building": "Rabeya Khatun Building", "is_lab": True, "is_gallery": False, "room_pool_role": "physics_lab", "calendar_pool": "all", "dept": "PHY"},
+    {
+        "name": "ECL-1",
+        "building": "Rabeya Khatun Building",
+        "is_lab": True,
+        "is_gallery": False,
+        "room_pool_role": "ecl_lab",
+        "calendar_pool": "all",
+        "dept": "EEE",
+        "available_slots": OPEN_DAYTIME_SLOTS_48,
+    },
+    {
+        "name": "Physics Lab",
+        "building": "Rabeya Khatun Building",
+        "is_lab": True,
+        "is_gallery": False,
+        "room_pool_role": "physics_lab",
+        "calendar_pool": "all",
+        "dept": "PHY",
+        "available_slots": OPEN_DAYTIME_SLOTS_48,
+    },
 ]
 
 SPRING_2027_PERIODS: list[dict[str, Any]] = [
@@ -335,6 +360,7 @@ SPRING_2027_PERIODS: list[dict[str, Any]] = [
     {"idx": 5, "label": "14:30-15:45", "start": "14:30", "end": "15:45", "col": "I"},
     {"idx": 6, "label": "15:50-17:05", "start": "15:50", "end": "17:05", "col": "J"},
     {"idx": 7, "label": "17:10-18:25", "start": "17:10", "end": "18:25", "col": "K"},
+    {"idx": 8, "label": "19:00-20:20", "start": "19:00", "end": "20:20", "col": "L"},
 ]
 
 
@@ -495,17 +521,18 @@ def build_spring_2027_seed_sql(workbook_path: Path) -> str:
     for r in PDF_ROOMS:
         lines.append(
             "insert into public.timetable_rooms "
-            "(name, building, is_lab, is_gallery, dept, room_pool_role, booked_slots, unavailable_days, calendar_pool, is_active) "
+            "(name, building, is_lab, is_gallery, capacity, dept, room_pool_role, available_slots, booked_slots, unavailable_days, calendar_pool, is_active) "
             f"values ({_sql_str(r['name'])}, {_sql_str(r.get('building'))}, "
-            f"{'true' if r['is_lab'] else 'false'}, {'true' if r['is_gallery'] else 'false'}, "
+            f"{'true' if r['is_lab'] else 'false'}, {'true' if r['is_gallery'] else 'false'}, null, "
             f"{_sql_str(r.get('dept'))}, {_sql_str(r['room_pool_role'])}, "
+            f"{_sql_jsonb(r.get('available_slots') or [])}, "
             f"{_sql_jsonb(r.get('booked_slots') or [])}, {_sql_text_array(list(r.get('unavailable_days') or []))}, "
             f"{_sql_str(r['calendar_pool'])}, true) "
             "on conflict (name) do update set "
             "building=excluded.building, is_lab=excluded.is_lab, is_gallery=excluded.is_gallery, "
-            "dept=excluded.dept, room_pool_role=excluded.room_pool_role, "
-            "booked_slots=excluded.booked_slots, unavailable_days=excluded.unavailable_days, "
-            "calendar_pool=excluded.calendar_pool, is_active=true;"
+            "capacity=excluded.capacity, dept=excluded.dept, room_pool_role=excluded.room_pool_role, "
+            "available_slots=excluded.available_slots, booked_slots=excluded.booked_slots, "
+            "unavailable_days=excluded.unavailable_days, calendar_pool=excluded.calendar_pool, is_active=true;"
         )
 
     lines.append("")
@@ -572,8 +599,8 @@ def build_spring_2027_seed_sql(workbook_path: Path) -> str:
         "allow_theory_in_cse_labs, low_credit_cse_theory_consecutive, "
         "guest_pending_availability_mode, weights) "
         f"values (1, 'Spring 2027', {_sql_text_array(working_days)}, {_sql_jsonb(SPRING_2027_PERIODS)}, "
-        f"14, null, true, 4, {_sql_jsonb({'Friday': [4]})}, '[8]'::jsonb, false, '[]'::jsonb, "
-        f"'{{}}'::jsonb, 'resource_only', false, false, false, 'open_until_declared', {_sql_jsonb(weights)}) "
+        f"14, null, true, 4, {_sql_jsonb({'Friday': [4]})}, '[8]'::jsonb, true, '[]'::jsonb, "
+        f"'{{}}'::jsonb, 'resource_only', false, true, false, 'open_until_declared', {_sql_jsonb(weights)}) "
         "on conflict (id) do update set "
         "semester_label=excluded.semester_label, working_days=excluded.working_days, "
         "periods=excluded.periods, weeks_in_term=excluded.weeks_in_term, "

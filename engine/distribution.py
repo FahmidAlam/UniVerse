@@ -92,6 +92,7 @@ class DistributionDraft:
         c_section = ingest._col(hmap, "section")
         c_code = ingest._col(hmap, "course code")
         c_title = ingest._col(hmap, "course title")
+        c_dept = ingest._col(hmap, "conducting")
         c_teacher = ingest._col(hmap, "teacher")
         c_exclude = ingest._col(hmap, "exclude", "ignore", "skip", "row status", "status")
         cells = {}
@@ -108,6 +109,24 @@ class DistributionDraft:
                 c_title=c_title,
                 c_teacher=c_teacher,
                 c_exclude=c_exclude,
+            ):
+                continue
+            row_title = formula_sheet.cell(row=row, column=c_title).value if c_title else None
+            row_dept = formula_sheet.cell(row=row, column=c_dept).value if c_dept else None
+            row_teachers = ingest._parse_teacher_tokens(
+                formula_sheet.cell(row=row, column=c_teacher).value if c_teacher else None
+            )
+            code_title_red = bool(
+                c_code is not None
+                and c_title is not None
+                and ingest._cell_has_red_fill(formula_sheet.cell(row=row, column=c_code))
+                and ingest._cell_has_red_fill(formula_sheet.cell(row=row, column=c_title))
+            )
+            if ingest.is_non_timetabled_project_row(
+                row_title,
+                row_dept,
+                row_teachers,
+                is_code_title_red=code_title_red,
             ):
                 continue
             for column in EDITABLE_COLUMNS:

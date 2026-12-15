@@ -96,6 +96,7 @@ EXCLUDE_NO_CODE = "no_course_code"
 EXCLUDE_NO_BATCH = "no_batch"
 EXCLUDE_NO_SECTION = "no_section"
 EXCLUDE_RED_MARKED = "red_marked_row"
+EXCLUDE_NON_TIMETABLED_PROJECT = "non_timetabled_project"
 # Historical report compatibility only; new imports retain these rows pending.
 EXCLUDE_NO_TEACHER = "no_teacher"
 
@@ -106,6 +107,10 @@ EXCLUSION_DETAIL = {
     EXCLUDE_RED_MARKED: (
         "Row is red-marked, struck through, or explicitly flagged as excluded "
         "(e.g. other-department / non-timetabled offering)."
+    ),
+    EXCLUDE_NON_TIMETABLED_PROJECT: (
+        "Project/thesis/internship/capstone course — does not require a classroom "
+        "and is excluded from routine generation."
     ),
     EXCLUDE_NO_TEACHER: (
         "Row has no teacher — typically a project/thesis/internship course "
@@ -208,6 +213,31 @@ def _cell_has_red_font(cell) -> bool:
 def _cell_has_strike(cell) -> bool:
     font = getattr(cell, "font", None)
     return bool(getattr(font, "strike", False)) if font is not None else False
+
+
+def is_non_timetabled_project_row(
+    title: object,
+    dept: object,
+    teachers: list[str],
+    *,
+    is_code_title_red: bool = False,
+) -> bool:
+    """True for non-timetabled Project/Thesis/Internship/Capstone courses that do not use rooms.
+
+    Matches rows where Conducting Department is 'Project' (any teacher state), OR
+    where Course Title is a project/thesis/internship/capstone (not a lab/sessional)
+    with no assigned instructor or red-marked Code/Title cells.
+    """
+    dept_clean = str(dept or "").strip().casefold()
+    if dept_clean == "project" or dept_clean.startswith("project/") or dept_clean == "thesis":
+        return True
+    title_str = str(title or "").strip()
+    if not title_str:
+        return False
+    if _PROJECT_TITLE_RE.search(title_str) and not _LAB_TITLE_RE.search(title_str):
+        if not teachers or is_code_title_red:
+            return True
+    return False
 
 
 def row_is_excluded_by_style_or_marker(
@@ -573,8 +603,6 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
             if not (schedule_external_cohorts and not batch.isdigit()):
                 excluded.append(_exclusion(r, code, batch, section, EXCLUDE_NO_SECTION))
                 continue
-        n_rows += 1
-
         title = ws.cell(row=r, column=cTitle).value if cTitle else None
         title = str(title).strip() if title else code
         raw_teacher = ws.cell(row=r, column=cTea).value
@@ -585,6 +613,25 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
         dept = ws.cell(row=r, column=cDept).value if cDept else None
         dept = str(dept).strip() if dept else None
         students = _as_int(ws.cell(row=r, column=cStud).value) if cStud else None
+
+        code_title_red = bool(
+            cCode is not None
+            and cTitle is not None
+            and _cell_has_red_fill(ws.cell(row=r, column=cCode))
+            and _cell_has_red_fill(ws.cell(row=r, column=cTitle))
+        )
+        if is_non_timetabled_project_row(
+            title,
+            dept,
+            teachers,
+            is_code_title_red=code_title_red,
+        ):
+            excluded.append(
+                _exclusion(r, code, batch, section or None, EXCLUDE_NON_TIMETABLED_PROJECT)
+            )
+            continue
+
+        n_rows += 1
 
         if cDur:
             dur = _as_float(ws.cell(row=r, column=cDur).value)

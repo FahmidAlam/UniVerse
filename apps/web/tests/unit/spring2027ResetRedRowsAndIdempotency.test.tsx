@@ -195,17 +195,24 @@ describe("Spring 2027 Red-Row Filtering, Credit Precedence, Clean Reset & Save I
     expect(courseCodes.has("CSE-1272")).toBe(false);
     expect(courseCodes.has("CSE-2172")).toBe(false);
     expect(courseCodes.has("GED-1122")).toBe(false);
+    // Project/Thesis rows are strictly excluded from routine generation & room pools
+    expect(courseCodes.has("CSE-3240")).toBe(false);
+    expect(courseCodes.has("CSE-4140")).toBe(false);
+    expect(courseCodes.has("CSE-4240")).toBe(false);
     expect(courseCodes.has("CSE-4267")).toBe(true);
     expect(courseCodes.has("EEE-1222")).toBe(true);
     expect(courseCodes.has("PHY-1272")).toBe(true);
 
-    // Zero other-department cohorts in parsed board rows
+    // Zero other-department cohorts and zero Project rows in parsed board rows
     const batches = new Set(boardRows.map((r) => r.batch));
     expect(batches.has("CE")).toBe(false);
     expect(batches.has("EEE")).toBe(false);
     expect(batches.has("BuA")).toBe(false);
     expect(batches.has("THM")).toBe(false);
     expect(batches.has("ENG")).toBe(false);
+    expect(boardRows.some((r) => r.courseCode === "CSE-3240")).toBe(false);
+    expect(boardRows.some((r) => r.courseCode === "CSE-4140")).toBe(false);
+    expect(boardRows.some((r) => r.courseCode === "CSE-4240")).toBe(false);
   });
 
   it("enforces committee credit-to-weekly-class rules over stale workbook Class/Week values", () => {
