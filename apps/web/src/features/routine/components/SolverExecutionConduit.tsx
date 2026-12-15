@@ -1,10 +1,13 @@
-import { CheckCircle, CircleNotch } from "@phosphor-icons/react";
+import { CheckCircle, CircleNotch, XCircle } from "@phosphor-icons/react";
 import { motion, useReducedMotion } from "motion/react";
 import type { ReactNode } from "react";
 import { ActionCopyButton } from "@/components/ui/ActionSwapCascade";
 import { Badge } from "@/components/ui/Badge";
 import { IntersectingRings } from "@/components/ui/IntersectingRings";
-import type { EngineJobState } from "@/features/routine/types";
+import type {
+  EngineJobState,
+  SolverOutcomeDiagnostics,
+} from "@/features/routine/types";
 import { SPRING_LAYOUT } from "@/shared/motion/tokens";
 import { cn } from "@/lib/utils";
 
@@ -49,6 +52,7 @@ export interface SolverExecutionConduitProps {
   isBusy: boolean;
   isDone: boolean;
   isError: boolean;
+  outcome?: SolverOutcomeDiagnostics["outcome"] | null;
   elapsedText: string;
   isRateLimitedBackoff?: boolean;
   reconnectingInfo?: {
@@ -69,6 +73,7 @@ export function SolverExecutionConduit({
   isBusy,
   isDone,
   isError,
+  outcome = null,
   elapsedText,
   isRateLimitedBackoff = false,
   reconnectingInfo = null,
@@ -79,11 +84,30 @@ export function SolverExecutionConduit({
 }: SolverExecutionConduitProps) {
   const prefersReducedMotion = useReducedMotion() ?? false;
 
+  const failedStageIdx = isError
+    ? outcome === "INPUT_ERROR"
+      ? 1
+      : outcome === "INFEASIBLE" || outcome === "TIME_LIMIT_EXHAUSTED"
+        ? 2
+        : Math.max(0, Math.min(SOLVER_CONDUIT_STAGES.length - 1, activeStageIdx))
+    : -1;
+
+  const errorStatusBadgeLabel =
+    outcome === "INPUT_ERROR"
+      ? "Pre-Solve Validation Failed"
+      : outcome === "INFEASIBLE"
+        ? "Infeasible Constraints"
+        : outcome === "TIME_LIMIT_EXHAUSTED"
+          ? "Solver Timed Out"
+          : "Run Failed";
+
+  const effectiveStageIdx = isError ? failedStageIdx : activeStageIdx;
+
   const progressRatio = isDone
     ? 1
-    : activeStageIdx <= 0
+    : effectiveStageIdx <= 0
       ? 0
-      : Math.min(1, activeStageIdx / (SOLVER_CONDUIT_STAGES.length - 1));
+      : Math.min(1, effectiveStageIdx / (SOLVER_CONDUIT_STAGES.length - 1));
 
   return (
     <section
@@ -133,15 +157,29 @@ export function SolverExecutionConduit({
               Reconnecting ({reconnectingInfo.attempt}/{reconnectingInfo.maxAttempts})
             </Badge>
           )}
+          {isError && (
+            <Badge tone="conflict" data-testid="solver-error-status-badge">
+              {errorStatusBadgeLabel}
+            </Badge>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           {headerActions}
           <span
             data-testid="solver-elapsed-pill"
-            className="font-mono-tabular tabular-nums-strict inline-flex items-center rounded-full border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 py-1 text-[12.5px] font-semibold text-[var(--ink-primary)]"
+            className={cn(
+              "font-mono-tabular tabular-nums-strict inline-flex items-center rounded-full border px-3 py-1 text-[12.5px] font-semibold",
+              isError
+                ? "border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] text-[var(--sem-conflict-ink)]"
+                : "border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]",
+            )}
           >
-            Elapsed {elapsedText}
+            {isError
+              ? `Stopped · ${elapsedText}`
+              : isDone
+                ? `Completed · ${elapsedText}`
+                : `Elapsed ${elapsedText}`}
           </span>
         </div>
       </div>
@@ -181,13 +219,19 @@ export function SolverExecutionConduit({
 
         <ol className="relative grid grid-cols-1 gap-2.5 sm:grid-cols-4">
           {SOLVER_CONDUIT_STAGES.map((stage, idx) => {
-            const isCompleted = isDone || (isBusy && activeStageIdx > idx);
+            const isCompleted =
+              isDone ||
+              (isBusy && activeStageIdx > idx) ||
+              (isError && failedStageIdx > idx);
             const isCurrent = isBusy && !isDone && activeStageIdx === idx;
-            const nodeState = isCompleted
-              ? "completed"
-              : isCurrent
-                ? "active"
-                : "pending";
+            const isFailed = isError && failedStageIdx === idx;
+            const nodeState = isFailed
+              ? "failed"
+              : isCompleted
+                ? "completed"
+                : isCurrent
+                  ? "active"
+                  : "pending";
 
             return (
               <li
@@ -195,21 +239,25 @@ export function SolverExecutionConduit({
                 data-state={nodeState}
                 className={cn(
                   "flex items-start gap-2.5 rounded-[var(--r-control)] border px-3 py-2.5 transition-colors sm:flex-col sm:items-center sm:text-center",
-                  isCompleted
-                    ? "border-[var(--sem-lab-border)] bg-[var(--sem-lab-bg)] text-[var(--sem-lab-ink)]"
-                    : isCurrent
-                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] shadow-xs"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
+                  isFailed
+                    ? "border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] text-[var(--sem-conflict-ink)]"
+                    : isCompleted
+                      ? "border-[var(--sem-lab-border)] bg-[var(--sem-lab-bg)] text-[var(--sem-lab-ink)]"
+                      : isCurrent
+                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] shadow-xs"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
                 )}
               >
                 <span
                   className={cn(
                     "relative z-[1] flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold",
-                    isCompleted
-                      ? "border-[var(--sem-lab-border)] bg-[var(--bg-surface)] text-[var(--sem-lab-ink)]"
-                      : isCurrent
-                        ? "border-[var(--accent-brand)] bg-[var(--bg-surface)] text-[var(--accent-brand)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--ink-muted)]",
+                    isFailed
+                      ? "border-[var(--sem-conflict-border)] bg-[var(--bg-surface)] text-[var(--sem-conflict-ink)]"
+                      : isCompleted
+                        ? "border-[var(--sem-lab-border)] bg-[var(--bg-surface)] text-[var(--sem-lab-ink)]"
+                        : isCurrent
+                          ? "border-[var(--accent-brand)] bg-[var(--bg-surface)] text-[var(--accent-brand)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--ink-muted)]",
                   )}
                 >
                   {isCurrent && !prefersReducedMotion && (
@@ -220,7 +268,9 @@ export function SolverExecutionConduit({
                       transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
                     />
                   )}
-                  {isCompleted ? (
+                  {isFailed ? (
+                    <XCircle size={17} weight="fill" aria-hidden="true" />
+                  ) : isCompleted ? (
                     <CheckCircle size={17} weight="fill" aria-hidden="true" />
                   ) : isCurrent ? (
                     <CircleNotch
@@ -237,13 +287,15 @@ export function SolverExecutionConduit({
                   <div
                     className={cn(
                       "text-[12.5px] leading-tight",
-                      isCurrent || isCompleted ? "font-semibold" : "font-medium",
+                      isFailed || isCurrent || isCompleted ? "font-semibold" : "font-medium",
                     )}
                   >
                     {stage.label}
                   </div>
                   <div className="text-[11px] leading-snug opacity-80">
-                    {stage.caption}
+                    {isFailed && outcome === "INPUT_ERROR"
+                      ? "Blocked by pre-solve validation"
+                      : stage.caption}
                   </div>
                 </div>
               </li>

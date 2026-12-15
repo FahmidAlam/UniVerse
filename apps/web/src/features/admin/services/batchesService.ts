@@ -392,13 +392,26 @@ export async function seedSectionsFromActiveRoutine(
   }
 
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    let insertedCount = 0;
     for (const item of toInsert) {
+      const exists = devPreviewSectionsStore.some(
+        (s) =>
+          s.batch.trim().toUpperCase() === item.batch.trim().toUpperCase() &&
+          s.section.trim().toUpperCase() === item.section.trim().toUpperCase(),
+      );
+      if (exists) continue;
       await createSectionPolicy(item, true);
+      insertedCount += 1;
     }
-    return { insertedCount: toInsert.length, skippedCount };
+    return {
+      insertedCount,
+      skippedCount: skippedCount + (toInsert.length - insertedCount),
+    };
   }
 
-  const { error } = await supabase.from("section_policies").insert(toInsert);
+  const { error } = await supabase
+    .from("section_policies")
+    .upsert(toInsert, { onConflict: "batch,section", ignoreDuplicates: true });
   if (error) {
     throw new Error(error.message);
   }

@@ -177,20 +177,32 @@ function isPhysicsCourse(code: string, dept: string | null = null): boolean {
   );
 }
 
+const ML_CONSECUTIVE_TITLE_RE = /\bmachine\s+learning\b/i;
+const ML_ABBREV_TITLE_RE = /(?<![A-Za-z])ML(?![A-Za-z])/;
+
+export function isMachineLearningTheoryTitle(title: string | null | undefined): boolean {
+  const text = (title ?? "").trim();
+  if (!text) return false;
+  return ML_CONSECUTIVE_TITLE_RE.test(text) || ML_ABBREV_TITLE_RE.test(text);
+}
+
 /**
  * Authoritative credit-to-weekly-class mapping mirrored 1:1 with
  * `engine/policy_constraints.py` and `engine/preflight.py`:
  * - Lab: 1.0 cr -> 1/wk, 1.5 cr -> 2/wk, 2.0 cr -> 3/wk
- * - Theory: 3.0 cr -> 2/wk; 2.0 cr -> 2/wk when consecutive (R13 default for CSE
- *   or explicit `consecutive_pair` exception such as ML), else 1/wk in 1-slot mode.
+ * - Theory: 3.0 cr -> 2/wk; 2.0 cr -> 2/wk when consecutive (R13 default for CSE,
+ *   Machine Learning (ML), or explicit `consecutive_pair` / `consecutiveTheoryCourseCodes`),
+ *   else 1/wk in 1-slot mode.
  */
 export function recommendedWeeklySessionsForCourse(params: {
   credit: number | null | undefined;
   classType: "theory" | "lab";
   deptCode?: string | null;
   code?: string | null;
+  title?: string | null;
   theorySlotMode?: CourseTheorySlotMode | null;
   lowCreditCseTheoryConsecutive?: boolean;
+  consecutiveTheoryCourseCodes?: readonly string[];
 }): number | null {
   const cr = params.credit;
   if (typeof cr !== "number" || !Number.isFinite(cr) || cr <= 0) return null;
@@ -208,8 +220,14 @@ export function recommendedWeeklySessionsForCourse(params: {
 
   if (Math.abs(cr - 3.0) < 1e-6) return 2;
   if (Math.abs(cr - 2.0) < 1e-6) {
+    const cleanCode = normalizeCourseCode(params.code ?? "");
+    const explicitConsec = (params.consecutiveTheoryCourseCodes ?? []).some(
+      (c) => normalizeCourseCode(c) === cleanCode && Boolean(cleanCode),
+    );
+    if (explicitConsec || isMachineLearningTheoryTitle(params.title)) {
+      return 2;
+    }
     const lowCreditConsec = params.lowCreditCseTheoryConsecutive !== false;
-    const cleanCode = (params.code ?? "").trim().toUpperCase();
     const cleanDept = (params.deptCode ?? "").trim().toUpperCase();
     const isCse = cleanCode.startsWith("CSE") || cleanDept === "CSE";
     return lowCreditConsec && isCse ? 2 : 1;

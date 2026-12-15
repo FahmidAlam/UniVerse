@@ -1,6 +1,9 @@
 ﻿import { isSupabaseConfigured, supabase } from "@/services/supabase";
 import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
-import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
+import {
+  fetchCatalogCourses,
+  type CatalogCourseRecord,
+} from "@/features/admin/services/coursesService";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
 import {
   computeDistributionSessions,
@@ -10,6 +13,8 @@ import {
 import {
   normalizeBatchLabel,
   normalizeDistributionSectionKey,
+  parseTheorySlotMode,
+  recommendedWeeklySessionsForCourse,
   resolveBoardRowIsService,
   type DistributionBoardRow,
 } from "@/features/routine/services/workbookCourseScanner";
@@ -690,6 +695,8 @@ function writeBoardToLocalStorage(snapshot: DistributionBoardSnapshot | null): v
   }
 }
 
+let inFlightBoardSave: Promise<DistributionBoardSnapshot> | null = null;
+
 export async function fetchDistributionBoardSnapshot(
   isDevPreview: boolean,
 ): Promise<DistributionBoardSnapshot | null> {
@@ -712,7 +719,10 @@ export async function fetchDistributionBoardSnapshot(
   }
 
   if (!data) {
-    return readBoardFromLocalStorage();
+    // Live table exists and is empty (e.g. after a clean DB reset): purge any
+    // stale localStorage snapshot so cleared test rows never resurface.
+    writeBoardToLocalStorage(null);
+    return null;
   }
 
   return {
@@ -733,84 +743,116 @@ export async function saveDistributionBoardSnapshot(
   input: SaveDistributionBoardInput,
   isDevPreview: boolean,
 ): Promise<DistributionBoardSnapshot> {
-  const now = new Date().toISOString();
-  const normalizedRows = normalizeBoardRows(input.rows);
-  const snapshot: DistributionBoardSnapshot = {
-    id: input.id?.trim() || `dist-board-${Date.now()}`,
-    sourceName: input.sourceName.trim() || "Course Distribution",
-    sourceHash: input.sourceHash ?? null,
-    sheetName: input.sheetName ?? null,
-    rowCount: normalizedRows.length,
-    rows: normalizedRows,
-    resolvedAt: input.resolvedAt ?? null,
-    updatedAt: now,
-  };
+  const executeSave = async (): Promise<DistributionBoardSnapshot> => {
+    const now = new Date().toISOString();
+    const normalizedRows = normalizeBoardRows(input.rows);
+    const snapshot: DistributionBoardSnapshot = {
+      id: input.id?.trim() || `dist-board-${Date.now()}`,
+      sourceName: input.sourceName.trim() || "Course Distribution",
+      sourceHash: input.sourceHash ?? null,
+      sheetName: input.sheetName ?? null,
+      rowCount: normalizedRows.length,
+      rows: normalizedRows,
+      resolvedAt: input.resolvedAt ?? null,
+      updatedAt: now,
+    };
 
-  if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    devPreviewDistributionBoard = snapshot;
-    writeBoardToLocalStorage(snapshot);
-    return snapshot;
-  }
-
-  const payload = {
-    source_name: snapshot.sourceName,
-    source_hash: snapshot.sourceHash,
-    sheet_name: snapshot.sheetName,
-    row_count: snapshot.rowCount,
-    rows: snapshot.rows,
-    resolved_at: snapshot.resolvedAt,
-    updated_at: now,
-  };
-
-  const { data: existingList, error: listErr } = await supabase
-    .from("timetable_distribution_boards")
-    .select("id")
-    .order("updated_at", { ascending: false })
-    .limit(1);
-
-  if (listErr) {
-    if (isMissingDistributionBoardTable(listErr)) {
+    if (isDevPreview || !isSupabaseConfigured || !supabase) {
+      devPreviewDistributionBoard = snapshot;
       writeBoardToLocalStorage(snapshot);
       return snapshot;
     }
-    throw new Error(listErr.message);
-  }
 
-  const existingId = existingList?.[0]?.id as string | undefined;
-  const query = existingId
-    ? supabase
-        .from("timetable_distribution_boards")
-        .update(payload)
-        .eq("id", existingId)
-        .select("id, source_name, source_hash, sheet_name, row_count, rows, resolved_at, updated_at")
-        .single()
-    : supabase
-        .from("timetable_distribution_boards")
-        .insert(payload)
-        .select("id, source_name, source_hash, sheet_name, row_count, rows, resolved_at, updated_at")
-        .single();
+    const payload = {
+      source_name: snapshot.sourceName,
+      source_hash: snapshot.sourceHash,
+      sheet_name: snapshot.sheetName,
+      row_count: snapshot.rowCount,
+      rows: snapshot.rows,
+      resolved_at: snapshot.resolvedAt,
+      updated_at: now,
+    };
 
-  const { data, error } = await query;
-  if (error) {
-    if (isMissingDistributionBoardTable(error)) {
-      writeBoardToLocalStorage(snapshot);
-      return snapshot;
+    const { data: existingList, error: listErr } = await supabase
+      .from("timetable_distribution_boards")
+      .select("id")
+      .order("updated_at", { ascending: false })
+      .limit(10);
+
+    if (listErr) {
+      if (isMissingDistributionBoardTable(listErr)) {
+        writeBoardToLocalStorage(snapshot);
+        return snapshot;
+      }
+      throw new Error(listErr.message);
     }
-    throw new Error(error.message);
-  }
 
-  const saved: DistributionBoardSnapshot = {
-    id: String(data.id),
-    sourceName: String(data.source_name ?? snapshot.sourceName),
-    sourceHash: typeof data.source_hash === "string" ? data.source_hash : null,
-    sheetName: typeof data.sheet_name === "string" ? data.sheet_name : null,
-    rowCount: Number(data.row_count ?? snapshot.rowCount),
-    rows: Array.isArray(data.rows) ? (data.rows as DistributionBoardRow[]) : snapshot.rows,
-    resolvedAt: typeof data.resolved_at === "string" ? data.resolved_at : null,
-    updatedAt: String(data.updated_at ?? now),
+    const existingIds = (existingList ?? [])
+      .map((row) => String((row as { id: unknown }).id ?? ""))
+      .filter(Boolean);
+    const existingId = existingIds[0];
+
+    const query = existingId
+      ? supabase
+          .from("timetable_distribution_boards")
+          .update(payload)
+          .eq("id", existingId)
+          .select("id, source_name, source_hash, sheet_name, row_count, rows, resolved_at, updated_at")
+          .single()
+      : supabase
+          .from("timetable_distribution_boards")
+          .insert(payload)
+          .select("id, source_name, source_hash, sheet_name, row_count, rows, resolved_at, updated_at")
+          .single();
+
+    const { data, error } = await query;
+    if (error) {
+      if (isMissingDistributionBoardTable(error)) {
+        writeBoardToLocalStorage(snapshot);
+        return snapshot;
+      }
+      throw new Error(error.message);
+    }
+
+    // Self-heal any legacy duplicate board rows so exactly one canonical row exists.
+    if (existingIds.length > 1) {
+      const duplicateIds = existingIds.slice(1);
+      await supabase
+        .from("timetable_distribution_boards")
+        .delete()
+        .in("id", duplicateIds);
+    }
+
+    const saved: DistributionBoardSnapshot = {
+      id: String(data.id),
+      sourceName: String(data.source_name ?? snapshot.sourceName),
+      sourceHash: typeof data.source_hash === "string" ? data.source_hash : null,
+      sheetName: typeof data.sheet_name === "string" ? data.sheet_name : null,
+      rowCount: Number(data.row_count ?? snapshot.rowCount),
+      rows: Array.isArray(data.rows)
+        ? normalizeBoardRows(data.rows as DistributionBoardRow[])
+        : snapshot.rows,
+      resolvedAt: typeof data.resolved_at === "string" ? data.resolved_at : null,
+      updatedAt: String(data.updated_at ?? now),
+    };
+    writeBoardToLocalStorage(saved);
+    return saved;
   };
-  writeBoardToLocalStorage(saved);
-  return saved;
+
+  // Serialize concurrent saves (e.g. rapid double-clicks) so two empty-table
+  // inserts can never race and create duplicate board snapshots.
+  const chained = (inFlightBoardSave ?? Promise.resolve(null)).then(
+    () => executeSave(),
+    () => executeSave(),
+  );
+  inFlightBoardSave = chained;
+  try {
+    return await chained;
+  } finally {
+    if (inFlightBoardSave === chained) {
+      inFlightBoardSave = null;
+    }
+  }
 }
 
 export async function clearDistributionBoardSnapshot(
@@ -829,6 +871,31 @@ export async function clearDistributionBoardSnapshot(
     .not("id", "is", null);
 
   if (error && !isMissingDistributionBoardTable(error)) {
+    throw new Error(error.message);
+  }
+}
+
+/**
+ * Cleanly clears both the saved Course Distribution Matrix snapshot (DB + localStorage)
+ * and all `timetable_course_eligibility` rows so a fresh semester workbook can be
+ * imported with zero stale test-data leakage.
+ */
+export async function resetCourseMatrixAndEligibility(
+  isDevPreview: boolean,
+): Promise<void> {
+  await clearDistributionBoardSnapshot(isDevPreview);
+
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    devPreviewEligibilityStore.length = 0;
+    return;
+  }
+
+  const { error } = await supabase
+    .from("timetable_course_eligibility")
+    .delete()
+    .not("id", "is", null);
+
+  if (error) {
     throw new Error(error.message);
   }
 }
@@ -1178,9 +1245,40 @@ export async function resolveDistributionPairingsToEligibility(
     };
   }
 
+  // Deduplicate by (acronym, course_code) before batch upsert so PostgreSQL
+  // never throws 21000 ("ON CONFLICT DO UPDATE command cannot affect row a second time").
+  const dedupedMap = new Map<string, ReturnType<typeof toEligibilityWritePayload>>();
+  for (const payload of payloads) {
+    const key = `${payload.acronym}::${payload.course_code}`;
+    const prev = dedupedMap.get(key);
+    if (!prev) {
+      dedupedMap.set(key, payload);
+    } else {
+      const mergedSections = normalizePreferredSections([
+        ...prev.preferred_sections,
+        ...payload.preferred_sections,
+      ]);
+      const mergedMode: SectionConstraintMode =
+        prev.section_constraint_mode === "required" ||
+        payload.section_constraint_mode === "required"
+          ? "required"
+          : prev.section_constraint_mode === "preferred" ||
+              payload.section_constraint_mode === "preferred"
+            ? "preferred"
+            : "none";
+      dedupedMap.set(key, {
+        ...prev,
+        ...payload,
+        preferred_sections: mergedSections,
+        section_constraint_mode: mergedSections.length > 0 ? mergedMode : "none",
+      });
+    }
+  }
+  const dedupedPayloads = Array.from(dedupedMap.values());
+
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
     const now = new Date().toISOString();
-    for (const payload of payloads) {
+    for (const payload of dedupedPayloads) {
       const idx = devPreviewEligibilityStore.findIndex(
         (r) =>
           r.acronym === payload.acronym && r.course_code === payload.course_code,
@@ -1210,23 +1308,23 @@ export async function resolveDistributionPairingsToEligibility(
 
   let { error: upsertError } = await supabase
     .from("timetable_course_eligibility")
-    .upsert(payloads, { onConflict: "acronym,course_code" });
+    .upsert(dedupedPayloads, { onConflict: "acronym,course_code" });
 
   if (
     upsertError &&
     isMissingSectionRulesColumns(upsertError) &&
-    payloads.every((payload) => !hasSectionRules(payload))
+    dedupedPayloads.every((payload) => !hasSectionRules(payload))
   ) {
     const legacyResult = await supabase
       .from("timetable_course_eligibility")
-      .upsert(payloads.map(legacyEligibilityPayload), {
+      .upsert(dedupedPayloads.map(legacyEligibilityPayload), {
         onConflict: "acronym,course_code",
       });
     upsertError = legacyResult.error;
   } else if (
     upsertError &&
     isMissingSectionRulesColumns(upsertError) &&
-    payloads.some(hasSectionRules)
+    dedupedPayloads.some(hasSectionRules)
   ) {
     throw new Error(SECTION_RULES_MIGRATION_NOTICE);
   }
@@ -1243,25 +1341,74 @@ export async function resolveDistributionPairingsToEligibility(
   };
 }
 
+export interface BoardRowsToOfferingOptions {
+  lowCreditCseTheoryConsecutive?: boolean;
+  catalogCourses?: readonly CatalogCourseRecord[];
+  consecutiveTheoryCourseCodes?: readonly string[];
+}
+
 /**
  * Converts persisted Course Matrix rows into canonical `CourseDistributionOfferingRow[]`
  * so Routine Generation can build an in-memory `.xlsx` directly from the saved
  * database matrix without re-uploading a spreadsheet.
+ *
+ * Enforces the committee credit-to-weekly-class rule over stale spreadsheet `Class/Week`
+ * numbers:
+ * - Theory: 3 cr -> 2/wk; 2 cr -> 1/wk (except ML / configured consecutive-pair -> 2/wk)
+ * - Lab: 1.5 cr -> 2/wk; 2 cr -> 3/wk; 1 cr -> 1/wk
  */
 export function boardRowsToOfferingRows(
   rows: readonly DistributionBoardRow[],
   weeksInTerm = 14,
+  options?: BoardRowsToOfferingOptions,
 ): CourseDistributionOfferingRow[] {
+  const catalogByCode = new Map<string, CatalogCourseRecord>();
+  for (const c of options?.catalogCourses ?? []) {
+    if (!c.is_active) continue;
+    const key = normalizeCourseCode(c.code);
+    if (key) catalogByCode.set(key, c);
+  }
+
+  const safeWeeks = Math.max(1, Math.round(weeksInTerm || 14));
+
   return rows
     .filter((r) => Boolean(normalizeCourseCode(r.courseCode)))
     .map((r) => {
       const code = normalizeCourseCode(r.courseCode);
-      const isLab = isLabCourseCode(code, r.courseTitle);
-      const derived = computeDistributionSessions(r.credit, weeksInTerm, isLab);
+      const cat = catalogByCode.get(code) ?? null;
+      const effectiveCredit = r.credit ?? cat?.credit ?? null;
+      const isLab =
+        cat?.class_type === "lab"
+          ? true
+          : cat?.class_type === "theory"
+            ? false
+            : isLabCourseCode(code, r.courseTitle, effectiveCredit);
+      const theorySlotMode =
+        cat?.theory_slot_mode && cat.theory_slot_mode !== "default"
+          ? cat.theory_slot_mode
+          : parseTheorySlotMode(cat?.notes);
+      const deptCode = r.conductingDept.trim().toUpperCase() || cat?.dept_code || "CSE";
+      const creditRulePerWeek = recommendedWeeklySessionsForCourse({
+        credit: effectiveCredit,
+        classType: isLab ? "lab" : "theory",
+        deptCode,
+        code,
+        title: r.courseTitle,
+        theorySlotMode,
+        lowCreditCseTheoryConsecutive: options?.lowCreditCseTheoryConsecutive,
+        consecutiveTheoryCourseCodes: options?.consecutiveTheoryCourseCodes,
+      });
+      const derived = computeDistributionSessions(effectiveCredit, safeWeeks, isLab, {
+        lowCreditCseTheoryConsecutive: options?.lowCreditCseTheoryConsecutive,
+        title: r.courseTitle,
+        theorySlotMode,
+      });
       const perWeek =
-        r.classesPerWeek !== null && r.classesPerWeek > 0
-          ? r.classesPerWeek
-          : derived.classesPerWeek;
+        creditRulePerWeek !== null
+          ? creditRulePerWeek
+          : r.classesPerWeek !== null && r.classesPerWeek > 0
+            ? r.classesPerWeek
+            : derived.classesPerWeek;
       const batch = normalizeBatchLabel(r.batch);
       const section = r.section.trim();
       const isService = resolveBoardRowIsService(batch, section, r.isService);
@@ -1272,15 +1419,15 @@ export function boardRowsToOfferingRows(
         isService,
         courseCode: code,
         courseTitle: r.courseTitle.trim() || code,
-        credit: r.credit,
+        credit: effectiveCredit,
         prerequisite: "",
-        conductingDept: r.conductingDept.trim().toUpperCase() || "CSE",
+        conductingDept: deptCode,
         students: r.students,
         teacher:
           r.teacherAcronyms.length > 0
             ? r.teacherAcronyms.join(" / ")
             : r.teacherRaw.trim(),
-        totalClasses: perWeek * Math.max(1, Math.round(weeksInTerm || 14)),
+        totalClasses: perWeek * safeWeeks,
         classDuration: 1.5,
         classesPerWeek: perWeek,
       };
@@ -1297,11 +1444,47 @@ export async function saveMatrixAndSyncEligibility(
   input: SaveDistributionBoardInput,
   existingRecords: readonly CourseEligibilityRecord[],
   isDevPreview: boolean,
+  options?: { replaceStaleEligibility?: boolean },
 ): Promise<{
   snapshot: DistributionBoardSnapshot;
   resolution: ResolveDistributionResult;
+  removedStaleCount?: number;
 }> {
-  const plan = deriveDistributionEligibilityPlan(input.rows, existingRecords);
+  const replaceStale = Boolean(options?.replaceStaleEligibility);
+  let effectiveExisting = existingRecords;
+  let removedStaleCount = 0;
+
+  if (replaceStale) {
+    // Cleanly replace stale non-blocked eligibility rows before writing the new matrix
+    const blockedRecords = existingRecords.filter((r) => !r.is_eligible);
+    const staleIds = existingRecords
+      .filter((r) => r.is_eligible)
+      .map((r) => r.id);
+    if (staleIds.length > 0) {
+      if (isDevPreview || !isSupabaseConfigured || !supabase) {
+        const remaining = devPreviewEligibilityStore.filter(
+          (r) => !r.is_eligible,
+        );
+        devPreviewEligibilityStore.splice(
+          0,
+          devPreviewEligibilityStore.length,
+          ...remaining,
+        );
+      } else {
+        const { error: deleteErr } = await supabase
+          .from("timetable_course_eligibility")
+          .delete()
+          .eq("is_eligible", true);
+        if (deleteErr) {
+          throw new Error(deleteErr.message);
+        }
+      }
+      removedStaleCount = staleIds.length;
+    }
+    effectiveExisting = blockedRecords;
+  }
+
+  const plan = deriveDistributionEligibilityPlan(input.rows, effectiveExisting);
   const resolution = await resolveDistributionPairingsToEligibility(
     plan.pairings,
     isDevPreview,
@@ -1314,5 +1497,5 @@ export async function saveMatrixAndSyncEligibility(
     },
     isDevPreview,
   );
-  return { snapshot, resolution };
+  return { snapshot, resolution, removedStaleCount };
 }

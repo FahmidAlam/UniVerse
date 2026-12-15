@@ -392,6 +392,50 @@ export async function updateCatalogCourse(
   return normalizeCourseRow(data as unknown as Record<string, unknown>);
 }
 
+/**
+ * Idempotent save by normalized course code: updates the matching record if
+ * present (including recovery if a concurrent insert hits `23505` on the
+ * functional unique index `catalog_courses_code_uniq`), otherwise creates it.
+ */
+export async function upsertCatalogCourseByCode(
+  input: CatalogCourseWriteInput,
+  isDevPreview: boolean,
+  knownExistingId?: string | null,
+): Promise<CatalogCourseRecord> {
+  const payload = toCatalogCourseWritePayload(input);
+  if (knownExistingId) {
+    return updateCatalogCourse(knownExistingId, payload, isDevPreview);
+  }
+
+  const normalizedTarget = payload.code.trim().toUpperCase();
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    const existing = devPreviewCoursesStore.find(
+      (c) => c.code.trim().toUpperCase() === normalizedTarget,
+    );
+    if (existing) {
+      return updateCatalogCourse(existing.id, payload, true);
+    }
+    return createCatalogCourse(payload, true);
+  }
+
+  try {
+    return await createCatalogCourse(payload, false);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.toLowerCase().includes("already exists")) {
+      throw err;
+    }
+    const existingRes = await fetchCatalogCourses(false);
+    const match = existingRes.courses.find(
+      (c) => c.code.trim().toUpperCase() === normalizedTarget,
+    );
+    if (!match) {
+      throw err;
+    }
+    return updateCatalogCourse(match.id, payload, false);
+  }
+}
+
 export async function bulkSetCatalogCoursesActive(
   ids: readonly string[],
   isActive: boolean,
@@ -509,16 +553,45 @@ export async function seedCoursesFromActiveRoutine(
   }
 
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    let insertedCount = 0;
     for (const item of toInsert) {
+      const exists = devPreviewCoursesStore.some(
+        (c) => c.code.trim().toUpperCase() === item.code.trim().toUpperCase(),
+      );
+      if (exists) continue;
       await createCatalogCourse(item, true);
+      insertedCount += 1;
     }
-    return { insertedCount: toInsert.length, skippedCount };
+    return { insertedCount, skippedCount: skippedCount + (toInsert.length - insertedCount) };
   }
 
-  const { error } = await supabase.from("catalog_courses").insert(toInsert);
-  if (error) {
-    throw new Error(error.message);
+  // Re-check live catalog codes before inserting so rapid double-clicks are
+  // strictly idempotent against the functional unique index `catalog_courses_code_uniq`.
+  const liveRes = await fetchCatalogCourses(false);
+  const liveCodes = new Set(liveRes.courses.map((c) => c.code.trim().toUpperCase()));
+  const freshItems = toInsert.filter(
+    (item) => !liveCodes.has(item.code.trim().toUpperCase()),
+  );
+  if (freshItems.length === 0) {
+    return { insertedCount: 0, skippedCount: skippedCount + toInsert.length };
   }
 
-  return { insertedCount: toInsert.length, skippedCount };
+  let insertedCount = 0;
+  for (const item of freshItems) {
+    try {
+      await createCatalogCourse(item, false);
+      insertedCount += 1;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes("already exists")) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  return {
+    insertedCount,
+    skippedCount: skippedCount + (toInsert.length - insertedCount),
+  };
 }

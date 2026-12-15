@@ -322,6 +322,18 @@ def effective_low_credit_cse_theory_consecutive(cfg: dict[str, Any]) -> bool:
     return False
 
 
+_ML_CONSECUTIVE_TITLE_RE = re.compile(r"\bmachine\s+learning\b", re.IGNORECASE)
+_ML_ABBREV_TITLE_RE = re.compile(r"(?<![A-Za-z])ML(?![A-Za-z])")
+
+
+def is_machine_learning_theory_title(title: object) -> bool:
+    """Detect Machine Learning (ML) 2-credit theory offerings eligible for the committee consecutive-pair exception."""
+    text = str(title or "").strip()
+    if not text:
+        return False
+    return bool(_ML_CONSECUTIVE_TITLE_RE.search(text) or _ML_ABBREV_TITLE_RE.search(text))
+
+
 def resolve_course_theory_slot_mode(
     offering: dict[str, Any],
     cfg: dict[str, Any],
@@ -351,6 +363,18 @@ def resolve_course_theory_slot_mode(
             if nc:
                 explicit_codes.add(nc)
     if code and code in explicit_codes:
+        return "consecutive_pair"
+
+    # Committee rule: 2-credit Machine Learning (ML) theory defaults to 2 consecutive
+    # classes/week even when global 1-slot mode is active, unless explicitly overridden.
+    cr = offering.get("credit")
+    if (
+        not offering.get("is_lab")
+        and not offering.get("is_service")
+        and cr is not None
+        and abs(float(cr) - 2.0) < 1e-6
+        and is_machine_learning_theory_title(offering.get("title") or (cat.get("title") if isinstance(cat, dict) else ""))
+    ):
         return "consecutive_pair"
 
     return "default"
@@ -863,28 +887,69 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                         o["sessions_basis"] = "r13_single_slot_policy"
                         changed = True
                 elif (
-                    is_cse_course(code, dept)
-                    and credit is not None
+                    credit is not None
                     and abs(float(credit) - 3.0) < 1e-6
-                    and o.get("sessions_basis") == "fixed"
-                    and source_natural is not None
+                    and o.get("sessions_basis") != "classes_total"
                 ):
-                    if old_req != source_natural:
-                        o["required_sessions"] = source_natural
-                        o["sessions_basis"] = "classes_total"
+                    expected = 2
+                    if old_req != expected:
+                        msg = (
+                            f"{code} {o['cohort']}: Committee credit rule requires {expected} weekly classes "
+                            f"for 3.0-credit theory course (distribution had {old_req}/wk)."
+                        )
+                        warnings.append(msg)
+                        policy_warnings.append(
+                            make_conflict(
+                                rule="R13",
+                                code="r13_credit_count_override",
+                                entity_type="course",
+                                entity_id=code,
+                                message=msg,
+                                severity="warning",
+                                proven=True,
+                            )
+                        )
+                        o["required_sessions"] = expected
+                        o["sessions_basis"] = "r13_credit_policy"
                         changed = True
-        elif (not o.get("is_lab")) and (not o.get("is_service")):
+        elif o.get("sessions_basis") != "fixed":
+            credit = o.get("credit")
+            is_lab = bool(o.get("is_lab"))
+            is_service = bool(o.get("is_service"))
             old_req = int(o.get("required_sessions", 2))
-            if is_r13_consecutive_theory_offering(o, cfg):
-                if old_req != 2:
-                    o["required_sessions"] = 2
-                    o["sessions_basis"] = "r13_credit_policy"
+            if is_lab and credit is not None and o.get("sessions_basis") == "class_per_week":
+                cr = float(credit)
+                expected_lab: int | None = None
+                if abs(cr - 1.0) < 1e-6:
+                    expected_lab = 1
+                elif abs(cr - 1.5) < 1e-6:
+                    expected_lab = 2
+                elif abs(cr - 2.0) < 1e-6:
+                    expected_lab = 3
+                if expected_lab is not None and old_req != expected_lab:
+                    o["required_sessions"] = expected_lab
+                    o["sessions_basis"] = "r12_credit_policy"
                     changed = True
-            elif is_single_slot_two_credit_theory_offering(o, cfg):
-                if old_req != 1:
-                    o["required_sessions"] = 1
-                    o["sessions_basis"] = "r13_single_slot_policy"
-                    changed = True
+            elif (not is_lab) and (not is_service):
+                if is_r13_consecutive_theory_offering(o, cfg):
+                    if old_req != 2:
+                        o["required_sessions"] = 2
+                        o["sessions_basis"] = "r13_credit_policy"
+                        changed = True
+                elif is_single_slot_two_credit_theory_offering(o, cfg):
+                    if old_req != 1:
+                        o["required_sessions"] = 1
+                        o["sessions_basis"] = "r13_single_slot_policy"
+                        changed = True
+                elif (
+                    credit is not None
+                    and abs(float(credit) - 3.0) < 1e-6
+                    and o.get("sessions_basis") == "class_per_week"
+                ):
+                    if old_req != 2:
+                        o["required_sessions"] = 2
+                        o["sessions_basis"] = "r13_credit_policy"
+                        changed = True
 
     sessions = list(dataset.get("sessions") or [])
     if changed or courses_catalog:

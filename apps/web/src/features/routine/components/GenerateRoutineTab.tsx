@@ -293,8 +293,17 @@ export function GenerateRoutineTab({
       boardRowsToOfferingRows(
         savedMatrixQuery.data?.rows ?? [],
         baselineQuery.data?.settings?.weeks_in_term ?? 14,
+        {
+          lowCreditCseTheoryConsecutive: lowCreditConsecutive,
+          catalogCourses: catalogCoursesQuery.data?.courses ?? [],
+        },
       ),
-    [savedMatrixQuery.data?.rows, baselineQuery.data?.settings?.weeks_in_term],
+    [
+      savedMatrixQuery.data?.rows,
+      baselineQuery.data?.settings?.weeks_in_term,
+      catalogCoursesQuery.data?.courses,
+      lowCreditConsecutive,
+    ],
   );
 
   const hasCustomDraftRows =
@@ -1865,7 +1874,9 @@ export function GenerateRoutineTab({
           if (parts.length > 0) {
             toast.success(`${parts.join(" and ")} faculty`);
           }
-          void queryClient.invalidateQueries({ queryKey: ["admin-faculty"] });
+          void queryClient.invalidateQueries({
+            queryKey: ["admin-timetable-faculty"],
+          });
           void queryClient.invalidateQueries({
             queryKey: ["admin-engine-baseline-config"],
           });
@@ -2084,6 +2095,7 @@ export function GenerateRoutineTab({
           isBusy={isBusy}
           isDone={solverPhase === "done"}
           isError={solverPhase === "error"}
+          outcome={solverDiagnostics?.outcome ?? null}
           elapsedText={formatElapsedMs(elapsedMs)}
           isRateLimitedBackoff={isRateLimitedBackoff}
           reconnectingInfo={reconnectingInfo}

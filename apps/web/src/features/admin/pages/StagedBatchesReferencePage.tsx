@@ -207,12 +207,28 @@ export function ManageBatchesPage() {
         is_active: values.is_active,
         notes: values.notes ?? null,
       };
-      if (selectedId === "new" || !selectedSection) {
+      if (selectedId === "new" || !selectedId) {
         return createSectionPolicy(input, isDevPreview);
       }
-      return updateSectionPolicy(selectedSection.id, input, isDevPreview);
+      return updateSectionPolicy(selectedId, input, isDevPreview);
     },
     onSuccess: (saved) => {
+      queryClient.setQueryData<{ live: boolean; sections: SectionPolicyRecord[] }>(
+        ["admin-section-policies", isDevPreview],
+        (prev) => {
+          const list = prev?.sections ?? [];
+          const idx = list.findIndex((s) => s.id === saved.id);
+          const next =
+            idx === -1
+              ? [...list, saved].sort(
+                  (a, b) =>
+                    a.batch.localeCompare(b.batch, undefined, { numeric: true }) ||
+                    a.section.localeCompare(b.section),
+                )
+              : list.map((s, i) => (i === idx ? saved : s));
+          return { live: prev?.live ?? true, sections: next };
+        },
+      );
       void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
       void queryClient.invalidateQueries({
         queryKey: ["admin-engine-baseline-config"],
@@ -810,7 +826,10 @@ export function ManageBatchesPage() {
         detail={
           <form
             id="section-inspector-form"
-            onSubmit={handleSubmit((vals) => saveMutation.mutate(vals))}
+            onSubmit={handleSubmit((vals) => {
+              if (saveMutation.isPending) return;
+              saveMutation.mutate(vals);
+            })}
             className="flex flex-col gap-4"
             noValidate
           >
