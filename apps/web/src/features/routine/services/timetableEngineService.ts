@@ -132,6 +132,16 @@ const EngineSubmitSchema = z.object({
   job_id: z.string().min(1),
 });
 
+const SolverProgressDetailSchema = z
+  .object({
+    phase: z.string(),
+    label: z.string(),
+    online_floor: z.number().nullable().optional(),
+    online_current: z.number().nullable().optional(),
+    daytime_utilization_pct: z.number().nullable().optional(),
+  })
+  .passthrough();
+
 const EngineStatusSchema = z.object({
   job_id: z.string().min(1),
   state: z.enum([
@@ -143,6 +153,7 @@ const EngineStatusSchema = z.object({
     "failed",
   ]),
   progress: z.number().default(0),
+  progress_detail: SolverProgressDetailSchema.optional().nullable(),
   outcome: SolverOutcomeSchema.optional(),
   raw_status: z.string().optional(),
   termination_reason: z.string().optional(),

@@ -7,6 +7,7 @@ import { IntersectingRings } from "@/components/ui/IntersectingRings";
 import type {
   EngineJobState,
   SolverOutcomeDiagnostics,
+  SolverProgressDetail,
 } from "@/features/routine/types";
 import { SPRING_LAYOUT } from "@/shared/motion/tokens";
 import { cn } from "@/lib/utils";
@@ -54,6 +55,9 @@ export interface SolverExecutionConduitProps {
   isError: boolean;
   outcome?: SolverOutcomeDiagnostics["outcome"] | null;
   elapsedText: string;
+  progress?: number;
+  progressDetail?: SolverProgressDetail | null;
+  timeLimitS?: number;
   isRateLimitedBackoff?: boolean;
   reconnectingInfo?: {
     attempt: number;
@@ -75,6 +79,9 @@ export function SolverExecutionConduit({
   isError,
   outcome = null,
   elapsedText,
+  progress = 0,
+  progressDetail = null,
+  timeLimitS,
   isRateLimitedBackoff = false,
   reconnectingInfo = null,
   headerActions,
@@ -108,6 +115,15 @@ export function SolverExecutionConduit({
     : effectiveStageIdx <= 0
       ? 0
       : Math.min(1, effectiveStageIdx / (SOLVER_CONDUIT_STAGES.length - 1));
+
+  const formattedBudget =
+    typeof timeLimitS === "number" && timeLimitS > 0
+      ? timeLimitS >= 60
+        ? `${Math.floor(timeLimitS / 60)}m${timeLimitS % 60 > 0 ? ` ${timeLimitS % 60}s` : ""}`
+        : `${timeLimitS}s`
+      : null;
+
+  const pctDisplay = Math.max(0, Math.min(100, Math.round(progress * 100)));
 
   return (
     <section
@@ -179,7 +195,9 @@ export function SolverExecutionConduit({
               ? `Stopped · ${elapsedText}`
               : isDone
                 ? `Completed · ${elapsedText}`
-                : `Elapsed ${elapsedText}`}
+                : formattedBudget
+                  ? `Elapsed ${elapsedText} / ${formattedBudget}`
+                  : `Elapsed ${elapsedText}`}
           </span>
         </div>
       </div>
@@ -303,6 +321,76 @@ export function SolverExecutionConduit({
           })}
         </ol>
       </div>
+
+      {/* Live CP-SAT Sub-Phase & Daytime Room Exhaustion Telemetry */}
+      {isBusy && !isDone && activeStageIdx === 2 && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="solver-live-telemetry"
+          className="space-y-2.5 rounded-[var(--r-control)] border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3.5 py-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <CircleNotch
+                size={14}
+                className={cn(
+                  "shrink-0 text-[var(--accent-brand)]",
+                  !prefersReducedMotion && "animate-spin",
+                )}
+                aria-hidden="true"
+              />
+              <span className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
+                {progressDetail?.label ??
+                  "Presolving hard constraints, tri-semester room pools & daily bounds…"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {typeof progressDetail?.daytime_utilization_pct === "number" && (
+                <Badge
+                  tone={
+                    progressDetail.daytime_utilization_pct >= 99.9
+                      ? "lab"
+                      : "theory"
+                  }
+                  mono
+                  data-testid="solver-live-utilization-badge"
+                >
+                  Daytime rooms {progressDetail.daytime_utilization_pct.toFixed(1)}%
+                </Badge>
+              )}
+              {typeof progressDetail?.online_floor === "number" && (
+                <Badge tone="neutral" mono data-testid="solver-live-online-badge">
+                  {typeof progressDetail.online_current === "number"
+                    ? `Online P8: ${progressDetail.online_current} (floor ${progressDetail.online_floor})`
+                    : `Online P8 floor: ${progressDetail.online_floor}`}
+                </Badge>
+              )}
+              <span className="font-mono-tabular text-[11.5px] font-semibold text-[var(--ink-secondary)]">
+                {pctDisplay}%
+              </span>
+            </div>
+          </div>
+
+          <div
+            aria-hidden="true"
+            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-subtle)]"
+          >
+            <motion.div
+              className="h-full origin-left rounded-full bg-[var(--accent-brand)]"
+              initial={false}
+              animate={{ scaleX: Math.max(0.06, Math.min(1, progress || 0.2)) }}
+              transition={prefersReducedMotion ? { duration: 0 } : SPRING_LAYOUT}
+            />
+          </div>
+
+          <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+            Phase 1 prioritizes 100% daytime CSE classroom &amp; lab exhaustion before
+            Phase 2 polishes 2–5 daily bounds and left/right packing. Exits early as
+            soon as optimal is proven.
+          </p>
+        </div>
+      )}
 
       {children}
     </section>

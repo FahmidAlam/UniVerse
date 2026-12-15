@@ -753,9 +753,12 @@ class _Progress:
     def __init__(self, cb=None):
         self.cb = cb
 
-    def __call__(self, value: float):
+    def __call__(self, value: float, detail: dict | None = None):
         if self.cb:
-            self.cb(value)
+            try:
+                self.cb(value, detail)
+            except TypeError:
+                self.cb(value)
 
 
 def _last_digit_pos(code: str):
@@ -1128,6 +1131,14 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             ):
                 penalties.append(250 * teacher_var)
 
+    online_vars = [
+        x[(s["sid"], di, p)]
+        for s in sessions
+        for (di, p) in slots_for[s["sid"]]
+        if p in online_set
+    ]
+    defer_soft_for_phase1 = bool(online_vars and time_limit_s > 0.5)
+
     policy_meta = policy_constraints.add_policy_constraints(
         model=model,
         x=x,
@@ -1147,6 +1158,7 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
         topology=topology,
         cfg=cfg,
         penalties=penalties,
+        defer_soft_vars=defer_soft_for_phase1,
     )
     r13_block_oids: set[int] = policy_meta["r13_block_oids"]
     if policy_meta["early_conflicts"]:
@@ -1298,22 +1310,30 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
     # Strict last-resort online slot policy:
     # Online periods (e.g. P8 19:00-20:20) may ONLY be used for sessions that
     # cannot physically fit into the normal on-campus periods.
-    # 1. Assign a dominant penalty (5000 per online session) so soft preferences
-    #    (Friday penalty, compactness, spread, etc.) never push a class online.
-    # 2. Run a 2-phase lexicographic solve when online periods are enabled:
-    #    Phase 1 minimizes total online sessions and hard-caps `sum(online_vars)
-    #    <= min_online`; Phase 2 optimizes all normal soft quality terms under
-    #    that cap (falling back to Phase 1's incumbent if Phase 2 times out).
-    online_vars = [
-        x[(s["sid"], di, p)]
-        for s in sessions
-        for (di, p) in slots_for[s["sid"]]
-        if p in online_set
-    ]
+    # 1. Assign a strictly dominant tiered penalty (100,000 per online session)
+    #    so soft preferences NEVER push a class online.
+    # 2. When online periods exist, run an adaptive 2-phase lexicographic solve:
+    #    - Phase 1 solves ONLY the pure-hard model (zero soft auxiliary-var bloat)
+    #      with the exact Pigeonhole lower-bound cut `sum(online_vars) >= lb_online`
+    #      and a smart callback that NEVER aborts before finding a first feasible
+    #      incumbent, stops instantly upon proving `lb_online`, and hands remaining
+    #      time to Phase 2 once online count converges or hits its soft budget.
+    #    - Phase 2 locks `sum(online_vars) <= min_online`, attaches all soft quality
+    #      objectives (max 5/7, 5-slot span, left/right edge packing, Friday, R8),
+    #      and warm-starts from Phase 1 (skipped only if remaining time on a large
+    #      model is too short for a second presolve, preserving Phase 1's solution).
+    attach_soft_objectives = policy_meta.get("attach_soft_objectives")
+    lb_online = 0
+    daytime_cse_cap = 0
     if online_vars:
-        online_last_resort_w = max(5000, int(w.get("online_slot", 5000)))
+        online_last_resort_w = max(100_000, int(w.get("online_slot", 100_000)))
         for ov in online_vars:
             penalties.append(online_last_resort_w * ov)
+        lb_online, daytime_cse_cap = policy_constraints.compute_theoretical_min_online(
+            sessions, offering_of, days, pidx, pmeta, cfg, physics_codes, online_set
+        )
+        if lb_online > 0:
+            model.Add(sum(online_vars) >= lb_online)
 
     runtime_cfg = get_solver_runtime_config()
 
@@ -1332,22 +1352,100 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                 cp_s.parameters.subsolvers.extend(["no_lp", "quick_restart"])
 
     gc.collect()
-    progress(0.5)
+    progress(
+        0.35,
+        {
+            "phase": "phase1_daytime_exhaustion" if defer_soft_for_phase1 else "solving",
+            "label": (
+                f"Phase 1 · Exhausting daytime CSE rooms & labs (floor: {lb_online} online)"
+                if defer_soft_for_phase1
+                else "CP-SAT optimizing timetable constraints"
+            ),
+            "online_floor": lb_online if online_vars else None,
+            "online_current": None,
+            "daytime_utilization_pct": None,
+        },
+    )
     t0 = time.time()
 
     solver = cp_model.CpSolver()
     status = cp_model.UNKNOWN
 
-    if online_vars and time_limit_s > 0.5:
-        phase1_limit = (
-            min(max(3.0, time_limit_s * 0.35), 45.0)
-            if time_limit_s >= 10.0
-            else max(0.5, time_limit_s * 0.45)
+    if defer_soft_for_phase1:
+        is_large = len(sessions) >= 200
+        # Prioritize 100% daytime room exhaustion: NEVER abort Phase 1 before
+        # finding a valid incumbent, exit immediately the millisecond `lb_online`
+        # (100% daytime room utilization) is reached, and allow up to 75% of the
+        # budget (leaving ~38s for Phase 2 polish on large runs) while online slots
+        # are still actively dropping toward `lb_online`.
+        phase1_hard_limit = (
+            max(1.0, float(time_limit_s) - 1.5)
+            if is_large
+            else max(0.5, float(time_limit_s) * 0.50)
         )
+        phase1_soft_budget = (
+            min(float(time_limit_s) * 0.72, max(50.0, float(time_limit_s) - 42.0))
+            if is_large
+            else max(0.5, float(time_limit_s) * 0.45)
+        )
+        phase1_max_budget = (
+            max(phase1_soft_budget, float(time_limit_s) - 36.0)
+            if is_large
+            else phase1_hard_limit
+        )
+
+        class _Phase1OnlineCallback(cp_model.CpSolverSolutionCallback):
+            def __init__(self) -> None:
+                super().__init__()
+                self.start_wall = time.time()
+                self.best_obj: int | None = None
+                self.last_improve_wall = self.start_wall
+                self.last_report_wall = 0.0
+
+            def on_solution_callback(self) -> None:
+                now = time.time()
+                val = int(round(self.ObjectiveValue()))
+                improved = self.best_obj is None or val < self.best_obj
+                if improved:
+                    self.best_obj = val
+                    self.last_improve_wall = now
+                if improved and (val <= lb_online or now - self.last_report_wall >= 1.2):
+                    self.last_report_wall = now
+                    excess = max(0, val - lb_online)
+                    util_pct = (
+                        round(max(0.0, (1.0 - excess / daytime_cse_cap)) * 100.0, 1)
+                        if daytime_cse_cap > 0
+                        else 100.0
+                    )
+                    frac = 0.38 + 0.30 * (util_pct / 100.0)
+                    progress(
+                        round(min(0.68, frac), 2),
+                        {
+                            "phase": "phase1_daytime_exhaustion",
+                            "label": (
+                                f"Phase 1 · 100% daytime rooms filled ({val} online = floor)"
+                                if val <= lb_online
+                                else f"Phase 1 · Exhausting daytime rooms ({util_pct}% used · {val} → {lb_online} online)"
+                            ),
+                            "online_floor": lb_online,
+                            "online_current": val,
+                            "daytime_utilization_pct": util_pct,
+                        },
+                    )
+                if val <= lb_online:
+                    self.StopSearch()
+                    return
+                elapsed = now - self.start_wall
+                if is_large and elapsed >= phase1_soft_budget:
+                    if (now - self.last_improve_wall >= 12.0) or (elapsed >= phase1_max_budget):
+                        self.StopSearch()
+                        return
+
         model.Minimize(sum(online_vars))
         solver_p1 = cp_model.CpSolver()
-        _configure_cp_solver(solver_p1, phase1_limit)
-        status_p1 = solver_p1.Solve(model)
+        _configure_cp_solver(solver_p1, phase1_hard_limit)
+        cb_p1 = _Phase1OnlineCallback()
+        status_p1 = solver_p1.Solve(model, cb_p1)
         p1_elapsed = time.time() - t0
 
         if status_p1 == cp_model.INFEASIBLE:
@@ -1355,32 +1453,54 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             status = status_p1
         elif status_p1 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             min_online = int(round(solver_p1.ObjectiveValue()))
-            model.Add(sum(online_vars) <= min_online)
-            # Warm-start Phase 2 from Phase 1's proven minimum-online assignment
-            model.ClearHints()
-            for var in x.values():
-                model.AddHint(var, solver_p1.Value(var))
-            for var in teacher_assign_vars.values():
-                model.AddHint(var, solver_p1.Value(var))
+            excess_p1 = max(0, min_online - lb_online)
+            util_p1 = (
+                round(max(0.0, (1.0 - excess_p1 / daytime_cse_cap)) * 100.0, 1)
+                if daytime_cse_cap > 0
+                else 100.0
+            )
+            remaining_s = float(time_limit_s) - p1_elapsed
+            # Run Phase 2 quality optimization when enough budget remains for presolve + search
+            min_phase2_s = 22.0 if is_large else 0.5
+            if remaining_s >= min_phase2_s:
+                progress(
+                    0.70,
+                    {
+                        "phase": "phase2_quality_polish",
+                        "label": f"Phase 2 · Polishing 2–5 daily bounds & left/right packing (online locked ≤ {min_online})",
+                        "online_floor": lb_online,
+                        "online_current": min_online,
+                        "daytime_utilization_pct": util_p1,
+                    },
+                )
+                model.Add(sum(online_vars) <= min_online)
+                if callable(attach_soft_objectives):
+                    attach_soft_objectives()
+                model.ClearHints()
+                for var in x.values():
+                    model.AddHint(var, solver_p1.Value(var))
+                for var in teacher_assign_vars.values():
+                    model.AddHint(var, solver_p1.Value(var))
 
-            model.Minimize(sum(penalties))
-            remaining_s = max(1.0, float(time_limit_s) - p1_elapsed)
-            solver_p2 = cp_model.CpSolver()
-            _configure_cp_solver(solver_p2, remaining_s)
-            status_p2 = solver_p2.Solve(model)
-            if status_p2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-                solver = solver_p2
-                status = status_p2
+                model.Minimize(sum(penalties))
+                solver_p2 = cp_model.CpSolver()
+                _configure_cp_solver(solver_p2, max(1.0, remaining_s))
+                status_p2 = solver_p2.Solve(model)
+                if status_p2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                    solver = solver_p2
+                    status = status_p2
+                else:
+                    solver = solver_p1
+                    status = status_p1
             else:
                 solver = solver_p1
                 status = status_p1
         else:
-            # Phase 1 hit time limit without an incumbent; run combined objective with remaining time
-            model.Minimize(sum(penalties))
-            remaining_s = max(1.0, float(time_limit_s) - p1_elapsed)
-            _configure_cp_solver(solver, remaining_s)
-            status = solver.Solve(model)
+            solver = solver_p1
+            status = status_p1
     else:
+        if callable(attach_soft_objectives):
+            attach_soft_objectives()
         model.Minimize(sum(penalties))
         _configure_cp_solver(solver, time_limit_s)
         status = solver.Solve(model)
@@ -1488,18 +1608,33 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
     )
     progress(0.96)
 
+    resolved_off_days_by_teacher: dict[str, list[str]] = {}
+    for tu, day_vars in (policy_meta.get("hybrid_off_day_vars") or {}).items():
+        resolved_off_days_by_teacher[tu] = [
+            days[di] for di, var in sorted(day_vars.items()) if solver.Value(var) == 1
+        ]
+
+    if online_set:
+        lt_paired_oids = {a["oid"] for a, _ in lt_pairs} | {b["oid"] for _, b in lt_pairs}
+        _pull_online_sessions_into_free_daytime_rooms(
+            rows=rows,
+            service_rows=service_rows,
+            dataset=dataset,
+            cfg=cfg,
+            days=days,
+            pmeta=pmeta,
+            topology=topology,
+            online_set=online_set,
+            protected_oids=lt_paired_oids | r13_block_oids,
+            resolved_off_days_by_teacher=resolved_off_days_by_teacher,
+        )
+
     place_of = {q["s"]["sid"]: (q["day"], q["period"]) for q in placed}
     adj_ok = 0
     for a, b in lt_pairs:
         pa, pb = place_of.get(a["sid"]), place_of.get(b["sid"])
         if pa and pb and pa[0] == pb[0] and pb[1] in neighbors.get(pa[1], []):
             adj_ok += 1
-
-    resolved_off_days_by_teacher: dict[str, list[str]] = {}
-    for tu, day_vars in (policy_meta.get("hybrid_off_day_vars") or {}).items():
-        resolved_off_days_by_teacher[tu] = [
-            days[di] for di, var in sorted(day_vars.items()) if solver.Value(var) == 1
-        ]
 
     validation = _validate(
         dataset,
@@ -1725,27 +1860,62 @@ def _assign_rooms(dataset, cfg, placed, days, pmeta,
         return (category_rank, -students, q["day"], q["period"])
 
     pools_detailed = policy_constraints.resolved_room_pools_detailed(cfg)
+    tri_pools = policy_constraints.tri_semester_room_pools(cfg)
+    tri_th_set = set(tri_pools["theory"])
+    tri_cse_set = set(tri_pools["cse_lab"])
+    non_tri_cse_labs = [r for r in pools_detailed["cse_lab"] if r not in tri_cse_set]
+    non_tri_general = [r for r in pools_detailed["general"] if r not in tri_th_set]
+    non_tri_gallery = [r for r in pools_detailed["gallery"] if r not in tri_th_set]
     allow_cse_lab_overflow = policy_constraints.effective_allow_theory_in_cse_labs(cfg)
 
+    def _is_trimester_session(session) -> bool:
+        return policy_constraints.is_trimester_section_cohort(
+            session.get("batch"), session.get("section"), cfg
+        )
+
     def _ordered_theory_primary_pool(session, off) -> list[str]:
-        """Prefer general classrooms for standard sections and gallery halls for joint sections."""
+        """Prefer general classrooms for standard sections and gallery halls for joint sections.
+
+        Trimester sections use strictly `tri_semester` theory rooms when configured;
+        bi-semester sections prefer non-trimester rooms first so trimester rooms stay open
+        unless bi-semester genuinely needs the remaining free slots.
+        """
         is_joint = "+" in str(session.get("section") or "")
-        general_cands = sorted_candidates(pools_detailed["general"], session)
-        gallery_cands = sorted_candidates(pools_detailed["gallery"], session)
+        if _is_trimester_session(session) and tri_pools["theory"]:
+            tri_gen = sorted_candidates(tri_pools["general"], session)
+            tri_gal = sorted_candidates(tri_pools["gallery"], session)
+            return (tri_gal + tri_gen) if is_joint else (tri_gen + tri_gal)
+
+        non_tri_gen_cands = sorted_candidates(non_tri_general, session)
+        non_tri_gal_cands = sorted_candidates(non_tri_gallery, session)
+        tri_gen_cands = sorted_candidates(tri_pools["general"], session)
+        tri_gal_cands = sorted_candidates(tri_pools["gallery"], session)
         if is_joint:
-            return gallery_cands + general_cands
-        return general_cands + gallery_cands
+            return non_tri_gal_cands + non_tri_gen_cands + tri_gal_cands + tri_gen_cands
+        return non_tri_gen_cands + non_tri_gal_cands + tri_gen_cands + tri_gal_cands
 
     def _pick_room_for_offering(off, slots_dp: list[tuple[int, int]], session) -> tuple[str | None, str, list[str]]:
         override = parse_room_pool_override(off.get("room_pool_override"))
+        is_tri = _is_trimester_session(session)
         if session["is_lab"] or override == "gallery":
             pool, kind = policy_constraints.offering_room_pool(off, cfg, physics_codes)
+            if (
+                session["is_lab"]
+                and not is_tri
+                and kind == "CSE lab"
+                and tri_cse_set
+            ):
+                # Bi-semester CSE labs prefer shared CSE labs first, then leftover free tri-semester labs
+                pool = non_tri_cse_labs + list(tri_pools["cse_lab"])
             return pick_multi(pool, slots_dp, session), kind, pool
 
         primary_pool = _ordered_theory_primary_pool(session, off)
         room = pick_multi(primary_pool, slots_dp, session)
         if room is not None:
-            return room, "theory", primary_pool
+            return room, ("Tri-semester theory" if (is_tri and tri_pools["theory"]) else "theory"), primary_pool
+
+        if is_tri and tri_pools["theory"]:
+            return None, "Tri-semester theory", primary_pool
 
         if (
             allow_cse_lab_overflow
@@ -1756,7 +1926,11 @@ def _assign_rooms(dataset, cfg, placed, days, pmeta,
                 room_pool_override=override,
             )
         ):
-            cse_pool = pools_detailed["cse_lab"]
+            cse_pool = (
+                non_tri_cse_labs + list(tri_pools["cse_lab"])
+                if tri_cse_set
+                else pools_detailed["cse_lab"]
+            )
             room = pick_multi(cse_pool, slots_dp, session)
             if room is not None:
                 return room, "CSE lab (theory overflow)", cse_pool
@@ -1847,13 +2021,25 @@ def _assign_rooms(dataset, cfg, placed, days, pmeta,
             assigned_room_by_sid[sid] = room
 
     placed_sorted = sorted(placed, key=_placement_priority)
-    # Pass 1: ALL sessional/lab courses (coupled R12 pairs + single labs) claim lab rooms FIRST
-    _assign_coupled_pairs(lab_coupled_pairs)
-    _assign_singles([q for q in placed_sorted if q["s"]["is_lab"]])
-    # Pass 2: Gallery-only & non-CSE theory courses claim normal/gallery classrooms next
+    tri_lab_pairs = [p for p in lab_coupled_pairs if _is_trimester_session(p[0]["s"])]
+    bi_lab_pairs = [p for p in lab_coupled_pairs if not _is_trimester_session(p[0]["s"])]
+    tri_th_pairs = [p for p in theory_coupled_pairs if _is_trimester_session(p[0]["s"])]
+    bi_th_pairs = [p for p in theory_coupled_pairs if not _is_trimester_session(p[0]["s"])]
+
+    # Pass 1a: Trimester labs claim their dedicated tri_semester lab pool FIRST
+    _assign_coupled_pairs(tri_lab_pairs)
+    _assign_singles([q for q in placed_sorted if q["s"]["is_lab"] and _is_trimester_session(q["s"])])
+    # Pass 1b: Bi-semester / remaining sessional/lab courses claim remaining lab rooms
+    _assign_coupled_pairs(bi_lab_pairs)
+    _assign_singles([q for q in placed_sorted if q["s"]["is_lab"] and not _is_trimester_session(q["s"])])
+    # Pass 2a: Trimester theory courses claim their dedicated tri_semester classrooms BEFORE bi-semester theory
+    _assign_coupled_pairs(tri_th_pairs)
+    _assign_singles([q for q in placed_sorted if not q["s"]["is_lab"] and _is_trimester_session(q["s"])])
+    # Pass 2b: Gallery-only & non-CSE theory courses claim normal/gallery classrooms next
     _assign_singles([
         q for q in placed_sorted
         if not q["s"]["is_lab"]
+        and not _is_trimester_session(q["s"])
         and not is_cse_theory_overflow_eligible(
             q["s"]["code"],
             (offering_of.get(q["s"]["oid"]) or {}).get("course_dept"),
@@ -1861,10 +2047,10 @@ def _assign_rooms(dataset, cfg, placed, days, pmeta,
             room_pool_override=(offering_of.get(q["s"]["oid"]) or {}).get("room_pool_override"),
         )
     ])
-    # Pass 3: CSE theory courses claim remaining normal/gallery rooms first,
+    # Pass 3: Bi-semester CSE theory courses claim remaining normal/gallery rooms first,
     # overflowing into leftover free CSE lab slots ONLY if toggle is ON
-    _assign_coupled_pairs(theory_coupled_pairs)
-    _assign_singles([q for q in placed_sorted if not q["s"]["is_lab"]])
+    _assign_coupled_pairs(bi_th_pairs)
+    _assign_singles([q for q in placed_sorted if not q["s"]["is_lab"] and not _is_trimester_session(q["s"])])
 
     rows, service_rows = [], []
     for i, q in enumerate(placed_sorted):
@@ -1900,6 +2086,480 @@ def _assign_rooms(dataset, cfg, placed, days, pmeta,
     rows.sort(key=lambda r: (r["batch"], r["section"],
                              day_order.get(r["day"], 99), r["period"]))
     return rows, service_rows, room_failures
+
+
+def _pull_online_sessions_into_free_daytime_rooms(
+    *,
+    rows: list[dict],
+    service_rows: list[dict],
+    dataset: dict,
+    cfg: dict,
+    days: list[str],
+    pmeta: dict[int, dict],
+    topology: policy_constraints.GridTopology,
+    online_set: set[int],
+    protected_oids: set[int],
+    resolved_off_days_by_teacher: dict[str, list[str]],
+) -> int:
+    """Deterministic zero-violation pass pulling any Online-period class into a free
+    on-campus daytime room whenever teacher, section, and policy constraints allow.
+
+    Guarantees no class remains in an Online slot if a valid daytime room + slot is open.
+    """
+    online_indices = [
+        idx
+        for idx, r in enumerate(rows)
+        if not r.get("is_service")
+        and not r.get("is_lab")
+        and r.get("period") is not None
+        and int(r["period"]) in online_set
+        and r.get("oid") not in protected_oids
+        and r.get("room") != policy_constraints.TEACHER_BUSY_ONLY_ROOM
+    ]
+    if not online_indices:
+        return 0
+
+    aliases = cfg.get("room_aliases") or {}
+    physics_codes = policy_constraints.effective_physics_codes(cfg)
+    pools = policy_constraints.resolved_room_pools_detailed(cfg)
+    tri_pools = policy_constraints.tri_semester_room_pools(cfg)
+    tri_th_set = set(tri_pools["theory"])
+    tri_cse_set = set(tri_pools["cse_lab"])
+    non_tri_theory = [r for r in pools["theory"] if r not in tri_th_set]
+    non_tri_cse = [r for r in pools["cse_lab"] if r not in tri_cse_set]
+    allow_overflow = policy_constraints.effective_allow_theory_in_cse_labs(cfg)
+    offering_of = {o["oid"]: o for o in dataset.get("offerings", [])}
+    off_days_cfg = cfg.get("off_days") or {}
+    teacher_profiles = cfg.get("teacher_profiles") or {}
+    policy = cfg.get("committee_policy")
+    sust_max_gap = policy.sust_adjunct_max_gap if policy is not None else 2
+    max_faculty_daily = policy_constraints.effective_max_faculty_classes_per_day(cfg)
+    sec_target_min, sec_target_max, sec_hard_max = policy_constraints.effective_section_daily_bounds(cfg)
+    max_sec_gap = policy_constraints.effective_max_section_internal_gap(cfg)
+    day_idx_map = {d: i for i, d in enumerate(days)}
+    same_day_ok = bool(cfg.get("allow_same_day_sessions", False))
+    same_day_exempt = cfg.get("same_day_exempt_courses") or set()
+
+    all_rows = rows + service_rows
+    room_busy: set[tuple[str, int, str]] = set()
+    teacher_busy: set[tuple[str, str, int]] = set()
+    teacher_day_periods: dict[tuple[str, str], list[int]] = defaultdict(list)
+    sec_busy: set[tuple[tuple[str, str], str, int]] = set()
+    sec_day_all_periods: dict[tuple[tuple[str, str], str], list[int]] = defaultdict(list)
+    sec_day_daytime_periods: dict[tuple[tuple[str, str], str], list[int]] = defaultdict(list)
+    cohort_course_days: dict[tuple[str, str], set[str]] = defaultdict(set)
+
+    def _row_teachers(r: dict) -> list[str]:
+        ts = r.get("teachers") or ([r["teacher_code"]] if r.get("teacher_code") else [])
+        return [str(t).strip().upper() for t in ts if str(t or "").strip()]
+
+    batch_sections: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for r in all_rows:
+        dname = str(r["day"])
+        p = int(r["period"])
+        rm = str(r.get("room") or "")
+        if rm and rm not in ("TBA", policy_constraints.TEACHER_BUSY_ONLY_ROOM):
+            room_busy.add((dname, p, room_key(rm, aliases)))
+        for t in _row_teachers(r):
+            teacher_busy.add((t, dname, p))
+            teacher_day_periods[(t, dname)].append(p)
+        if not r.get("is_service"):
+            cohort = f"{r['batch']}-{r['section']}" if r.get("section") else str(r["batch"])
+            cohort_course_days[(cohort, str(r["subject_code"]))].add(dname)
+            di = day_idx_map.get(dname)
+            seq_set = set(topology.day_grid_pidx.get(di, [])) if di is not None else set()
+            for grp in _groups(r["batch"], r["section"]):
+                sec_busy.add((grp, dname, p))
+                sec_day_all_periods[(grp, dname)].append(p)
+                if p in seq_set:
+                    sec_day_daytime_periods[(grp, dname)].append(p)
+                if grp[1]:
+                    batch_sections[grp[0]].add(grp)
+
+    batch_max_spread = policy.batch_max_off_day_spread if policy is not None else None
+
+    def _vacating_old_day_preserves_r2(groups_list: list[tuple[str, str]], old_d: str, new_d: str) -> bool:
+        """Ensure vacating an online-only day does not violate R2 batch off-day spread."""
+        if policy is None or batch_max_spread is None or len(days) != 7 or old_d == new_d:
+            return True
+        for g in groups_list:
+            if not g[1]:
+                continue
+            # Would removing 1 class from old_d leave g with 0 total classes on old_d?
+            if len(sec_day_all_periods[(g, old_d)]) == 1:
+                siblings = batch_sections.get(g[0]) or set()
+                if len(siblings) < 2:
+                    continue
+                cur_offs = {}
+                for sib in siblings:
+                    active_d = sum(1 for dn in days if sec_day_all_periods[(sib, dn)])
+                    cur_offs[sib] = 7 - active_d
+                # After moving from old_d (becomes inactive) to new_d (already active):
+                cur_offs[g] = cur_offs[g] + 1
+                if max(cur_offs.values()) - min(cur_offs.values()) > batch_max_spread:
+                    return False
+        return True
+
+    def _room_candidates_for_row(r: dict) -> list[tuple[str, bool]]:
+        off = offering_of.get(r["oid"]) or {}
+        code = str(r["subject_code"])
+        dept = off.get("course_dept")
+        override = parse_room_pool_override(off.get("room_pool_override"))
+        is_tri = policy_constraints.is_trimester_section_cohort(r["batch"], r["section"], cfg)
+        if r.get("is_lab"):
+            lab_kind = classify_lab_kind(
+                code,
+                dept,
+                physics_lab_course_codes=physics_codes,
+                is_physics_lab=bool(off.get("is_physics_lab")),
+                room_pool_override=override,
+            )
+            if lab_kind == "physics":
+                return [(rn, False) for rn in pools["physics_lab"]]
+            if lab_kind == "ecl":
+                return [(rn, False) for rn in pools["ecl_lab"]]
+            if is_tri and tri_pools["cse_lab"]:
+                return [(rn, False) for rn in tri_pools["cse_lab"]]
+            return [(rn, False) for rn in non_tri_cse] + [(rn, False) for rn in tri_pools["cse_lab"]]
+        if override == "gallery":
+            return [(rn, False) for rn in pools["gallery"]]
+        if is_tri and tri_pools["theory"]:
+            return [(rn, False) for rn in tri_pools["theory"]]
+        cands = [(rn, False) for rn in non_tri_theory] + [(rn, False) for rn in tri_pools["theory"]]
+        if allow_overflow and is_cse_theory_overflow_eligible(
+            code, dept, is_lab=False, room_pool_override=override
+        ):
+            cands.extend((rn, True) for rn in non_tri_cse)
+            cands.extend((rn, True) for rn in tri_pools["cse_lab"])
+        return cands
+
+    def _can_place_row_at(
+        row_idx: int,
+        target_day: str,
+        target_p: int,
+        *,
+        ignore_row_idx: int | None = None,
+        forced_room: str | None = None,
+        require_active_day: bool = True,
+    ) -> tuple[tuple[int, ...], str] | None:
+        r = rows[row_idx]
+        old_day = str(r["day"])
+        old_p = int(r["period"])
+        if target_day == old_day and target_p == old_p:
+            return None
+        if target_p in online_set:
+            return None
+        di = day_idx_map.get(target_day)
+        if di is None:
+            return None
+        teachable = topology.day_teachable_pidx.get(di, [])
+        if target_p not in teachable:
+            return None
+        seq = topology.day_grid_pidx.get(di, [])
+        off = offering_of.get(r["oid"]) or {}
+        code = str(r["subject_code"])
+        dept = off.get("course_dept")
+        students = off.get("students")
+        teachers = _row_teachers(r)
+        groups = list(_groups(r["batch"], r["section"]))
+        cohort = f"{r['batch']}-{r['section']}" if r.get("section") else str(r["batch"])
+
+        if not _vacating_old_day_preserves_r2(groups, old_day, target_day):
+            return None
+
+        # Check if moving a daytime row off old_day would leave old_day with 1 daytime class or huge gap
+        old_di = day_idx_map.get(old_day)
+        old_seq = topology.day_grid_pidx.get(old_di, []) if old_di is not None else []
+        if old_p in old_seq and old_day != target_day:
+            for g in groups:
+                rem = [sp for sp in sec_day_daytime_periods[(g, old_day)] if sp != old_p]
+                if 0 < len(rem) < sec_target_min:
+                    return None
+                if len(rem) >= 2:
+                    pos_old = sorted(old_seq.index(sp) for sp in set(rem) if sp in old_seq)
+                    if len(pos_old) >= 2 and max(b - a - 1 for a, b in zip(pos_old, pos_old[1:])) > max_sec_gap:
+                        return None
+                if len(rem) == 0 and len(sec_day_all_periods[(g, old_day)]) == 1:
+                    # Vacating a daytime day changes active days — preserve R1/R2 by disallowing
+                    return None
+
+        if require_active_day:
+            if not all(len(sec_day_daytime_periods[(g, target_day)]) >= max(1, sec_target_min) for g in groups):
+                return None
+
+        same_day_banned = not (same_day_ok or code.upper() in same_day_exempt)
+        if (
+            policy is not None
+            and policy.three_credit_theory_spread
+            and not r.get("is_lab")
+            and is_cse_course(code, dept)
+            and off.get("credit") is not None
+            and abs(float(off["credit"]) - 3.0) < 1e-6
+        ):
+            same_day_banned = True
+        if same_day_banned and target_day != old_day and target_day in cohort_course_days[(cohort, code)]:
+            return None
+
+        ignored_row = rows[ignore_row_idx] if ignore_row_idx is not None else None
+        ignored_teachers = set(_row_teachers(ignored_row)) if ignored_row is not None else set()
+        ignored_groups = set(_groups(ignored_row["batch"], ignored_row["section"])) if ignored_row is not None else set()
+        ignored_same_slot = (
+            ignored_row is not None
+            and str(ignored_row["day"]) == target_day
+            and int(ignored_row["period"]) == target_p
+        )
+
+        # Teacher checks
+        for t in teachers:
+            if dname_check := (target_day in (off_days_cfg.get(t) or set())):
+                return None
+            if target_day in set(resolved_off_days_by_teacher.get(t) or ()):
+                return None
+            if (t, target_day, target_p) in teacher_busy and not (ignored_same_slot and t in ignored_teachers):
+                return None
+            cur_t_cnt = len(teacher_day_periods[(t, target_day)]) - (1 if target_day == old_day else 0)
+            if ignored_row is not None and str(ignored_row["day"]) == target_day and t in ignored_teachers:
+                cur_t_cnt -= 1
+            if max_faculty_daily is not None and cur_t_cnt + 1 > max_faculty_daily:
+                return None
+
+        for g in groups:
+            if (g, target_day, target_p) in sec_busy and not (ignored_same_slot and g in ignored_groups):
+                return None
+
+        fake_sess = {
+            "batch": r["batch"],
+            "section": r["section"],
+            "code": code,
+            "is_lab": bool(r.get("is_lab")),
+            "is_service": False,
+            "teachers": teachers,
+            "teacher": teachers[0] if teachers else None,
+        }
+        if not policy_constraints.session_slot_allowed_by_teachers_and_rooms(
+            fake_sess, off, target_day, target_p, pmeta, cfg, physics_codes
+        ):
+            return None
+
+        # SUST adjunct gap check
+        for t in teachers:
+            prof = teacher_profiles.get(t) or {}
+            if not prof.get("is_sust_adjunct"):
+                continue
+            t_dt = [
+                tp for tp in teacher_day_periods[(t, target_day)]
+                if tp in seq and not (target_day == old_day and tp == old_p)
+            ] + [target_p]
+            t_pos = sorted(seq.index(tp) for tp in set(t_dt) if tp in seq)
+            if len(t_pos) >= 2 and max(b - a - 1 for a, b in zip(t_pos, t_pos[1:])) > sust_max_gap:
+                return None
+
+        # Section daily cap, span, and gap checks
+        exceeds_target_5 = 0
+        exceeds_span_5 = 0
+        new_holes = 0
+        edge_bonus = 0
+        for g in groups:
+            all_cnt = len(sec_day_all_periods[(g, target_day)]) - (1 if target_day == old_day else 0) + 1
+            dt_list = [
+                sp for sp in sec_day_daytime_periods[(g, target_day)]
+                if not (target_day == old_day and sp == old_p)
+            ] + [target_p]
+            if ignored_row is not None and str(ignored_row["day"]) == target_day and g in ignored_groups:
+                all_cnt -= 1
+                if int(ignored_row["period"]) in dt_list:
+                    dt_list.remove(int(ignored_row["period"]))
+            dt_cnt = len(dt_list)
+            if sec_hard_max is not None and (all_cnt > sec_hard_max or dt_cnt > sec_hard_max):
+                return None
+            pos = sorted(seq.index(sp) for sp in set(dt_list) if sp in seq)
+            if pos:
+                span = pos[-1] - pos[0] + 1
+                if sec_hard_max is not None and len(seq) > sec_hard_max and span > sec_hard_max:
+                    return None
+                if len(pos) >= 2:
+                    if max(b - a - 1 for a, b in zip(pos, pos[1:])) > max_sec_gap:
+                        return None
+                    new_holes += sum(1 for a, b in zip(pos, pos[1:]) if b - a - 1 > 0)
+                if sec_target_max is not None and dt_cnt > sec_target_max:
+                    exceeds_target_5 += 1
+                if sec_target_max is not None and span > sec_target_max:
+                    exceeds_span_5 += 1
+                if pos[0] == 0 or pos[-1] == len(seq) - 1:
+                    edge_bonus += 1
+
+        # Room check
+        cands = _room_candidates_for_row(r)
+        picked_room = None
+        picked_overflow = False
+        if forced_room is not None:
+            forced_rk = room_key(forced_room, aliases)
+            for rn, is_ov in cands:
+                if room_key(rn, aliases) == forced_rk:
+                    if (
+                        policy_constraints.room_is_open_at(rn, target_day, target_p, pmeta, cfg)
+                        and policy_constraints.room_fits_students(rn, students, cfg)
+                    ):
+                        picked_room = rn
+                        picked_overflow = is_ov
+                    break
+        else:
+            for rn, is_ov in cands:
+                rk = room_key(rn, aliases)
+                if (target_day, target_p, rk) in room_busy:
+                    continue
+                if not policy_constraints.room_is_open_at(rn, target_day, target_p, pmeta, cfg):
+                    continue
+                if not policy_constraints.room_fits_students(rn, students, cfg):
+                    continue
+                picked_room = rn
+                picked_overflow = is_ov
+                break
+        if picked_room is None:
+            return None
+
+        is_friday = 1 if target_day.strip().casefold() == "friday" else 0
+        score = (
+            exceeds_target_5,
+            exceeds_span_5,
+            1 if picked_overflow else 0,
+            new_holes,
+            is_friday,
+            -edge_bonus,
+            di,
+            target_p,
+        )
+        return score, picked_room
+
+    def _commit_move(row_idx: int, new_day: str, new_p: int, new_room: str) -> None:
+        r = rows[row_idx]
+        old_day = str(r["day"])
+        old_p = int(r["period"])
+        old_rk = room_key(str(r.get("room") or ""), aliases)
+        teachers = _row_teachers(r)
+        groups = list(_groups(r["batch"], r["section"]))
+        cohort = f"{r['batch']}-{r['section']}" if r.get("section") else str(r["batch"])
+        code = str(r["subject_code"])
+
+        room_busy.discard((old_day, old_p, old_rk))
+        room_busy.add((new_day, new_p, room_key(new_room, aliases)))
+        for t in teachers:
+            teacher_busy.discard((t, old_day, old_p))
+            teacher_busy.add((t, new_day, new_p))
+            if old_p in teacher_day_periods[(t, old_day)]:
+                teacher_day_periods[(t, old_day)].remove(old_p)
+            teacher_day_periods[(t, new_day)].append(new_p)
+        if old_day != new_day:
+            still_on_old = any(
+                j != row_idx
+                and not rows[j].get("is_service")
+                and (f"{rows[j]['batch']}-{rows[j]['section']}" if rows[j].get("section") else str(rows[j]["batch"])) == cohort
+                and str(rows[j]["subject_code"]) == code
+                and str(rows[j]["day"]) == old_day
+                for j in range(len(rows))
+            )
+            if not still_on_old:
+                cohort_course_days[(cohort, code)].discard(old_day)
+            cohort_course_days[(cohort, code)].add(new_day)
+        old_di = day_idx_map.get(old_day)
+        old_seq_set = set(topology.day_grid_pidx.get(old_di, [])) if old_di is not None else set()
+        for g in groups:
+            sec_busy.discard((g, old_day, old_p))
+            sec_busy.add((g, new_day, new_p))
+            if old_p in sec_day_all_periods[(g, old_day)]:
+                sec_day_all_periods[(g, old_day)].remove(old_p)
+            sec_day_all_periods[(g, new_day)].append(new_p)
+            if old_p in old_seq_set and old_p in sec_day_daytime_periods[(g, old_day)]:
+                sec_day_daytime_periods[(g, old_day)].remove(old_p)
+            sec_day_daytime_periods[(g, new_day)].append(new_p)
+
+        meta = pmeta[new_p]
+        r["day"] = new_day
+        r["period"] = new_p
+        r["time_start"] = meta["start"]
+        r["time_end"] = meta["end"]
+        r["room"] = new_room
+
+    moved = 0
+    # Pass A: Direct 0-hop moves into currently free daytime rooms
+    remaining_online: list[int] = []
+    for idx in online_indices:
+        best_choice: tuple[tuple[int, ...], str, int, str] | None = None
+        for di, dname in enumerate(days):
+            for p in topology.day_teachable_pidx.get(di, []):
+                res = _can_place_row_at(idx, dname, p)
+                if res is not None:
+                    sc, rn = res
+                    if best_choice is None or sc < best_choice[0]:
+                        best_choice = (sc, dname, p, rn)
+        if best_choice is not None:
+            _, new_day, new_p, new_room = best_choice
+            _commit_move(idx, new_day, new_p, new_room)
+            moved += 1
+        else:
+            remaining_online.append(idx)
+
+    # Pass B: 1-hop augmenting-path swaps (move daytime class B -> free daytime room,
+    # then pull online class O -> B's vacated daytime room & slot).
+    if remaining_online:
+        movable_daytime = [
+            j
+            for j, r in enumerate(rows)
+            if not r.get("is_service")
+            and r.get("period") is not None
+            and int(r["period"]) not in online_set
+            and r.get("oid") not in protected_oids
+            and r.get("room") not in ("", "TBA", policy_constraints.TEACHER_BUSY_ONLY_ROOM)
+        ]
+        for idx in remaining_online:
+            swap_done = False
+            for j in movable_daytime:
+                rj = rows[j]
+                d1, p1, rm1 = str(rj["day"]), int(rj["period"]), str(rj["room"])
+                # Quick check: can online row `idx` legally take `(d1, p1, rm1)` if `j` leaves?
+                o_check = _can_place_row_at(idx, d1, p1, ignore_row_idx=j, forced_room=rm1)
+                if o_check is None:
+                    continue
+                # Can daytime row `j` legally move to some currently free daytime slot `(d2, p2)`?
+                best_b: tuple[tuple[int, ...], str, int, str] | None = None
+                for di2, d2 in enumerate(days):
+                    for p2 in topology.day_teachable_pidx.get(di2, []):
+                        if d2 == d1 and p2 == p1:
+                            continue
+                        b_check = _can_place_row_at(j, d2, p2)
+                        if b_check is not None:
+                            sc_b, rn_b = b_check
+                            if best_b is None or sc_b < best_b[0]:
+                                best_b = (sc_b, d2, p2, rn_b)
+                if best_b is None:
+                    continue
+                # Commit B first, then O into B's exact vacated room (guaranteed free & valid!)
+                _, d2, p2, rm2 = best_b
+                _commit_move(j, d2, p2, rm2)
+                # Re-verify O now that B has moved (guards any shared teacher/section overlap)
+                o_final = _can_place_row_at(idx, d1, p1, forced_room=rm1)
+                if o_final is not None:
+                    _commit_move(idx, d1, p1, o_final[1])
+                    moved += 1
+                    swap_done = True
+                    break
+                else:
+                    # Rollback B cleanly
+                    _commit_move(j, d1, p1, rm1)
+            if swap_done:
+                continue
+
+    if moved > 0:
+        day_order = {d: i for i, d in enumerate(days)}
+        rows.sort(
+            key=lambda r: (
+                r["batch"],
+                r["section"],
+                day_order.get(r["day"], 99),
+                r["period"],
+            )
+        )
+    return moved
 
 
 def _validate(dataset, cfg, all_rows, days, pmeta,

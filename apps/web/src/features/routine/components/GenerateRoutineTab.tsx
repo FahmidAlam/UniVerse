@@ -161,6 +161,8 @@ export function GenerateRoutineTab({
     jobId,
     solverPhase,
     activeJobState,
+    progress,
+    progressDetail,
     elapsedMs,
     isRateLimitedBackoff,
     reconnectingInfo,
@@ -717,7 +719,8 @@ export function GenerateRoutineTab({
                 }
               : null,
           ),
-        onStatus: (st) => updateJobProgress(st.state, st.progress),
+        onStatus: (st) =>
+          updateJobProgress(st.state, st.progress, st.progress_detail ?? null),
       });
 
       completeSolve({
@@ -795,7 +798,11 @@ export function GenerateRoutineTab({
       }
 
       setPollingJob(targetId);
-      updateJobProgress(status.state, status.progress);
+      updateJobProgress(
+        status.state,
+        status.progress,
+        status.progress_detail ?? null,
+      );
       toast.message(`Reconnected to active Job ${targetId}`);
 
       const result = await runResilientJobPolling({
@@ -812,7 +819,8 @@ export function GenerateRoutineTab({
                 }
               : null,
           ),
-        onStatus: (st) => updateJobProgress(st.state, st.progress),
+        onStatus: (st) =>
+          updateJobProgress(st.state, st.progress, st.progress_detail ?? null),
       });
 
       completeSolve({
@@ -1442,19 +1450,56 @@ export function GenerateRoutineTab({
             </p>
           </div>
 
-          <div className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+          <div className="space-y-3 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <RulerSlider
               id="solver-time-limit-input"
               label="Solver Time Limit"
               unit="sec"
-              min={30}
-              max={300}
+              min={60}
+              max={360}
               step={15}
               majorEvery={4}
               value={timeLimitS}
               disabled={isBusy}
               onChange={setTimeLimitS}
             />
+            <div
+              role="group"
+              aria-label="Solver time budget presets"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {[
+                { sec: 90, label: "Quick · 90s" },
+                { sec: 180, label: "Balanced · 180s" },
+                { sec: 240, label: "Deep 100% · 240s" },
+                { sec: 360, label: "Max · 360s" },
+              ].map((preset) => {
+                const active = timeLimitS === preset.sec;
+                return (
+                  <button
+                    key={preset.sec}
+                    type="button"
+                    disabled={isBusy}
+                    data-testid={`solver-budget-preset-${preset.sec}`}
+                    aria-pressed={active}
+                    onClick={() => setTimeLimitS(preset.sec)}
+                    className={cn(
+                      "font-mono-tabular rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50",
+                      active
+                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11.5px] leading-snug text-[var(--ink-muted)]">
+              Higher budgets let Phase 1 exhaust 100% of daytime CSE rooms &amp; labs
+              before Phase 2 polishes 2–5 daily bounds and left/right packing. The
+              solver finishes early whenever optimal is reached.
+            </p>
           </div>
         </div>
 
@@ -2097,6 +2142,9 @@ export function GenerateRoutineTab({
           isError={solverPhase === "error"}
           outcome={solverDiagnostics?.outcome ?? null}
           elapsedText={formatElapsedMs(elapsedMs)}
+          progress={progress}
+          progressDetail={progressDetail}
+          timeLimitS={timeLimitS}
           isRateLimitedBackoff={isRateLimitedBackoff}
           reconnectingInfo={reconnectingInfo}
         >

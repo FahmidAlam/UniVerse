@@ -10,6 +10,7 @@ import type {
   RoutineMatrixLens,
   RoutineMatrixViewMode,
   SolverOutcomeDiagnostics,
+  SolverProgressDetail,
 } from "@/features/routine/types";
 
 const SESSION_JOB_KEY = "universe-active-solver-job";
@@ -61,6 +62,7 @@ interface RoutineOperationsState {
   solverPhase: SolverRunPhase;
   activeJobState: EngineJobState | null;
   progress: number;
+  progressDetail: SolverProgressDetail | null;
   startedAtMs: number | null;
   elapsedMs: number;
   isRateLimitedBackoff: boolean;
@@ -97,7 +99,11 @@ interface RoutineOperationsState {
   setProfileError: (error: string | null) => void;
   startSubmitting: () => void;
   setPollingJob: (jobId: string) => void;
-  updateJobProgress: (state: EngineJobState, progress: number) => void;
+  updateJobProgress: (
+    state: EngineJobState,
+    progress: number,
+    progressDetail?: SolverProgressDetail | null,
+  ) => void;
   setRateLimitedBackoff: (active: boolean) => void;
   setReconnectingInfo: (
     info: { attempt: number; maxAttempts: number; reason?: string } | null,
@@ -139,6 +145,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
   solverPhase: "idle",
   activeJobState: null,
   progress: 0,
+  progressDetail: null,
   startedAtMs: null,
   elapsedMs: 0,
   isRateLimitedBackoff: false,
@@ -195,6 +202,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       solverPhase: "idle",
       activeJobState: null,
       progress: 0,
+      progressDetail: null,
       startedAtMs: null,
       elapsedMs: 0,
       errorKind: null,
@@ -218,6 +226,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       solverPhase: "idle",
       activeJobState: null,
       progress: 0,
+      progressDetail: null,
       startedAtMs: null,
       elapsedMs: 0,
       errorKind: null,
@@ -252,6 +261,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       solverPhase: "submitting",
       activeJobState: "queued",
       progress: 0,
+      progressDetail: null,
       startedAtMs: Date.now(),
       elapsedMs: 0,
       isRateLimitedBackoff: false,
@@ -280,11 +290,13 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
     });
   },
 
-  updateJobProgress: (state, progress) =>
-    set({
+  updateJobProgress: (state, progress, progressDetail) =>
+    set((prev) => ({
       activeJobState: state,
       progress,
-    }),
+      progressDetail:
+        progressDetail !== undefined ? progressDetail : prev.progressDetail,
+    })),
 
   setRateLimitedBackoff: (active) => set({ isRateLimitedBackoff: active }),
 
@@ -307,6 +319,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       solverPhase: "done",
       activeJobState: "done",
       progress: 1,
+      progressDetail: null,
       isRateLimitedBackoff: false,
       reconnectingInfo: null,
       startedAtMs: null,
@@ -329,6 +342,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
     set({
       solverPhase: "error",
       activeJobState: "failed",
+      progressDetail: null,
       errorKind: kind,
       errorMessage: message,
       solverDiagnostics: diagnostics,
@@ -350,6 +364,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       solverPhase: "idle",
       activeJobState: null,
       progress: 0,
+      progressDetail: null,
       startedAtMs: null,
       elapsedMs: 0,
       isRateLimitedBackoff: false,

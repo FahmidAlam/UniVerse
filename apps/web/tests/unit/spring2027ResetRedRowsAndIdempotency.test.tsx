@@ -42,6 +42,7 @@ import {
   scanTeachersFromXlsxBytes,
 } from "@/features/routine/services/workbookFacultyScanner";
 import { SolverExecutionConduit } from "@/features/routine/components/SolverExecutionConduit";
+import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
 import { useRoutineOperationsStore } from "@/features/routine/store/routineOperationsStore";
 import { ManageCourseEligibilityPage } from "@/features/admin/pages/ManageCourseEligibilityPage";
 import type { RoutineRow } from "@/features/routine/types";
@@ -594,5 +595,88 @@ describe("Spring 2027 Red-Row Filtering, Credit Precedence, Clean Reset & Save I
     });
 
     await clearDistributionBoardSnapshot(true);
+  });
+
+  it("renders live daytime room exhaustion telemetry in SolverExecutionConduit and 100% daytime scorecard in SolverDiagnosticsPanel", () => {
+    const conduit = render(
+      <SolverExecutionConduit
+        activeStageIdx={2}
+        isBusy={true}
+        isDone={false}
+        isError={false}
+        elapsedText="01:12"
+        progress={0.68}
+        timeLimitS={240}
+        progressDetail={{
+          phase: "phase1_daytime_exhaustion",
+          label: "Phase 1 · 100% daytime rooms filled (13 online = floor)",
+          online_floor: 13,
+          online_current: 13,
+          daytime_utilization_pct: 100.0,
+        }}
+      />,
+    );
+
+    expect(conduit.container.querySelector('[data-testid="solver-elapsed-pill"]')?.textContent).toContain(
+      "Elapsed 01:12 / 4m",
+    );
+    expect(conduit.container.querySelector('[data-testid="solver-live-telemetry"]')?.textContent).toContain(
+      "Phase 1 · 100% daytime rooms filled",
+    );
+    expect(conduit.container.querySelector('[data-testid="solver-live-utilization-badge"]')?.textContent).toContain(
+      "Daytime rooms 100.0%",
+    );
+    expect(conduit.container.querySelector('[data-testid="solver-live-online-badge"]')?.textContent).toContain(
+      "Online P8: 13 (floor 13)",
+    );
+    conduit.unmount();
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const panel = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <SolverDiagnosticsPanel
+            diagnostics={{
+              outcome: "FEASIBLE",
+              raw_status: "FEASIBLE",
+              termination_reason: "feasible",
+              proven_infeasible: false,
+              conflicts: [],
+              soft_metrics: {
+                online_last_resort: {
+                  online_sessions: 13,
+                  theoretical_min_online: 13,
+                  excess_online_above_theoretical_min: 0,
+                  unused_daytime_cse_room_slots: 0,
+                },
+                section_daily_classes: {
+                  min_active_observed: 2,
+                  max_observed: 5,
+                  target_min: 2,
+                  target_max: 5,
+                  hard_cap: 6,
+                  days_below_target_min: 0,
+                  days_at_worst_case_six: 0,
+                  edge_anchored_pct: 94.5,
+                },
+              },
+            }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(panel.container.querySelector('[data-testid="scorecard-online-last-resort"]')?.textContent).toContain(
+      "13 online (floor 13)",
+    );
+    expect(panel.container.querySelector('[data-testid="scorecard-online-last-resort"]')?.textContent).toContain(
+      "100% daytime full",
+    );
+    expect(panel.container.querySelector('[data-testid="soft-optimization-scorecard"]')?.textContent).toContain(
+      "94.5% L/R",
+    );
+    panel.unmount();
   });
 });

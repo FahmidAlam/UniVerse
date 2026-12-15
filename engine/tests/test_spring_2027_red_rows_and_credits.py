@@ -350,6 +350,18 @@ def test_spring_2027_seed_sql_generator_is_safe_and_idempotent():
     ):
         assert marker in sql_a, f"Missing expected seed marker: {marker}"
 
+    # Eligibility + Matrix + Section Policies bulk seed checks:
+    # Batch 62 must be 'trimester'; Batches 63-70 must be 'bi_semester'; upsert updates calendar_system.
+    elig_a = generate_spring_2027_seed.build_spring_2027_eligibility_and_matrix_sql(SPRING_2027_WORKBOOK)
+    elig_b = generate_spring_2027_seed.build_spring_2027_eligibility_and_matrix_sql(SPRING_2027_WORKBOOK)
+    assert elig_a == elig_b
+    assert "('62', 'A', 'trimester', true," in elig_a
+    assert "('62', 'I', 'trimester', true," in elig_a
+    assert "('62', 'A', 'bi_semester'," not in elig_a
+    assert "('63', 'A', 'bi_semester', true," in elig_a
+    assert "('70', 'A', 'bi_semester', true," in elig_a
+    assert "calendar_system = excluded.calendar_system," in elig_a
+
 
 def test_spring_2027_pdf_constraints_align_with_credit_rules_in_cpsat_solve():
     wb_bytes = build_workbook(
