@@ -624,8 +624,9 @@ export function SolverDiagnosticsPanel({
           {(soft.friday_classes ||
             soft.max_faculty_daily_classes ||
             soft.section_daily_classes ||
-            soft.cse_lab_theory_overflow) && (
-            <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] sm:grid-cols-2 lg:grid-cols-4 sm:divide-x sm:divide-y-0">
+            soft.cse_lab_theory_overflow ||
+            soft.online_last_resort) && (
+            <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] sm:grid-cols-2 lg:grid-cols-5 sm:divide-x sm:divide-y-0">
               {soft.friday_classes && (
                 <div className="px-3.5 py-2.5">
                   <div className="text-[11px] text-[var(--ink-muted)]">
@@ -667,6 +668,12 @@ export function SolverDiagnosticsPanel({
                         · {soft.section_daily_classes.days_at_worst_case_six}d at 6
                       </span>
                     )}
+                    {typeof soft.section_daily_classes.edge_anchored_pct ===
+                      "number" && (
+                      <span className="ml-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        · {soft.section_daily_classes.edge_anchored_pct}% L/R
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -679,6 +686,36 @@ export function SolverDiagnosticsPanel({
                     {soft.cse_lab_theory_overflow.enabled
                       ? `${soft.cse_lab_theory_overflow.overflow_classes} overflow class(es)`
                       : "Disabled"}
+                  </div>
+                </div>
+              )}
+              {soft.online_last_resort && (
+                <div
+                  className="px-3.5 py-2.5"
+                  data-testid="scorecard-online-last-resort"
+                >
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    Daytime Exhaustion &amp; Online P8
+                  </div>
+                  <div className="font-mono-tabular mt-0.5 flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+                    <span>
+                      {soft.online_last_resort.online_sessions} online (floor{" "}
+                      {soft.online_last_resort.theoretical_min_online})
+                    </span>
+                    <Badge
+                      tone={
+                        soft.online_last_resort.unused_daytime_cse_room_slots ===
+                        0
+                          ? "lab"
+                          : "joint"
+                      }
+                      mono
+                    >
+                      {soft.online_last_resort.unused_daytime_cse_room_slots ===
+                      0
+                        ? "100% daytime full"
+                        : `${soft.online_last_resort.unused_daytime_cse_room_slots} daytime open`}
+                    </Badge>
                   </div>
                 </div>
               )}

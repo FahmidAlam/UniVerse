@@ -152,10 +152,13 @@ def _run_job(
             force_remote=True,
         )
 
-        def on_progress(value: float) -> None:
+        def on_progress(value: float, detail: dict | None = None) -> None:
+            patch: dict[str, object] = {"progress": round(0.2 + (float(value) * 0.75), 2)}
+            if detail is not None:
+                patch["progress_detail"] = detail
             job_store.update_job(
                 job_id,
-                {"progress": round(0.2 + (float(value) * 0.75), 2)},
+                patch,
                 caller_token=caller_token,
                 force_remote=False,
             )
@@ -511,6 +514,7 @@ def status(
         "job_id": job_id,
         "state": job["state"],
         "progress": job.get("progress", 0.0),
+        "progress_detail": job.get("progress_detail"),
         "scheduling_scope_id": job.get("scheduling_scope_id"),
         "revision_id": job.get("revision_id"),
         "revision_version": job.get("revision_version"),

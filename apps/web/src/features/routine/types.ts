@@ -256,7 +256,21 @@ export interface ResolvedFacultyOffDay {
   provenance: "declared" | "partial_hybrid" | "solver_resolved" | string;
 }
 
+export interface SolverProgressDetail {
+  phase: string;
+  label: string;
+  online_floor?: number | null;
+  online_current?: number | null;
+  daytime_utilization_pct?: number | null;
+}
+
 export interface SolverSoftMetrics {
+  online_last_resort?: {
+    online_sessions: number;
+    theoretical_min_online: number;
+    excess_online_above_theoretical_min: number;
+    unused_daytime_cse_room_slots: number;
+  };
   r8_faculty_preferences?: {
     matched_slots: number;
     total_with_preferences: number;
@@ -308,6 +322,10 @@ export interface SolverSoftMetrics {
     hard_cap: number | null;
     days_below_target_min: number;
     days_at_worst_case_six: number;
+    days_span_over_target?: number;
+    edge_anchored_days?: number;
+    active_daytime_days?: number;
+    edge_anchored_pct?: number;
     worst_case_sections?: string[];
     under_min_sections?: string[];
   };
@@ -409,6 +427,7 @@ export interface EngineStatusResponse {
   job_id: string;
   state: EngineJobState;
   progress: number;
+  progress_detail?: SolverProgressDetail | null;
   outcome?: SolverOutcomeStatus;
   raw_status?: string;
   termination_reason?: string;

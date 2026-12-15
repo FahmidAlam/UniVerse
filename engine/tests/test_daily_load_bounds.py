@@ -240,3 +240,163 @@ def test_faculty_daily_load_allows_zero_class_days_and_prefers_0_to_4_over_5():
     active_days = {r["day"] for r in res_light["rows"]}
     assert len(active_days) == 2
     assert res_light["validation"]["soft_metrics"]["max_faculty_daily_classes"]["teachers_with_zero_class_days"] == 1
+
+
+def test_section_min_two_and_max_six_span_are_hard_enforced_and_validated():
+    """Reachable sections MUST have >= 2 daytime classes on every active day and
+    span <= 6 slots out of 7 (never occupying both P1 and P7); tampering fails _validate()."""
+    rows = [
+        make_row(batch="66", section="A", code=f"CSE-31{i*2+1:02d}", teacher=f"T{i+1}", classes=28)
+        for i in range(4)
+    ]  # 4 courses x 2 = 8 sessions across 7-day grid
+    raw_cfg = {
+        "days": list(WEEKDAYS),
+        "periods": PERIODS_7,
+        "friday_no_p4": True,
+        "rooms": [
+            {"name": "RAB-301", "is_lab": False, "is_gallery": False, "capacity": 50, "room_pool_role": "general"},
+        ],
+        "teachers": [
+            {"acronym": f"T{i+1}", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]}
+            for i in range(4)
+        ],
+        "weeks_in_term": 14,
+        "policy_snapshot": domain.CommitteePolicySnapshot().to_dict(),
+    }
+    ds, cfg, res = _solve_raw(rows, raw_cfg)
+    assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
+    assert res["validation"]["ok"] is True
+    sm = res["validation"]["soft_metrics"]["section_daily_classes"]
+    assert sm["days_below_target_min"] == 0
+    assert sm["min_active_observed"] >= 2
+    assert sm["days_at_worst_case_six"] == 0
+    assert sm["edge_anchored_pct"] == 100.0
+
+    # Tamper 1: Move one class onto an empty open day so that day has ONLY 1 class -> MUST FAIL
+    pmeta = {int(p["idx"]): p for p in cfg["periods"]}
+    used_days = {r["day"] for r in res["rows"]}
+    empty_open_days = [d for d in WEEKDAYS[:5] if d not in used_days]
+    if empty_open_days:
+        tampered_single = copy.deepcopy(res["rows"])
+        day_counts = defaultdict(int)
+        for r in tampered_single:
+            day_counts[r["day"]] += 1
+        donor_day = next(d for d, c in day_counts.items() if c >= 3) if any(c >= 3 for c in day_counts.values()) else next(iter(day_counts))
+        moved = next(r for r in tampered_single if r["day"] == donor_day)
+        moved["day"] = empty_open_days[0]
+        moved["period"] = 1
+        moved["time_start"] = pmeta[1]["start"]
+        moved["time_end"] = pmeta[1]["end"]
+        val_single = solver._validate(ds, cfg, tampered_single, cfg["days"], pmeta)
+        assert val_single["ok"] is False
+        assert val_single["policy_violations"].get("section_min_daily_violations", 0) >= 1
+
+    # Tamper 2: Stretch a section's active day across P1 and P7 (7-slot span) -> MUST FAIL
+    tampered_span = copy.deepcopy(res["rows"])
+    first_day = res["rows"][0]["day"]
+    same_day_rows = [r for r in tampered_span if r["day"] == first_day]
+    assert len(same_day_rows) >= 2
+    same_day_rows[0]["period"] = 1
+    same_day_rows[0]["time_start"] = pmeta[1]["start"]
+    same_day_rows[0]["time_end"] = pmeta[1]["end"]
+    same_day_rows[-1]["period"] = 7
+    same_day_rows[-1]["time_start"] = pmeta[7]["start"]
+    same_day_rows[-1]["time_end"] = pmeta[7]["end"]
+    val_span = solver._validate(ds, cfg, tampered_span, cfg["days"], pmeta)
+    assert val_span["ok"] is False
+    assert val_span["policy_violations"].get("section_daily_span_violations", 0) >= 1
+
+
+def test_trimester_sections_strictly_use_tri_semester_rooms_and_labs():
+    """Sections marked `calendar_system = 'trimester'` MUST strictly use rooms tagged
+    `calendar_pool = 'tri_semester'` (for both theory and CSE labs), while bi-semester
+    sections prefer shared rooms and may overflow into free tri-semester rooms."""
+    rows = [
+        # Trimester cohort 62-A (theory + CSE lab)
+        make_row(batch="62", section="A", code="CSE-4203", title="Theory A", dept="CSE", teacher="T1", classes=28, credit=3.0),
+        make_row(batch="62", section="A", code="CSE-4204", title="Lab A", dept="CSE", teacher="T2", classes=28, credit=1.5),
+        # Bi-semester cohort 66-A (theory + CSE lab)
+        make_row(batch="66", section="A", code="CSE-2101", title="Theory B", dept="CSE", teacher="T3", classes=28, credit=3.0),
+        make_row(batch="66", section="A", code="CSE-2102", title="Lab B", dept="CSE", teacher="T4", classes=28, credit=1.5),
+    ]
+    raw_cfg = {
+        "days": list(WEEKDAYS),
+        "periods": PERIODS_7,
+        "friday_no_p4": True,
+        "rooms": [
+            {"name": "RAB-302", "is_lab": False, "is_gallery": False, "room_pool_role": "general", "calendar_pool": "shared", "is_active": True},
+            {"name": "RAB-401", "is_lab": False, "is_gallery": False, "room_pool_role": "general", "calendar_pool": "tri_semester", "is_active": True},
+            {"name": "ACL-1", "is_lab": True, "is_gallery": False, "room_pool_role": "cse_lab", "calendar_pool": "shared", "is_active": True},
+            {"name": "ACL-4", "is_lab": True, "is_gallery": False, "room_pool_role": "cse_lab", "calendar_pool": "tri_semester", "is_active": True},
+        ],
+        "sections": [
+            {"batch": "62", "section": "A", "calendar_system": "trimester", "is_active": True},
+            {"batch": "66", "section": "A", "calendar_system": "bi_semester", "is_active": True},
+        ],
+        "teachers": [
+            {"acronym": f"T{i}", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]}
+            for i in range(1, 5)
+        ],
+        "weeks_in_term": 14,
+        "policy_snapshot": domain.CommitteePolicySnapshot().to_dict(),
+    }
+    ds, cfg, res = _solve_raw(rows, raw_cfg)
+    assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
+    assert res["validation"]["ok"] is True
+    assert res["validation"]["policy_violations"] == {}
+
+    b62_th = [r["room"] for r in res["rows"] if r["batch"] == "62" and not r["is_lab"]]
+    b62_lab = [r["room"] for r in res["rows"] if r["batch"] == "62" and r["is_lab"]]
+    assert b62_th and all(rm == "RAB-401" for rm in b62_th), b62_th
+    assert b62_lab and all(rm == "ACL-4" for rm in b62_lab), b62_lab
+
+    # Tampering a trimester theory class into a shared room MUST fail _validate()
+    pmeta = {int(p["idx"]): p for p in cfg["periods"]}
+    tampered = copy.deepcopy(res["rows"])
+    tri_row = next(r for r in tampered if r["batch"] == "62" and not r["is_lab"])
+    tri_row["room"] = "RAB-302"
+    val_bad = solver._validate(ds, cfg, tampered, cfg["days"], pmeta)
+    assert val_bad["ok"] is False
+    assert val_bad["policy_violations"].get("tri_semester_room_pool_violations", 0) == 1
+
+
+def test_online_slot_never_used_when_daytime_cse_rooms_or_labs_remain_free():
+    """With 2 daytime slots and 2 open classrooms (4 daytime room-slots) plus Online P8:
+    4 sessions MUST fill daytime classrooms with 0 online classes and 0 unused daytime slots;
+    5 sessions MUST fill all 4 daytime slots (0 unused) and place exactly 1 session online."""
+    periods_with_online = [
+        period(1, "08:50", "10:05", "D"),
+        period(2, "10:10", "11:25", "E"),
+        period(8, "19:00", "20:20", "L"),
+    ]
+    base_cfg = {
+        "days": ["Sunday"],
+        "periods": periods_with_online,
+        "online_periods": [8],
+        "allow_online_periods": True,
+        "rooms": [
+            {"name": "RAB-302", "is_lab": False, "is_gallery": False, "room_pool_role": "general", "is_active": True},
+            {"name": "RKB-404", "is_lab": False, "is_gallery": False, "room_pool_role": "general", "is_active": True},
+        ],
+        "teachers": [{"acronym": f"T{i}", "off_days": []} for i in range(1, 6)],
+        "weeks_in_term": 14,
+    }
+    rows_4 = [
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=14),
+        make_row(batch="66", section="A", code="CSE-1103", teacher="T2", classes=14),
+        make_row(batch="67", section="A", code="CSE-2101", teacher="T3", classes=14),
+        make_row(batch="67", section="A", code="CSE-2103", teacher="T4", classes=14),
+    ]
+    _, _, res_4 = _solve_raw(rows_4, base_cfg)
+    assert res_4["validation"]["ok"] is True
+    ol_4 = res_4["validation"]["soft_metrics"]["online_last_resort"]
+    assert ol_4["online_sessions"] == 0
+    assert ol_4["unused_daytime_cse_room_slots"] == 0
+
+    rows_5 = rows_4 + [make_row(batch="68", section="A", code="CSE-3101", teacher="T5", classes=14)]
+    _, _, res_5 = _solve_raw(rows_5, base_cfg)
+    assert res_5["validation"]["ok"] is True
+    ol_5 = res_5["validation"]["soft_metrics"]["online_last_resort"]
+    assert ol_5["online_sessions"] == 1
+    assert ol_5["theoretical_min_online"] == 1
+    assert ol_5["unused_daytime_cse_room_slots"] == 0
