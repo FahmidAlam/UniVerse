@@ -401,7 +401,7 @@ async def generate(
     file: UploadFile = File(...),
     config: str | None = Form(None),
     source_contract: str | None = Form(None),
-    time_limit_s: float = Form(60.0),
+    time_limit_s: float = Form(600.0),
     scheduling_scope_id: str | None = Form(None),
     revision_id: str | None = Form(None),
     revision_version: int | None = Form(None),
@@ -460,6 +460,7 @@ async def generate(
             caller_token=caller_token,
         )
     )
+    safe_time_limit_s = min(max(1.0, float(time_limit_s)), 1800.0)
     try:
         Thread(
             target=_run_job,
@@ -467,7 +468,7 @@ async def generate(
                 job_id,
                 file_bytes,
                 config_override,
-                time_limit_s,
+                safe_time_limit_s,
                 persisted_contract,
                 caller_token,
                 resolved_semester,

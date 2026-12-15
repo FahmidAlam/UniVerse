@@ -1188,24 +1188,6 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             return payload
         raise policy_constraints.SolverOutcomeError(msg, payload)
 
-    # Occurrences of one offering are interchangeable. Ordering them by slot
-    # removes that symmetry, which matters now that an offering can need three
-    # sessions instead of always two.
-    npp = len(pidx)
-    slot_rank = {p: i for i, p in enumerate(pidx)}
-    for oid, group in sessions_by_oid.items():
-        group = sorted(group, key=lambda s: s["occurrence"])
-        if len(group) < 2:
-            continue
-        ranks = []
-        for s in group:
-            r = model.NewIntVar(0, len(days) * npp - 1, f"rank_{s['sid']}")
-            model.Add(r == sum(x[(s["sid"], d, p)] * (d * npp + slot_rank[p])
-                               for (d, p) in slots_for[s["sid"]]))
-            ranks.append(r)
-        for a, b in zip(ranks, ranks[1:]):
-            model.Add(a < b)
-
     # One offering may not meet twice on the same day (except R13 low-credit blocks
     # and R12 2-credit sessionals which have dedicated pattern rules).
     r12_two_cr_oids = {
@@ -1244,6 +1226,24 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                 penalties.append(w.get("different_days", 8) * extra)
             else:
                 model.Add(sum(terms) <= 1)
+
+    # Occurrences of one offering are interchangeable; ordering them by unique
+    # slot rank removes symmetry and lets CP-SAT presolve treat `r` as an exact
+    # one-hot bijection over `x[(sid, d, p)]`.
+    npp = len(pidx)
+    slot_rank = {p: i for i, p in enumerate(pidx)}
+    for oid, group in sessions_by_oid.items():
+        group = sorted(group, key=lambda s: s["occurrence"])
+        if len(group) < 2:
+            continue
+        ranks = []
+        for s in group:
+            r = model.NewIntVar(0, len(days) * npp - 1, f"rank_{s['sid']}")
+            model.Add(r == sum(x[(s["sid"], d, p)] * (d * npp + slot_rank[p])
+                               for (d, p) in slots_for[s["sid"]]))
+            ranks.append(r)
+        for a, b in zip(ranks, ranks[1:]):
+            model.Add(a < b)
 
     lt_pairs = [
         (a, b)
@@ -1373,26 +1373,33 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
 
     if defer_soft_for_phase1:
         is_large = len(sessions) >= 200
+        single_worker = runtime_cfg["num_search_workers"] == 1
         # Prioritize 100% daytime room exhaustion: NEVER abort Phase 1 before
         # finding a valid incumbent, exit immediately the millisecond `lb_online`
-        # (100% daytime room utilization) is reached, and allow up to 75% of the
-        # budget (leaving ~38s for Phase 2 polish on large runs) while online slots
-        # are still actively dropping toward `lb_online`.
+        # (100% daytime room utilization) is reached, and only hand off to Phase 2
+        # early if Phase 1 hits its max budget (85% of total budget, leaving a
+        # right-sized reserve for Phase 2 polish).
+        phase2_reserve = (
+            min(90.0, max(25.0, float(time_limit_s) * 0.15))
+            if is_large
+            else 0.5
+        )
         phase1_hard_limit = (
-            max(1.0, float(time_limit_s) - 1.5)
+            max(1.0, float(time_limit_s) - 2.0)
             if is_large
             else max(0.5, float(time_limit_s) * 0.50)
         )
         phase1_soft_budget = (
-            min(float(time_limit_s) * 0.72, max(50.0, float(time_limit_s) - 42.0))
+            max(45.0, min(float(time_limit_s) * 0.80, float(time_limit_s) - phase2_reserve))
             if is_large
             else max(0.5, float(time_limit_s) * 0.45)
         )
         phase1_max_budget = (
-            max(phase1_soft_budget, float(time_limit_s) - 36.0)
+            max(phase1_soft_budget, float(time_limit_s) - phase2_reserve)
             if is_large
             else phase1_hard_limit
         )
+        phase1_stall_s = 45.0 if single_worker else 18.0
 
         class _Phase1OnlineCallback(cp_model.CpSolverSolutionCallback):
             def __init__(self) -> None:
@@ -1437,7 +1444,7 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                     return
                 elapsed = now - self.start_wall
                 if is_large and elapsed >= phase1_soft_budget:
-                    if (now - self.last_improve_wall >= 12.0) or (elapsed >= phase1_max_budget):
+                    if (now - self.last_improve_wall >= phase1_stall_s) or (elapsed >= phase1_max_budget):
                         self.StopSearch()
                         return
 
@@ -1461,7 +1468,11 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
             )
             remaining_s = float(time_limit_s) - p1_elapsed
             # Run Phase 2 quality optimization when enough budget remains for presolve + search
-            min_phase2_s = 22.0 if is_large else 0.5
+            min_phase2_s = (
+                min(60.0, max(20.0, float(time_limit_s) * 0.12))
+                if (is_large and single_worker)
+                else (20.0 if is_large else 0.5)
+            )
             if remaining_s >= min_phase2_s:
                 progress(
                     0.70,

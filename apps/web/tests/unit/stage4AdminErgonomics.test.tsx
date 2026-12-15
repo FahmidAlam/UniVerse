@@ -177,10 +177,10 @@ describe("Stage 4 Admin Shell, 3-Zone Profile, RulerSlider & Active Solver Inter
     const numInput = screen.getByRole("spinbutton", {
       name: "Solver Time Limit numeric input",
     }) as HTMLInputElement;
-    expect(numInput.value).toBe("180");
+    expect(numInput.value).toBe("600");
 
-    fireEvent.change(numInput, { target: { value: "240" } });
-    expect(slider.getAttribute("aria-valuenow")).toBe("240");
+    fireEvent.change(numInput, { target: { value: "900" } });
+    expect(slider.getAttribute("aria-valuenow")).toBe("900");
 
     // Idle state: no IntersectingRings active
     expect(container.querySelector('svg[data-active="true"]')).toBeNull();

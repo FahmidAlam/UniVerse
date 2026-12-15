@@ -38,8 +38,9 @@ import { isSupabaseConfigured, supabase } from "@/services/supabase";
 const ENGINE_REQUEST_TIMEOUT_MS = 90_000;
 export const MAX_WORKBOOK_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const DEFAULT_SOLVE_TIME_LIMIT_S = 180;
+export const UI_DEFAULT_SOLVE_TIME_LIMIT_S = 600;
 export const DEFAULT_POLL_INTERVAL_MS = 2_000;
-export const DEFAULT_MAX_POLLS = 240;
+export const DEFAULT_MAX_POLLS = 600;
 export const RATE_LIMIT_BACKOFF_MS = 4_000;
 export const MAX_CONSECUTIVE_POLL_ERRORS = 4; // Fails on 5th consecutive non-429 non-transient error
 export const TRANSIENT_POLL_BACKOFF_MS: readonly number[] = [
@@ -954,6 +955,7 @@ export async function runResilientJobPolling({
   sleepFn = defaultSleep,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   maxPolls = DEFAULT_MAX_POLLS,
+  timeLimitS,
   backoffMs = RATE_LIMIT_BACKOFF_MS,
   transientBackoffScheduleMs = TRANSIENT_POLL_BACKOFF_MS,
 }: {
@@ -965,14 +967,19 @@ export async function runResilientJobPolling({
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   pollIntervalMs?: number;
   maxPolls?: number;
+  timeLimitS?: number;
   backoffMs?: number;
   transientBackoffScheduleMs?: readonly number[];
 }): Promise<EngineResultResponse> {
+  const effectiveMaxPolls =
+    typeof timeLimitS === "number" && timeLimitS > 0 && pollIntervalMs > 0
+      ? Math.max(maxPolls, Math.ceil(((timeLimitS + 300) * 1000) / pollIntervalMs))
+      : maxPolls;
   let consecutiveErrors = 0;
   let consecutiveTransientErrors = 0;
   const maxTransientRetries = Math.max(1, transientBackoffScheduleMs.length);
 
-  for (let attempt = 0; attempt < maxPolls; attempt++) {
+  for (let attempt = 0; attempt < effectiveMaxPolls; attempt++) {
     if (signal?.aborted) {
       throw new EngineJobError("network", "Polling cancelled.");
     }

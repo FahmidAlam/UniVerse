@@ -385,9 +385,9 @@ export function SolverExecutionConduit({
           </div>
 
           <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-            Phase 1 prioritizes 100% daytime CSE classroom &amp; lab exhaustion before
-            Phase 2 polishes 2–5 daily bounds and left/right packing. Exits early as
-            soon as optimal is proven.
+            {progressDetail?.online_current == null
+              ? "Presolving constraints & searching for initial clash-free placement (may take 1–3 min on single-core cloud workers). Job progress stays durable in Postgres."
+              : "Phase 1 prioritizes 100% daytime CSE classroom & lab exhaustion before Phase 2 polishes 2–5 daily bounds and left/right packing. Exits early as soon as optimal is proven."}
           </p>
         </div>
       )}

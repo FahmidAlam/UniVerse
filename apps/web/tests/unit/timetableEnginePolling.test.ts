@@ -507,4 +507,46 @@ describe("Timetable Engine HTTP Polling & 3-Step Guarded Publication Pipeline", 
     expect(refreshSession).toHaveBeenCalled();
     expect(seenAuth.every((h) => h === "Bearer refreshed-admin-jwt")).toBe(true);
   });
+
+  it("scales polling ceiling dynamically for long timeLimitS budgets beyond 240 polls", async () => {
+    let statusCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/result/")) {
+          return new Response(JSON.stringify(SAMPLE_RESULT), { status: 200 });
+        }
+        statusCalls += 1;
+        if (statusCalls <= 260) {
+          return new Response(
+            JSON.stringify({
+              job_id: "job-long-render",
+              state: "solving",
+              progress: 0.45,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            job_id: "job-long-render",
+            state: "done",
+            progress: 1,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const res = await runResilientJobPolling({
+      jobId: "job-long-render",
+      maxPolls: 5,
+      pollIntervalMs: 2000,
+      timeLimitS: 1200,
+      sleepFn: async () => {},
+    });
+
+    expect(statusCalls).toBe(261);
+    expect(res.job_id).toBe("job-abc123");
+  });
 });
