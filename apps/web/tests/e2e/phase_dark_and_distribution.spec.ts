@@ -302,6 +302,15 @@ test.describe("UniVerse Academic Ledger v2 — 4-Layer Dual Theme, Dynamic Break
     await expect(page.getByTestId("distribution-local-draft-banner")).toBeVisible();
     await page.getByTestId("dist-generate-cta").click();
     await expect(page.getByTestId("generate-from-sheet-summary")).toBeVisible();
+    // Untouched sample rows must never reach the solver.
+    await expect(page.getByTestId("run-cpsat-solver-btn")).toBeDisabled();
+
+    // A committee-edited draft can be solved.
+    await page.goto("/admin/routine?tab=distribution&preview=admin", {
+      waitUntil: "networkidle",
+    });
+    await page.getByTestId("dist-add-offering-btn").click();
+    await page.getByTestId("dist-generate-cta").click();
     await page.getByTestId("run-cpsat-solver-btn").click();
     await expect(page.getByText("CP-SAT routine generation completed")).toBeVisible();
     expect(capturedMultipartGenerate).toBe(true);

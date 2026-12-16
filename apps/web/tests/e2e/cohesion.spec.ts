@@ -165,21 +165,26 @@ test.describe("UniVerse Academic Ledger — Admin UX Cohesion & Phase 4B Fixes",
     await expect(page.getByTestId("faculty-offday-strip").first()).toBeVisible();
     await saveScreenshot(page, "04_faculty_offday_strips_1440x900.png");
 
-    // 5. Course Eligibility: Assign by Faculty batch assignment flow
+    // 5. Course Eligibility: assign a teacher directly in the course matrix
     await page
       .locator("aside nav")
       .first()
       .getByRole("link", { name: "Course Eligibility", exact: true })
       .click();
     await expect(page.getByTestId("eligibility-coverage-strip")).toBeVisible();
-    await page.getByTestId("eligibility-assign-by-faculty-tab").click();
-    await expect(page.getByTestId("eligibility-by-faculty-panel")).toBeVisible();
-    await page.getByLabel("Select Faculty Member").click();
-    await page.getByRole("option", { name: /Test Faculty A|TFA/i }).first().click();
-    await page.getByLabel("Add custom course code").fill("CSE-1101");
-    await page.getByRole("button", { name: "Add", exact: true }).click();
-    await saveScreenshot(page, "03_eligibility_assign_by_faculty_1440x900.png");
-    await page.getByRole("button", { name: "Save Changes" }).click();
+    const matrixRow = page
+      .getByTestId("distribution-board-table")
+      .locator("tbody tr")
+      .first();
+    await page.getByTestId("add-matrix-row-button").click();
+    await matrixRow.getByLabel(/^Batch for/).fill("66");
+    await matrixRow.getByLabel(/^Section for/).fill("A");
+    await matrixRow.getByLabel(/^Course code for/).fill("CSE-1101");
+    await matrixRow.getByLabel(/^Teacher for/).selectOption("TFA");
+    await expect(matrixRow).toContainText("Ready to Save");
+    await saveScreenshot(page, "03_eligibility_course_matrix_1440x900.png");
+    await page.getByTestId("resolve-distribution-button").click();
+    await expect(matrixRow.getByText("Saved", { exact: true })).toBeVisible();
 
     // 6. Timetable Settings: Visual Daily Timeline Strip + Proportional Weight Bars
     await page.goto("/admin/timetable/settings?preview=admin", {
