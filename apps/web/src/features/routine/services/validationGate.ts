@@ -1,3 +1,7 @@
+import {
+  POLICY_VIOLATION_KEYS,
+  getRuleForViolationKey,
+} from "@/core/rules/ruleRegistry";
 import type {
   BaselineConfigCounts,
   EngineValidation,
@@ -164,49 +168,69 @@ export function inspectValidationCounters(
   });
 }
 
-export const POLICY_VIOLATION_LABELS: Record<string, string> = {
-  r1_section_weekend_violations: "R1 Section Weekend Violations",
-  r2_batch_fairness_violations: "R2 Batch Off-Day Fairness Violations",
-  r3_section_gap_violations: "R3 Section Internal Gap Violations",
-  r4_external_block_violations: "R4 CSE External Block Violations",
-  r5_guest_availability_violations: "R5 Guest Availability Whitelist Violations",
-  r6_adjunct_band_violations: "R6 Adjunct Day-Band Violations",
-  r7_permanent_offday_violations: "R7 Permanent Faculty Off-Day Violations",
-  r8_strict_window_violations: "R8 Strict Faculty Window Violations",
-  r9_sust_gap_violations: "R9 SUST Adjunct Max-Gap Violations",
-  r10_ecl_window_violations: "R10 ECL Lab Window Violations",
-  r11_physics_lab_violations: "R11 Physics Lab Exclusivity Violations",
-  r12_sessional_pattern_violations: "R12 Sessional Break/Pattern Violations",
-  r13_low_credit_theory_violations: "R13 Low-Credit Theory Block Violations",
-  r14_room_window_violations: "R14 Room Availability Window Violations",
-  faculty_daily_cap_violations: "Faculty Daily Cap (>5 Classes/Day) Violations",
-};
+/** Committee-policy counter labels, generated from the canonical rule registry. */
+export const POLICY_VIOLATION_LABELS: Readonly<Record<string, string>> =
+  Object.fromEntries(
+    POLICY_VIOLATION_KEYS.map((key) => [
+      key,
+      getRuleForViolationKey(key)?.violation_labels[key] ?? key,
+    ]),
+  );
 
 export interface PolicyViolationInspection {
   key: string;
   label: string;
+  /** Canonical rule behind the counter; null for a key the registry does not know. */
+  ruleId: string | null;
   count: number;
+  details: Array<Record<string, unknown>>;
 }
 
-export function inspectPolicyViolations(
+/**
+ * Every committee-policy counter the engine reports, passing ones included.
+ * Returns an empty list for runs stored before `policy_violations` existed.
+ */
+export function inspectPolicyCounters(
   validation: EngineValidation | Record<string, unknown> | null | undefined,
 ): PolicyViolationInspection[] {
-  if (!validation || !validation.policy_violations || typeof validation.policy_violations !== "object") {
+  if (
+    !validation ||
+    !validation.policy_violations ||
+    typeof validation.policy_violations !== "object"
+  ) {
     return [];
   }
   const raw = validation.policy_violations as Record<string, unknown>;
-  const out: PolicyViolationInspection[] = [];
-  for (const [key, val] of Object.entries(raw)) {
-    const count = typeof val === "number" && Number.isFinite(val) ? Math.trunc(val) : 0;
-    if (count > 0) {
-      out.push({
-        key,
-        label: POLICY_VIOLATION_LABELS[key] ?? key,
-        count,
-      });
-    }
-  }
-  return out;
+  const detailsMap =
+    validation.details && typeof validation.details === "object"
+      ? (validation.details as Record<string, unknown>)
+      : {};
+  const keys = new Set([...POLICY_VIOLATION_KEYS, ...Object.keys(raw)]);
+
+  return [...keys].map((key) => {
+    const rawDetails = detailsMap[key];
+    return {
+      key,
+      label: POLICY_VIOLATION_LABELS[key] ?? key,
+      ruleId: getRuleForViolationKey(key)?.id ?? null,
+      count: readCounter(raw, key),
+      details: Array.isArray(rawDetails)
+        ? (rawDetails as Array<Record<string, unknown>>)
+        : [],
+    };
+  });
+}
+
+/** Only the committee-policy counters that failed. */
+export function inspectPolicyViolations(
+  validation: EngineValidation | Record<string, unknown> | null | undefined,
+): PolicyViolationInspection[] {
+  return inspectPolicyCounters(validation).filter((item) => item.count > 0);
+}
+
+/** Lowercases a label for use mid-sentence, keeping acronyms such as ECL or SUST. */
+function toSentenceCase(label: string): string {
+  return label.replace(/\b[A-Z][a-z]+/g, (word) => word.toLowerCase());
 }
 
 export function blockingValidationErrorFor(
@@ -231,7 +255,9 @@ export function blockingValidationErrorFor(
 
   const policyProblems = inspectPolicyViolations(validation);
   for (const item of policyProblems) {
-    problems.push(`${item.count} ${item.label.toLowerCase()}`);
+    problems.push(
+      `${item.count} ${toSentenceCase(item.label)}${item.ruleId ? ` (${item.ruleId})` : ""}`,
+    );
   }
   const totalPolicyCount = readCounter(validation, "policy_violation_count");
   if (policyProblems.length === 0 && totalPolicyCount > 0) {

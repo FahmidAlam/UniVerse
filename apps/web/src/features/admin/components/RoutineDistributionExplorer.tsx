@@ -311,9 +311,14 @@ export function RoutineDistributionExplorer({
             ? "Scheduled Classes by Room"
             : "Weekly Teaching Load by Faculty";
 
+  const jummahNote =
+    typeof data.fridayJummahPeriod === "number"
+      ? ` · Friday P${data.fridayJummahPeriod} reserved for Jummah`
+      : "";
+
   const subtitle =
     lens === "day"
-      ? `Active Sun–Sat class distribution${weeklyMean > 0 ? ` · Weekly mean ${weeklyMean} entries/day · Friday P4 Jummah protected` : ""}`
+      ? `Active Sun–Sat class distribution${weeklyMean > 0 ? ` · Weekly mean ${weeklyMean} entries/day${jummahNote}` : ""}`
       : lens === "batch"
         ? "Descriptive weekly entry volume across cohorts (meeting count only)"
         : lens === "section"

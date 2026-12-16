@@ -397,7 +397,7 @@ def test_pdf_pending_eee_guest_availability_modes():
         "settings": strict_cfg["settings"],
     })
     assert pf_strict["ok"] is False
-    assert any(b["rule_id"] == "R5" and "MRI" in b["affected_entities"] for b in pf_strict["blockers"])
+    assert any(b["rule_id"] == "FAC-02" and b["legacy_rule"] == "R5" and "MRI" in b["affected_entities"] for b in pf_strict["blockers"])
 
     # 2. Global open_until_declared -> MRI solves cleanly AND FMS still strictly honors Sun P1 & Tue P1
     open_cfg = _make_cfg(
@@ -423,7 +423,7 @@ def test_pdf_pending_eee_guest_availability_modes():
         "settings": open_cfg["settings"],
     })
     assert pf_open["ok"] is True
-    assert any(w["rule_id"] == "R5" and "MRI" in w["affected_entities"] for w in pf_open["warnings"])
+    assert any(w["rule_id"] == "FAC-02" and w["legacy_rule"] == "R5" and "MRI" in w["affected_entities"] for w in pf_open["warnings"])
 
     # 3. Per-faculty open_until_declared overrides global strict_whitelist
     per_fac_teachers = [

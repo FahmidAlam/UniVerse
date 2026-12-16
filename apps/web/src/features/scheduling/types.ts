@@ -150,13 +150,6 @@ export interface ReadDistributionRevisionRpcResponse {
   }>;
 }
 
-export type PolicyPillarId =
-  | "calendar"
-  | "faculty"
-  | "facilities"
-  | "distribution"
-  | "governance";
-
 export type PolicyValueType =
   | "slotGridSelector"
   | "weekendPairSelector"
@@ -167,8 +160,7 @@ export type PolicyValueType =
   | "textRule";
 
 export interface PolicyConfigItem {
-  pillar: PolicyPillarId;
-  category: string;
+  /** Canonical rule ID; its registry domain decides the group it is shown in. */
   ruleId: string;
   label: string;
   description: string;
@@ -185,6 +177,8 @@ export type ReadinessSeverity = "critical" | "warning" | "info";
 
 export interface ReadinessItem {
   id: string;
+  /** Canonical rules this check covers. */
+  ruleIds: readonly string[];
   category: string;
   title: string;
   description: string;
@@ -206,6 +200,7 @@ export interface SolverObjectiveConfig {
 }
 
 export interface SolverConflictDiagnostic {
+  /** Canonical rule ID. */
   constraintId: string;
   title: string;
   humanExplanation: string;

@@ -9,6 +9,8 @@
 //    contextual cell detail modal/floating-sheet inspection.
 // ============================================================
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:universe/core/constants/app_constants.dart';
 import 'package:universe/core/constants/app_enums.dart';
@@ -201,19 +203,28 @@ class RoutineBreakDivider extends StatelessWidget {
     return h * 60 + m;
   }
 
-  /// True when a gap on Friday bridges the mandatory `friday_no_p4`
-  /// Jummah Prayer window (`12:50`–`14:05`, i.e., `770`–`845` minutes).
+  // Usual prayer window (12:50–14:05), used only to recognise the break. The
+  // official period is set per term by the committee (CAL-03) and is not synced
+  // to mobile, so these times are never shown to people.
+  static const int _jummahStartMin = 770;
+  static const int _jummahEndMin = 845;
+  static const int _jummahMinOverlap = 45;
+
+  /// True when a free gap on Friday covers most of the Jummah prayer window.
+  /// A 45-minute overlap also matches terms that use 60-minute periods.
   static bool spansFridayJummah(
     String day,
     int prevEndMin,
     int nextStartMin,
   ) {
     final isFriday = day == 'Friday' || day.startsWith('Fri');
-    return isFriday && prevEndMin <= 770 && nextStartMin >= 845;
+    final overlap = math.min(nextStartMin, _jummahEndMin) -
+        math.max(prevEndMin, _jummahStartMin);
+    return isFriday && overlap >= _jummahMinOverlap;
   }
 
   /// True when a matrix slot key (`'HH:mm-HH:mm'`) on Friday overlaps the
-  /// mandatory `friday_no_p4` Jummah Prayer block (`12:50`–`14:05`).
+  /// Jummah prayer window.
   static bool slotOverlapsFridayJummah(
     String day,
     String slotKey,
@@ -226,7 +237,7 @@ class RoutineBreakDivider extends StatelessWidget {
       final startMin = parseHhMmMinutes(parts[0]);
       final endMin = parseHhMmMinutes(parts[1]);
       if (startMin != null && endMin != null) {
-        return startMin < 845 && endMin > 770;
+        return startMin < _jummahEndMin && endMin > _jummahStartMin;
       }
     }
     final lower = slotLabel.toLowerCase();
@@ -234,7 +245,7 @@ class RoutineBreakDivider extends StatelessWidget {
   }
 
   /// Shared day-agenda gap builder ensuring both [WeeklyScheduleView] and
-  /// [RoutineScreen] surface identical Jummah (`friday_no_p4`) and break dividers.
+  /// [RoutineScreen] surface identical Jummah and break dividers.
   static Widget buildGapOrJummahDivider({
     required String day,
     required RoutineEntry prev,
@@ -252,7 +263,7 @@ class RoutineBreakDivider extends StatelessWidget {
         gapMinutes: gapMinutes,
         startLabel: prev.endLabel,
         endLabel: next.startLabel,
-        customLabel: 'Jummah Prayer Break · 12:50 – 2:05 PM',
+        customLabel: 'Jummah Prayer Break · free ${prev.endLabel} – ${next.startLabel}',
         icon: PhosphorIconsRegular.lock,
         color: AppColors.primary,
       );

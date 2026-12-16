@@ -59,7 +59,10 @@ export interface SavePolicySnapshotInput {
 
 export interface PreflightCheckItem {
   id: string;
+  /** Canonical registry ID; reports stored by older engines carry `R7`-style IDs. */
   rule_id: string;
+  legacy_rule?: string;
+  legacy_ids?: string[];
   category: string;
   status: "passed" | "warning" | "blocker";
   severity: "info" | "warning" | "critical";
@@ -88,6 +91,7 @@ export interface PreflightValidationReport {
     allow_sessional_across_break: boolean;
   };
   rule_coverage: string[];
+  legacy_rule_coverage?: string[];
 }
 
 export interface ValidationArtifactRecord {
@@ -111,7 +115,7 @@ export const DEFAULT_POLICY_SNAPSHOT_FORM: SavePolicySnapshotInput = {
   defaultSectionWeekend: ["Friday", "Saturday"],
   batchMaxOffDaySpread: 1,
   maxSectionInternalGap: 1,
-  allowSessionalAcrossBreak: false, // D5 explicit opt-in default false
+  allowSessionalAcrossBreak: false, // CRS-01 explicit opt-in default false
   physicsLabCourseCodes: [],
   policyPayload: {
     daily_slot_count: 7,

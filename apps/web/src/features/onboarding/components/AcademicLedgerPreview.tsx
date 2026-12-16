@@ -172,7 +172,7 @@ export function AcademicLedgerPreview({ compact = false }: { compact?: boolean }
         : "Lab ACL-1";
 
   const statusText = !config.r7Enforced
-    ? "R7 violation highlighted: EBH scheduled on Thursday off-day."
+    ? "Off-day violation highlighted: EBH scheduled on Thursday off-day."
     : !config.jummah
       ? "Friday P4 Jummah window unlocked: CSE-3202 overlaps prayer window."
       : "Sample rules clean: 0 overlaps across active days.";
@@ -401,7 +401,7 @@ export function AcademicLedgerPreview({ compact = false }: { compact?: boolean }
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* R15 6 vs 7 Slot Control */}
+              {/* 6 vs 7 Slot Control */}
               <div
                 role="group"
                 aria-label="Daily period grid count"
@@ -513,7 +513,7 @@ export function AcademicLedgerPreview({ compact = false }: { compact?: boolean }
                     toggleR7(checked);
                   }}
                 />
-                <span className="whitespace-nowrap">R7 Faculty Off-Day (EBH)</span>
+                <span className="whitespace-nowrap">Faculty Off-Day (EBH)</span>
               </label>
             </div>
 

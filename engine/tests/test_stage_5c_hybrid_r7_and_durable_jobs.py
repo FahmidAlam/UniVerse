@@ -145,7 +145,7 @@ def test_preflight_emits_hybrid_r7_warning_instead_of_blocker():
     })
     assert hybrid_report["ok"] is True
     assert hybrid_report["blockers"] == []
-    assert any(c["rule_id"] == "R7" and c["status"] == "warning" for c in hybrid_report["checks"])
+    assert any(c["rule_id"] == "FAC-04" and c["status"] == "warning" for c in hybrid_report["checks"])
 
     strict_report = preflight.validate_policy_readiness({
         "policy_snapshot": {"auto_resolve_undeclared_off_days": False},
@@ -157,7 +157,7 @@ def test_preflight_emits_hybrid_r7_warning_instead_of_blocker():
         "settings": {"periods": PERIODS_6_WITH_BREAK},
     })
     assert strict_report["ok"] is False
-    assert any(c["rule_id"] == "R7" and c["status"] == "blocker" for c in strict_report["checks"])
+    assert any(c["rule_id"] == "FAC-04" and c["status"] == "blocker" for c in strict_report["checks"])
 
     # Unauthorized 3rd off-day remains a hard blocker even in Hybrid Mode
     unauth_three = preflight.validate_policy_readiness({
@@ -177,7 +177,7 @@ def test_preflight_emits_hybrid_r7_warning_instead_of_blocker():
         "settings": {"periods": PERIODS_6_WITH_BREAK},
     })
     assert unauth_three["ok"] is False
-    assert any(c["rule_id"] == "R7" and c["status"] == "blocker" for c in unauth_three["checks"])
+    assert any(c["rule_id"] == "FAC-04" and c["status"] == "blocker" for c in unauth_three["checks"])
 
 
 class _FakeResponse:

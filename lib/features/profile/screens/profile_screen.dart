@@ -50,7 +50,7 @@ class _ProfileScreenState extends State<ProfileScreen>
   bool _isEditingName = false;
   bool _isSavingName = false;
 
-  // Teacher R8 Preferred Days state & catalog faculty linkage
+  // Teacher FAC-05 Preferred Days state & catalog faculty linkage
   final Set<String> _preferredTeachingDays = {};
   TimetableFaculty? _matchedFaculty;
   bool _savingR8 = false;
@@ -230,7 +230,7 @@ class _ProfileScreenState extends State<ProfileScreen>
     final matched = _matchedFaculty;
     if (matched != null) {
       final updatedMatrix = Map<String, String>.from(matched.slotMatrix);
-      // Remove existing R8 entries for deselected days while preserving R4/R5/adjunct rules.
+      // Remove existing preferred-slot entries for deselected days while preserving booked, available and adjunct rules.
       updatedMatrix.removeWhere(
         (k, v) => v == 'preferred_r8' && !nextDays.contains(k.split(':').first),
       );
@@ -259,7 +259,7 @@ class _ProfileScreenState extends State<ProfileScreen>
         if (!mounted) return;
         setState(() {
           _savingR8 = false;
-          _r8StatusMessage = 'Could not save R8 preferences.';
+          _r8StatusMessage = 'Could not save preferred teaching days.';
         });
       }
     } else {
@@ -812,7 +812,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           ),
           AppSpacing.mdGap,
 
-          // R6 / R7 7-Day Faculty Load Policy Card
+          // FAC-03 / FAC-04 7-Day Faculty Load Policy Card
           Container(
             padding: const EdgeInsets.all(AppSpacing.md),
             decoration: BoxDecoration(
@@ -833,7 +833,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'R6 / R7 · Faculty Weekly Teaching Math',
+                        'FAC-03 / FAC-04 · Faculty Weekly Teaching Math',
                         style: AppTextStyles.bodyMedium.copyWith(
                           fontWeight: FontWeight.bold,
                           color: AppColors.textPrimary,
@@ -846,7 +846,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                 Text(
                   matched != null
                       ? 'Active Catalog Allocation: $workDaysCount working days + ${matched.offDays.length} off-days (${matched.offDays.isEmpty ? "none marked" : matched.offDays.join(", ")}) = 7-day cycle.'
-                      : 'Operating across the institutional 7-day academic week (Sunday–Saturday). Permanent faculty work 4–5 days and receive 2–3 days off (4+3=7 or 5+2=7).',
+                      : 'Operating across the institutional 7-day academic week (Sunday–Saturday). Permanent faculty have 2 weekly off-days, or 3 when authorized (5+2=7 or 4+3=7).',
                   style: AppTextStyles.caption.copyWith(
                     color: AppColors.textSecondary,
                   ),
@@ -856,12 +856,12 @@ class _ProfileScreenState extends State<ProfileScreen>
           ),
           AppSpacing.lgGap,
 
-          // R8 Preferred Days Multi-Select
+          // FAC-05 Preferred Days Multi-Select
           Row(
             children: [
               Expanded(
                 child: Text(
-                  'R8 · PREFERRED TEACHING DAYS (7-DAY CYCLE)',
+                  'FAC-05 · PREFERRED TEACHING DAYS (7-DAY CYCLE)',
                   style: AppTextStyles.labelCaps,
                 ),
               ),
@@ -890,7 +890,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           Text(
             _r8StatusMessage ??
                 (matched != null
-                    ? 'Changes update your R8 preferred slots (${matched.acronym}) in the routine configuration matrix.'
+                    ? 'Changes update your preferred slots (${matched.acronym}) in the routine configuration matrix.'
                     : 'Faculty code "${p.teacherCode ?? "UNASSIGNED"}" is not linked to a timetable catalog record yet; selections save on this device.'),
             style: AppTextStyles.caption.copyWith(
               color: AppColors.textMuted,
@@ -1096,7 +1096,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'R1/R2 Staggered Weekend: 2 consecutive off-days scheduled within the 7-day operational cycle.',
+                    'SEC-01 / SEC-02 Section Weekend: 2 consecutive off-days scheduled within the 7-day operational cycle.',
                     style: AppTextStyles.caption.copyWith(
                       color: AppColors.textSecondary,
                     ),

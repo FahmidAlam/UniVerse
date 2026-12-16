@@ -155,16 +155,16 @@ test.describe("UniVerse Academic Ledger — Phase 4B 5-Stage Committee Schedulin
     await page.keyboard.press("Escape");
     await expect(inspector).toBeHidden();
 
-    // Stage 2: Policy Studio -> toggle R15 to 6-slot grid + Reset back to baseline
+    // Stage 2: Policy Studio -> toggle CAL-01 to 6-slot grid + Reset back to baseline
     await page.getByTestId("workbench-stage-policy").click();
     await expect(page.getByTestId("r15-slot-grid-control")).toBeVisible();
     await page.getByTestId("r15-select-6").click();
-    await expect(page.getByTestId("policy-row-R15")).toContainText(
+    await expect(page.getByTestId("policy-row-CAL-01")).toContainText(
       "Override Active",
     );
     await saveScreenshot(page, "07_p4_policy_studio_1440x900.png", true);
     await page.getByTestId("reset-all-policies-btn").click();
-    await expect(page.getByTestId("policy-row-R15")).toContainText("Baseline");
+    await expect(page.getByTestId("policy-row-CAL-01")).toContainText("Baseline");
 
     // Stage 3: Preflight Readiness -> stale banner from Stage 1/2 edits -> Revalidate -> Go
     await page.getByTestId("workbench-stage-readiness").click();

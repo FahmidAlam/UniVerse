@@ -409,7 +409,7 @@ export const PREVIEW_DISTRIBUTION_RECORDS: readonly DistributionSourceRecord[] =
           originalCachedValue: 3,
           effectiveValue: "2",
           reason:
-            "Reconciled stale Excel cache (3) on formula =J32/14 to 2 classes/week for R13 spread",
+            "Reconciled stale Excel cache (3) on formula =J32/14 to 2 classes/week for the 2-day spread",
           author: "Academic Secretary (N. Jahan)",
           timestamp: "2026-11-20T09:10:00.000Z",
           revisionVersion: 7,
@@ -580,11 +580,8 @@ export const PREVIEW_ARTIFACT_FRESHNESS: ArtifactFreshnessSummary = {
 };
 
 export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
-  // Pillar 1 — Term Grid & Section Calendar (R15, R1/D1, R2, R3)
   {
-    pillar: "calendar",
-    category: "Term Grid & Section Calendar",
-    ruleId: "R15",
+    ruleId: "CAL-01",
     label: "Flexible Daily Slot Grid (6 vs 7 On-Campus Slots)",
     description:
       "Controls the daily period grid dimension. 7 daily slots include Period 7 afternoon; 6 slots compress before evening online allocation.",
@@ -597,12 +594,10 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { slot_count: 7, break_period: 4, allow_online_slot: false },
   },
   {
-    pillar: "calendar",
-    category: "Term Grid & Section Calendar",
-    ruleId: "R1 / D1",
+    ruleId: "SEC-01",
     label: "Consecutive Section Weekend (7-Day University Week)",
     description:
-      "University operates Sunday–Saturday with Friday Jummah prayer hard-blocked at Period 4. Each section receives 2 consecutive off-days.",
+      "The university week runs Sunday–Saturday. The configured Friday Jummah period is always blocked. Each section receives 2 consecutive off-days.",
     defaultValue: "2 consecutive weekend days per section",
     overrideValue: "None",
     effectiveValue: "Staggered 2-Day Section Weekends (5 teaching days)",
@@ -612,9 +607,7 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { weekend: "Fri-Sat", working_days: 7 },
   },
   {
-    pillar: "calendar",
-    category: "Term Grid & Section Calendar",
-    ruleId: "R2",
+    ruleId: "SEC-02",
     label: "Batch Day-Off Parity (Max ±1 Day Variance)",
     description:
       "Sections within the same batch maintain balanced weekly days off across the 7-day academic cycle.",
@@ -627,9 +620,7 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { max_days_off_diff: 1 },
   },
   {
-    pillar: "calendar",
-    category: "Term Grid & Section Calendar",
-    ruleId: "R3",
+    ruleId: "SEC-03",
     label: "Section Gap Compactness (Max Consecutive Gap = 1 Slot)",
     description:
       "Restricts idle gaps between classes for any section to at most 1 empty slot (never 2 consecutive empty slots).",
@@ -642,11 +633,8 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { max_internal_gap: 1 },
   },
 
-  // Pillar 2 — Faculty Workload, Categories & Compactness (R4–R9)
   {
-    pillar: "faculty",
-    category: "Faculty Workload & Compactness",
-    ruleId: "R4",
+    ruleId: "FAC-01",
     label: "CSE External-Department Teaching Blocks",
     description:
       "Hard constraint guaranteeing CSE faculty teaching commitments in other departments remain blocked out.",
@@ -659,9 +647,7 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { external_blocks: 2 },
   },
   {
-    pillar: "faculty",
-    category: "Faculty Workload & Compactness",
-    ruleId: "R5",
+    ruleId: "FAC-02",
     label: "Guest & External Faculty Windows (GED/EEE/PHY/ENG)",
     description:
       "Guest and service-department instructors are scheduled strictly within their verified available windows.",
@@ -674,39 +660,33 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { guest_windows_enforced: true },
   },
   {
-    pillar: "faculty",
-    category: "Faculty Workload & Compactness",
-    ruleId: "R6 / D4",
-    label: "Category Workload Scaling (Adjunct vs Permanent)",
+    ruleId: "FAC-03",
+    label: "Adjunct Teaching-Day Bands",
     description:
-      "Permanent faculty receive 2–3 off-days (4–5 working days). Adjuncts scale by course count (2 crs -> <=2d, 3 crs -> 3–4d, 4+ crs -> 4–5d).",
-    defaultValue: "Adjunct: 2->2d, 3->3-4d, 4+->4-5d | Permanent: 4-5d",
+      "Adjunct teaching days scale by distinct courses (2 crs -> <=2d, 3 crs -> 3–4d, 4+ crs -> 4–5d). A strong preference unless strict mode is on.",
+    defaultValue: "2 crs: <=2d | 3 crs: 3–4d | 4+ crs: 4–5d",
     overrideValue: "None",
-    effectiveValue: "Enforced strictly per faculty category matrix",
+    effectiveValue: "Preferred day band per adjunct course count",
     isLocked: true,
     snapshotRequirement: "adjunct_engagement_policy",
     valueType: "dayBandMatrix",
     typedPayload: { two_courses: 2, three_courses: 4, four_plus_courses: 5 },
   },
   {
-    pillar: "faculty",
-    category: "Faculty Workload & Compactness",
-    ruleId: "R7 / D3",
-    label: "Permanent Faculty Off-Day Bounds (Min 2 / Max 3)",
+    ruleId: "FAC-04",
+    label: "Permanent Faculty Off-Days (2, or 3 When Authorized)",
     description:
-      "Full-time permanent faculty receive at least 2 and at most 3 weekly off-days.",
-    defaultValue: "Min 2 / Max 3 weekly days off",
+      "Permanent faculty have 2 weekly off-days, or 3 when explicitly authorized. Missing off-days are completed to 2 automatically.",
+    defaultValue: "2 weekly off-days (3 when authorized)",
     overrideValue: "Committee off-days synced for 14 permanent faculty",
-    effectiveValue: "2–3 off-days per permanent faculty member",
+    effectiveValue: "2 off-days per permanent faculty member (3 when authorized)",
     isLocked: false,
     snapshotRequirement: "faculty_availability_matrix",
     valueType: "intStepper",
     typedPayload: { off_days_min: 2, off_days_max: 3 },
   },
   {
-    pillar: "faculty",
-    category: "Faculty Workload & Compactness",
-    ruleId: "R8",
+    ruleId: "FAC-05",
     label: "Faculty Preferred Time & Day Weight",
     description:
       "Soft objective prioritizing individual faculty preferred period windows and active days.",
@@ -719,9 +699,7 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { preference_weight: 85 },
   },
   {
-    pillar: "faculty",
-    category: "Faculty Workload & Compactness",
-    ruleId: "R9",
+    ruleId: "FAC-06",
     label: "SUST Adjunct Compactness (Single Side of Break)",
     description:
       "Prefers grouping SUST adjunct classes on one side of break with max daily gap <= 2 periods.",
@@ -734,11 +712,8 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { max_gap: 2, side_of_break_preference: true },
   },
 
-  // Pillar 3 — Shared Laboratories & Dynamic Classroom Pools (R10, R11, R14)
   {
-    pillar: "facilities",
-    category: "Shared Labs & Room Pools",
-    ruleId: "R10",
+    ruleId: "RM-03",
     label: "ECL Lab Availability Windows (EEE-Owned)",
     description:
       "Electronics Labs ECL-1 and ECL-2 are scheduled strictly inside windows released by EEE.",
@@ -751,9 +726,7 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { ecl_windows: ["Mon 10:00–12:00", "Wed 14:00–16:00"] },
   },
   {
-    pillar: "facilities",
-    category: "Shared Labs & Room Pools",
-    ruleId: "R11",
+    ruleId: "RM-04",
     label: "Physics Lab Course Exclusivity",
     description:
       "Physics Lab is bound exclusively to designated Physics sessional course codes.",
@@ -766,30 +739,25 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { physics_courses: ["PHY-1104"] },
   },
   {
-    pillar: "facilities",
-    category: "Shared Labs & Room Pools",
-    ruleId: "R14",
+    ruleId: "RM-01",
     label: "Semester Dynamic General Classroom Pool",
     description:
       "Active lecture rooms match section headcount (combined A+B sections require 90+ seat halls).",
     defaultValue: "Headcount-matched dynamic room pool",
     overrideValue: "Combined A+B sections constrained to 90+ seat halls",
-    effectiveValue: "7 active theory halls (RAB-101 to RAB-305)",
+    effectiveValue: "7 active general classrooms (RAB-101 to RAB-305)",
     isLocked: false,
     snapshotRequirement: "room_capacity_rules",
     valueType: "booleanToggle",
     typedPayload: { term_scoped_room_pool: true, active_theory_rooms: 7 },
   },
 
-  // Pillar 4 — Credit-Based Course Distribution Rules (R12, R13)
   {
-    pillar: "distribution",
-    category: "Credit & Meeting Patterns",
-    ruleId: "R12 / D5",
+    ruleId: "CRS-01",
     label: "Sessional Lab Weekly Meeting Distribution",
     description:
-      "1/1.5 Cr -> 2 slots/wk; 2 Cr -> 3 slots/wk (consecutive preferred). Break crossing disallowed.",
-    defaultValue: "1/1.5 Cr -> 2 slots; 2 Cr -> 3 slots (no break cross)",
+      "1.0 Cr -> 1/wk; 1.5 Cr -> 2/wk; 2.0 Cr -> 3/wk (one back-to-back pair allowed). Break crossing disallowed.",
+    defaultValue: "1.0 Cr -> 1/wk; 1.5 Cr -> 2/wk; 2.0 Cr -> 3/wk (no break cross)",
     overrideValue: "None",
     effectiveValue: "Strict lab duration & midday break boundary enforced",
     isLocked: true,
@@ -798,26 +766,21 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
     typedPayload: { allow_break_crossing: false },
   },
   {
-    pillar: "distribution",
-    category: "Credit & Meeting Patterns",
-    ruleId: "R13 / D2",
-    label: "Theory Consecutive vs Non-Adjacent Day Spread",
+    ruleId: "CRS-02",
+    label: "Theory Consecutive Block vs Two-Day Spread",
     description:
-      "1–2 Cr theory completes in 1 day across 2 consecutive slots; 3 Cr theory spreads across 2 days with at least 1 gap day.",
-    defaultValue: "1–2 Cr: 2 consecutive slots | 3 Cr: >=1 day gap",
-    overrideValue: "Forbids back-to-back days for 3-credit theory",
-    effectiveValue: "3 Cr pairs Sun/Tue or Mon/Wed; 1–2 Cr consecutive",
+      "1–2 Cr theory completes in 1 day across 2 consecutive slots; 3 Cr theory meets on 2 different days.",
+    defaultValue: "1–2 Cr: 2 consecutive slots | 3 Cr: 2 different days",
+    overrideValue: "None",
+    effectiveValue: "3 Cr on 2 different days; 1–2 Cr consecutive",
     isLocked: true,
     snapshotRequirement: "course_pattern_rules",
     valueType: "textRule",
     typedPayload: { low_credit_consecutive: true, three_credit_spread: true },
   },
 
-  // Pillar 5 — UI Governance & Impact Warnings (R16)
   {
-    pillar: "governance",
-    category: "Snapshot Governance",
-    ruleId: "R16",
+    ruleId: "GOV-02",
     label: "Revision-Bound Policy Snapshot Integrity",
     description:
       "Binds all committee overrides to the accepted revision hash and requires fresh validation before publish.",
@@ -834,6 +797,7 @@ export const PREVIEW_POLICY_ITEMS: readonly PolicyConfigItem[] = [
 export const PREVIEW_READINESS_ITEMS: readonly ReadinessItem[] = [
   {
     id: "chk-dist-accepted",
+    ruleIds: ["ING-01"],
     category: "Accepted Distribution",
     title: "Accepted Course Distribution Revision",
     description: `Revision #4 (v7) verified with ${PREVIEW_DISTRIBUTION_RECORDS.length} CSE & service offerings and 3 audited overlays.`,
@@ -844,6 +808,7 @@ export const PREVIEW_READINESS_ITEMS: readonly ReadinessItem[] = [
   },
   {
     id: "chk-teacher-pending",
+    ruleIds: ["CRS-06"],
     category: "Faculty Allocation",
     title: "Unassigned Lab Instructor on Row 19 (CSE-2202)",
     description:
@@ -856,6 +821,7 @@ export const PREVIEW_READINESS_ITEMS: readonly ReadinessItem[] = [
   },
   {
     id: "chk-room-overcapacity",
+    ruleIds: ["RM-08"],
     category: "Room Allocation",
     title: "Combined Section Headcount Advisory (Row 24)",
     description:
@@ -868,10 +834,11 @@ export const PREVIEW_READINESS_ITEMS: readonly ReadinessItem[] = [
   },
   {
     id: "chk-faculty-windows",
-    category: "Faculty Availability (R4, R5)",
+    ruleIds: ["FAC-01", "FAC-02"],
+    category: "Faculty Availability",
     title: "External Blocks & Guest Windows Reconciled",
     description:
-      "CSE external teaching blocks (R4) and Math/Physics/EEE windows (R5) contain zero overlap conflicts.",
+      "CSE external teaching blocks and Math/Physics/EEE windows contain zero overlap conflicts.",
     severity: "info",
     affectedEntities: ["Guest Windows (GED / EEE / PHY)"],
     targetStage: "policy",
@@ -879,10 +846,11 @@ export const PREVIEW_READINESS_ITEMS: readonly ReadinessItem[] = [
   },
   {
     id: "chk-faculty-offdays",
-    category: "Faculty Workload (R7)",
-    title: "Permanent Faculty 2–3 Day-Off Bounds",
+    ruleIds: ["FAC-04"],
+    category: "Faculty Workload",
+    title: "Permanent Faculty Off-Days",
     description:
-      "All 14 permanent CSE faculty members satisfy the R7 2–3 weekly off-day requirement.",
+      "All 14 permanent CSE faculty members have 2 weekly off-days, or 3 with authorization.",
     severity: "info",
     affectedEntities: ["14 Permanent Faculty"],
     targetStage: "policy",
@@ -890,7 +858,8 @@ export const PREVIEW_READINESS_ITEMS: readonly ReadinessItem[] = [
   },
   {
     id: "chk-lab-calendars",
-    category: "Specialized Labs (R10, R11)",
+    ruleIds: ["RM-03", "RM-04"],
+    category: "Specialized Labs",
     title: "ECL & Physics Lab Exclusivity Verified",
     description:
       "PHY-1104 bound exclusively to Physics Lab; ECL windows locked to approved EEE slots.",
@@ -901,17 +870,19 @@ export const PREVIEW_READINESS_ITEMS: readonly ReadinessItem[] = [
   },
   {
     id: "chk-room-pool-ratio",
-    category: "Room Pool Capacity (R14, R15)",
+    ruleIds: ["RM-01", "CAL-01"],
+    category: "Room Pool Capacity",
     title: "Theory Pool Capacity Ratio (22.4% Buffer)",
     description:
-      "7 active theory halls across 7 daily slots provide 49 daily room-slots for 38 weekly theory sections.",
+      "7 active general classrooms across 7 daily slots provide 49 daily room-slots for 38 weekly theory sections.",
     severity: "info",
-    affectedEntities: ["7 Active Theory Halls", "R15 Grid"],
+    affectedEntities: ["7 Active General Classrooms", "7-Slot Grid"],
     targetStage: "policy",
     isResolved: true,
   },
   {
     id: "chk-engine-ready",
+    ruleIds: ["GOV-02"],
     category: "Solver Contract",
     title: "Schedule Generator Binding Ready",
     description:
@@ -951,21 +922,21 @@ export const PREVIEW_INFEASIBLE_RESULT: SolverExecutionResult = {
   variablesExplored: 14200,
   elapsedSeconds: 14.2,
   conflictDetails: [
-    "R10 ECL Window Conflict: EEE-2205 lab & PHY-1104 compete on Monday 10:00–12:00.",
-    "R4 Faculty Blackout: Dr. FA assigned CSE-4101 during declared Wednesday 14:00 external block.",
+    "RM-03 ECL Window Conflict: EEE-2205 lab & PHY-1104 compete on Monday 10:00–12:00.",
+    "FAC-01 Faculty Blackout: Dr. FA assigned CSE-4101 during declared Wednesday 14:00 external block.",
   ],
   conflictDiagnostics: [
     {
-      constraintId: "R10_ECL_WINDOW",
+      constraintId: "RM-03",
       title: "Shared ECL Lab Window Over-Subscription",
       humanExplanation:
         "Both EEE-2205 lab and PHY-1104 compete for ECL-1 on Monday 10:00–12:00.",
       affectedEntities: ["PHY-1104", "Room ECL-1"],
       targetStage: "policy",
-      suggestedAction: "Review R10 ECL lab window allocation in Policy Studio",
+      suggestedAction: "Review ECL lab window allocation in Policy Studio",
     },
     {
-      constraintId: "R4_FACULTY_BLACKOUT",
+      constraintId: "FAC-01",
       title: "Faculty External Commitment Overlap",
       humanExplanation:
         "Dr. FA has a registered external department block on Wednesday 14:00–16:00 conflicting with Row 42.",
@@ -1193,7 +1164,7 @@ export const PREVIEW_CANDIDATE_DIFF: readonly RoutineDiffItem[] = [
     cohort: "60-A+B",
     beforeSummary: "Mon P2 · RAB-205 (MSA)",
     afterSummary: "Mon P1 · RAB-302 (MSA / FK)",
-    reason: "Applied Revision #4 Col I co-teaching overlay & R14 90-seat room rule",
+    reason: "Applied Revision #4 Col I co-teaching overlay & 90-seat room rule",
   },
   {
     id: "diff-2",
@@ -1211,7 +1182,7 @@ export const PREVIEW_CANDIDATE_DIFF: readonly RoutineDiffItem[] = [
     cohort: "61-A",
     beforeSummary: "Unscheduled",
     afterSummary: "Sun P5 · SW-LAB-1 (MSA / NJ)",
-    reason: "R12 lab placement after midday break",
+    reason: "Lab placement after midday break",
   },
   {
     id: "diff-4",

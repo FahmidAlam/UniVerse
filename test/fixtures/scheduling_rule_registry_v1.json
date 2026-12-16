@@ -1,0 +1,1349 @@
+{
+  "schema_version": 1,
+  "domains": [
+    {
+      "prefix": "CAL",
+      "title": "Calendar, Time Grid & Breaks",
+      "description": "Daily periods, midday break, Friday Jummah, and online or late slot use."
+    },
+    {
+      "prefix": "SEC",
+      "title": "Section & Cohort Schedules",
+      "description": "Section weekends, batch fairness, gaps, and daily class load."
+    },
+    {
+      "prefix": "FAC",
+      "title": "Faculty Availability & Workload",
+      "description": "Off-days, availability windows, preferences, and daily teaching load."
+    },
+    {
+      "prefix": "CRS",
+      "title": "Courses, Credits & Eligibility",
+      "description": "Weekly class counts by credit, meeting patterns, and who may teach what."
+    },
+    {
+      "prefix": "RM",
+      "title": "Rooms, Lab Pools & Capacity",
+      "description": "Room pools, shared lab windows, availability, and seating capacity."
+    },
+    {
+      "prefix": "ING",
+      "title": "Distribution & Workbook Ingestion",
+      "description": "Source workbook integrity, row exclusions, and upload safety."
+    },
+    {
+      "prefix": "GOV",
+      "title": "Core Integrity, Diagnostics & Publication",
+      "description": "Clash-free placement, clear solver outcomes, and publish safeguards."
+    }
+  ],
+  "rules": [
+    {
+      "id": "CAL-01",
+      "domain": "CAL",
+      "title": "Daily Period Grid",
+      "short_label": "Daily Period Grid",
+      "legacy_ids": [
+        "R15"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Each day runs 6 or 7 regular on-campus periods with forward, non-overlapping clock times. Classes may only use configured days and periods.",
+      "configurable_at": [
+        "/admin/timetable/settings",
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [
+        "r15-period-grid"
+      ],
+      "conflict_codes": [
+        "no_usable_periods"
+      ],
+      "violation_keys": [
+        "invalid_time_slots",
+        "invalid_days"
+      ],
+      "violation_labels": {
+        "invalid_time_slots": "Invalid Time Slots",
+        "invalid_days": "Invalid Days"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.periods",
+        "timetable_settings.working_days",
+        "timetable_settings.excluded_periods"
+      ]
+    },
+    {
+      "id": "CAL-02",
+      "domain": "CAL",
+      "title": "Midday Break Detection",
+      "short_label": "Midday Break",
+      "legacy_ids": [
+        "R15"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "The midday break is the largest gap of at least 15 minutes between regular periods, unless set explicitly. Back-to-back class pairs are judged against this break.",
+      "configurable_at": [
+        "/admin/timetable/settings"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.periods"
+      ]
+    },
+    {
+      "id": "CAL-03",
+      "domain": "CAL",
+      "title": "Friday Jummah & Blocked Periods",
+      "short_label": "Friday Jummah Block",
+      "legacy_ids": [
+        "R15"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "No class may use the configured Friday Jummah period or any other blocked period.",
+      "configurable_at": [
+        "/admin/timetable/settings"
+      ],
+      "preflight_check_ids": [
+        "r15-friday-jummah"
+      ],
+      "conflict_codes": [],
+      "violation_keys": [
+        "blocked_period_violations"
+      ],
+      "violation_labels": {
+        "blocked_period_violations": "Blocked Period Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.friday_jummah_period",
+        "timetable_settings.friday_no_p4",
+        "timetable_settings.blocked_periods"
+      ]
+    },
+    {
+      "id": "CAL-04",
+      "domain": "CAL",
+      "title": "Friday Load Minimization",
+      "short_label": "Friday Load",
+      "legacy_ids": [],
+      "enforcement": "soft",
+      "status": "active",
+      "summary": "Friday classes are discouraged but allowed when the week needs them. A weight of 0 turns the preference off.",
+      "configurable_at": [
+        "/admin/timetable/settings"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [
+        "friday_classes"
+      ],
+      "db_targets": [
+        "timetable_settings.weights"
+      ]
+    },
+    {
+      "id": "CAL-05",
+      "domain": "CAL",
+      "title": "Daytime First, Online Last Resort",
+      "short_label": "Online Last Resort",
+      "legacy_ids": [],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "Daytime rooms are filled before any online slot is used, and online classes are kept to a minimum. Labs are never placed online.",
+      "configurable_at": [
+        "/admin/timetable/settings",
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [
+        "online_last_resort"
+      ],
+      "db_targets": [
+        "timetable_settings.online_periods",
+        "timetable_settings.allow_online_periods",
+        "timetable_settings.weights"
+      ]
+    },
+    {
+      "id": "CAL-06",
+      "domain": "CAL",
+      "title": "Late-Slot Avoidance",
+      "short_label": "Late Slots",
+      "legacy_ids": [],
+      "enforcement": "soft",
+      "status": "active",
+      "summary": "Classes in the last period of the day are discouraged.",
+      "configurable_at": [
+        "/admin/timetable/settings"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.weights"
+      ]
+    },
+    {
+      "id": "SEC-01",
+      "domain": "SEC",
+      "title": "Consecutive Two-Day Section Weekend",
+      "short_label": "Section Weekend",
+      "legacy_ids": [
+        "R1",
+        "D1"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "Every section gets two consecutive class-free days. The default weekend is preferred; a section override is enforced.",
+      "configurable_at": [
+        "/admin/timetable/batches",
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [
+        "r1-section-weekends"
+      ],
+      "conflict_codes": [
+        "invalid_section_weekend",
+        "section_slot_deficit"
+      ],
+      "violation_keys": [
+        "r1_section_weekend_violations"
+      ],
+      "violation_labels": {
+        "r1_section_weekend_violations": "Section Weekend Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "section_policies.weekend_override_days",
+        "policy_snapshots.default_section_weekend"
+      ]
+    },
+    {
+      "id": "SEC-02",
+      "domain": "SEC",
+      "title": "Batch Off-Day Fairness",
+      "short_label": "Batch Fairness",
+      "legacy_ids": [
+        "R2",
+        "D1"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Weekly off-days of sections in the same batch may differ by no more than the configured spread (default 1).",
+      "configurable_at": [
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "r2_batch_fairness_violations"
+      ],
+      "violation_labels": {
+        "r2_batch_fairness_violations": "Batch Off-Day Fairness Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "policy_snapshots.batch_max_off_day_spread"
+      ]
+    },
+    {
+      "id": "SEC-03",
+      "domain": "SEC",
+      "title": "Section Gap Limit",
+      "short_label": "Section Gaps",
+      "legacy_ids": [
+        "R3"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "A section never waits longer than the configured number of consecutive empty periods between classes (committee default 1, never more than 2). Shorter gaps are discouraged.",
+      "configurable_at": [
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "r3_section_gap_violations"
+      ],
+      "violation_labels": {
+        "r3_section_gap_violations": "Section Internal Gap Violations"
+      },
+      "soft_metric_keys": [
+        "r3_single_slot_holes",
+        "section_max_internal_gap"
+      ],
+      "db_targets": [
+        "policy_snapshots.max_section_internal_gap"
+      ]
+    },
+    {
+      "id": "SEC-04",
+      "domain": "SEC",
+      "title": "Section Daily Class Load",
+      "short_label": "Section Daily Load",
+      "legacy_ids": [
+        "SECTION_DAILY_CAP"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "On a teaching day a section has at least 2 classes whenever that is reachable, 2–5 as the target, and never more than 6. Days that start in the first period or end in the last are preferred.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [
+        "section_daily_cap_exceeded"
+      ],
+      "violation_keys": [
+        "section_daily_cap_violations",
+        "section_min_daily_violations",
+        "section_daily_span_violations"
+      ],
+      "violation_labels": {
+        "section_daily_cap_violations": "Section Daily Maximum Violations",
+        "section_min_daily_violations": "Section Daily Minimum Violations",
+        "section_daily_span_violations": "Section Daily Span Violations"
+      },
+      "soft_metric_keys": [
+        "section_daily_classes"
+      ],
+      "db_targets": [
+        "policy_snapshots.policy_payload"
+      ]
+    },
+    {
+      "id": "SEC-05",
+      "domain": "SEC",
+      "title": "Cohort Day Compactness",
+      "short_label": "Cohort Compactness",
+      "legacy_ids": [],
+      "enforcement": "soft",
+      "status": "active",
+      "summary": "Each extra day a section has classes is discouraged, so classes group into fewer days.",
+      "configurable_at": [
+        "/admin/timetable/settings"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.weights"
+      ]
+    },
+    {
+      "id": "SEC-06",
+      "domain": "SEC",
+      "title": "External & Retake Cohort Scheduling",
+      "short_label": "External & Retake Cohorts",
+      "legacy_ids": [],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Non-numeric and retake cohorts either only reserve the teacher's time (default) or are fully scheduled with slots and rooms.",
+      "configurable_at": [
+        "/admin/timetable/settings",
+        "/admin/routine"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.schedule_external_cohorts"
+      ]
+    },
+    {
+      "id": "FAC-01",
+      "domain": "FAC",
+      "title": "Faculty Booked & External Slots",
+      "short_label": "Booked Slots",
+      "legacy_ids": [
+        "R4"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "No class may overlap a slot where the teacher is already committed elsewhere.",
+      "configurable_at": [
+        "/admin/timetable/faculty"
+      ],
+      "preflight_check_ids": [
+        "r4-external-overlap"
+      ],
+      "conflict_codes": [],
+      "violation_keys": [
+        "r4_external_block_violations"
+      ],
+      "violation_labels": {
+        "r4_external_block_violations": "External Block Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_faculty.external_blocked_slots"
+      ]
+    },
+    {
+      "id": "FAC-02",
+      "domain": "FAC",
+      "title": "Guest & External Faculty Availability",
+      "short_label": "Guest Availability",
+      "legacy_ids": [
+        "R5"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Faculty with declared available slots teach only inside them. Guest faculty with none declared are either blocked (default) or open until declared, as configured.",
+      "configurable_at": [
+        "/admin/timetable/faculty",
+        "/admin/timetable/settings",
+        "/admin/routine"
+      ],
+      "preflight_check_ids": [
+        "r5-guest-availability"
+      ],
+      "conflict_codes": [
+        "guest_missing_availability"
+      ],
+      "violation_keys": [
+        "r5_guest_availability_violations"
+      ],
+      "violation_labels": {
+        "r5_guest_availability_violations": "Guest Availability Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_faculty.available_slots",
+        "timetable_faculty.pending_availability_mode",
+        "timetable_settings.guest_pending_availability_mode"
+      ]
+    },
+    {
+      "id": "FAC-03",
+      "domain": "FAC",
+      "title": "Adjunct Teaching-Day Bands",
+      "short_label": "Adjunct Day Bands",
+      "legacy_ids": [
+        "R6",
+        "D4"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "Adjunct teaching days scale with distinct courses: 2 courses in 1–2 days, 3 in 3–4 days, 4 or more in 4–5 days. A strong preference by default; mandatory in strict mode.",
+      "configurable_at": [
+        "/admin/timetable/faculty"
+      ],
+      "preflight_check_ids": [
+        "r6-r9-adjunct-bands"
+      ],
+      "conflict_codes": [
+        "adjunct_no_teachable_days"
+      ],
+      "violation_keys": [
+        "r6_adjunct_band_violations"
+      ],
+      "violation_labels": {
+        "r6_adjunct_band_violations": "Adjunct Day-Band Violations"
+      },
+      "soft_metric_keys": [
+        "r6_adjunct_workload"
+      ],
+      "db_targets": [
+        "timetable_faculty.employment_type",
+        "policy_snapshots.policy_payload"
+      ]
+    },
+    {
+      "id": "FAC-04",
+      "domain": "FAC",
+      "title": "Permanent Faculty Off-Days",
+      "short_label": "Permanent Off-Days",
+      "legacy_ids": [
+        "R7",
+        "D3"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "Permanent faculty have 2 weekly off-days, or 3 when explicitly authorized. With Hybrid Resolution on, 0 or 1 declared off-days are completed to 2 automatically.",
+      "configurable_at": [
+        "/admin/timetable/faculty",
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [
+        "r7-permanent-offdays"
+      ],
+      "conflict_codes": [
+        "permanent_invalid_off_days",
+        "teacher_slot_deficit",
+        "empty_session_domain"
+      ],
+      "violation_keys": [
+        "r7_permanent_offday_violations",
+        "dayoff_violations"
+      ],
+      "violation_labels": {
+        "r7_permanent_offday_violations": "Permanent Faculty Off-Day Violations",
+        "dayoff_violations": "Day-Off Violations"
+      },
+      "soft_metric_keys": [
+        "resolved_faculty_off_days"
+      ],
+      "db_targets": [
+        "timetable_faculty.off_days",
+        "timetable_faculty.allow_three_off_days",
+        "policy_snapshots.policy_payload"
+      ]
+    },
+    {
+      "id": "FAC-05",
+      "domain": "FAC",
+      "title": "Faculty Preferred & Avoided Slots",
+      "short_label": "Preferred & Avoided Slots",
+      "legacy_ids": [
+        "R8"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "Preferred slots are favoured in soft mode and become the only allowed slots in strict mode. Avoided slots are discouraged.",
+      "configurable_at": [
+        "/admin/timetable/faculty",
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [
+        "r8-strict-preferred-empty"
+      ],
+      "conflict_codes": [],
+      "violation_keys": [
+        "r8_strict_window_violations"
+      ],
+      "violation_labels": {
+        "r8_strict_window_violations": "Strict Faculty Window Violations"
+      },
+      "soft_metric_keys": [
+        "r8_faculty_preferences"
+      ],
+      "db_targets": [
+        "timetable_faculty.preferred_slots",
+        "timetable_faculty.preferred_slots_mode",
+        "timetable_faculty.avoided_slots"
+      ]
+    },
+    {
+      "id": "FAC-06",
+      "domain": "FAC",
+      "title": "SUST Adjunct Compactness",
+      "short_label": "SUST Compactness",
+      "legacy_ids": [
+        "R9"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "Travelling SUST adjuncts never wait longer than the configured gap between classes (default 2 periods), and their classes stay on one side of the break where possible.",
+      "configurable_at": [
+        "/admin/timetable/faculty",
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "r9_sust_gap_violations"
+      ],
+      "violation_labels": {
+        "r9_sust_gap_violations": "SUST Adjunct Gap Violations"
+      },
+      "soft_metric_keys": [
+        "r9_sust_compactness"
+      ],
+      "db_targets": [
+        "timetable_faculty.is_sust_adjunct",
+        "policy_snapshots.policy_payload"
+      ]
+    },
+    {
+      "id": "FAC-07",
+      "domain": "FAC",
+      "title": "Faculty Daily Class Load",
+      "short_label": "Faculty Daily Load",
+      "legacy_ids": [
+        "FACULTY_DAILY_CAP"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "A teacher has at most 5 classes a day, with 4 or fewer as the target. Days with no classes are allowed.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [
+        "faculty_daily_cap_exceeded"
+      ],
+      "violation_keys": [
+        "faculty_daily_cap_violations"
+      ],
+      "violation_labels": {
+        "faculty_daily_cap_violations": "Faculty Daily Maximum Violations"
+      },
+      "soft_metric_keys": [
+        "max_faculty_daily_classes"
+      ],
+      "db_targets": [
+        "policy_snapshots.policy_payload"
+      ]
+    },
+    {
+      "id": "FAC-08",
+      "domain": "FAC",
+      "title": "Contractual Faculty Mode",
+      "short_label": "Contractual Faculty",
+      "legacy_ids": [],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Contractual faculty are exempt from the permanent off-day count and the guest empty-availability block, but need at least one day they can teach.",
+      "configurable_at": [
+        "/admin/timetable/faculty"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [
+        "contractual_no_teachable_days"
+      ],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_faculty.employment_type"
+      ]
+    },
+    {
+      "id": "CRS-01",
+      "domain": "CRS",
+      "title": "Sessional Weekly Classes & 2+1 Pattern",
+      "short_label": "Sessional Pattern",
+      "legacy_ids": [
+        "R12",
+        "D5"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "Labs meet by credit: 1.0 cr -> 1/wk, 1.5 cr -> 2/wk, 2.0 cr -> 3/wk. A 2-credit lab may have one back-to-back pair, which crosses the midday break only when authorized.",
+      "configurable_at": [
+        "/admin/timetable/courses",
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [
+        "r12-d5-break-crossing"
+      ],
+      "conflict_codes": [
+        "r12_credit_count_override"
+      ],
+      "violation_keys": [
+        "r12_sessional_pattern_violations"
+      ],
+      "violation_labels": {
+        "r12_sessional_pattern_violations": "Sessional Break & Pattern Violations"
+      },
+      "soft_metric_keys": [
+        "r12_sessional_pairs"
+      ],
+      "db_targets": [
+        "catalog_courses.credit",
+        "catalog_courses.default_weekly_sessions",
+        "policy_snapshots.allow_sessional_across_break"
+      ]
+    },
+    {
+      "id": "CRS-02",
+      "domain": "CRS",
+      "title": "Theory Credit Pattern & Low-Credit Blocks",
+      "short_label": "Theory Slot Pattern",
+      "legacy_ids": [
+        "R13",
+        "D2"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "CSE theory of 2 credits or less runs as 2 consecutive slots in one room, or as single slots when configured; 2-credit Machine Learning keeps the 2-slot block by default. 3-credit theory meets twice a week on different days.",
+      "configurable_at": [
+        "/admin/timetable/settings",
+        "/admin/timetable/courses",
+        "/admin/routine"
+      ],
+      "preflight_check_ids": [
+        "r12-r13-credit-sessions"
+      ],
+      "conflict_codes": [
+        "r13_credit_count_override",
+        "r13_no_consecutive_slot_pair"
+      ],
+      "violation_keys": [
+        "r13_low_credit_theory_violations"
+      ],
+      "violation_labels": {
+        "r13_low_credit_theory_violations": "Low-Credit Theory Block Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.low_credit_cse_theory_consecutive",
+        "catalog_courses.theory_slot_mode"
+      ]
+    },
+    {
+      "id": "CRS-03",
+      "domain": "CRS",
+      "title": "One Class of a Course per Day",
+      "short_label": "Same-Day Ban",
+      "legacy_ids": [],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "A course meets a section at most once a day, except where a lab pair, a consecutive theory block, or an explicit exemption allows it.",
+      "configurable_at": [
+        "/admin/timetable/settings"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "same_day_sessions"
+      ],
+      "violation_labels": {
+        "same_day_sessions": "Same-Day Sessions"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.weights"
+      ]
+    },
+    {
+      "id": "CRS-04",
+      "domain": "CRS",
+      "title": "Lab Next to Its Theory Class",
+      "short_label": "Lab–Theory Adjacency",
+      "legacy_ids": [],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "A lab is placed on the same day as, and directly beside, its matching theory class, without the break in between.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "lab_theory_violations"
+      ],
+      "violation_labels": {
+        "lab_theory_violations": "Lab–Theory Adjacency Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": []
+    },
+    {
+      "id": "CRS-05",
+      "domain": "CRS",
+      "title": "Teacher–Course Eligibility",
+      "short_label": "Course Eligibility",
+      "legacy_ids": [
+        "COURSE_ELIGIBILITY"
+      ],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "Blocked teachers never teach the course. Once anyone is marked Allowed, only Allowed teachers may teach it. Must-teach sections are enforced; preferred sections and priority are favoured.",
+      "configurable_at": [
+        "/admin/timetable/course-eligibility"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [
+        "course_teacher_assignment_blocked"
+      ],
+      "violation_keys": [
+        "ineligible_assignments"
+      ],
+      "violation_labels": {
+        "ineligible_assignments": "Ineligible Assignments"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_course_eligibility.is_eligible",
+        "timetable_course_eligibility.priority",
+        "timetable_course_eligibility.preferred_sections",
+        "timetable_course_eligibility.section_constraint_mode"
+      ]
+    },
+    {
+      "id": "CRS-06",
+      "domain": "CRS",
+      "title": "Pending Teacher Selection",
+      "short_label": "Pending Teachers",
+      "legacy_ids": [],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "A course with no teacher yet gets one eligible teacher for all its weekly classes when an Allowed list exists; otherwise it stays pending.",
+      "configurable_at": [
+        "/admin/timetable/course-eligibility"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "unresolved_teachers"
+      ],
+      "violation_labels": {
+        "unresolved_teachers": "Unresolved Teachers"
+      },
+      "soft_metric_keys": [
+        "pending_faculty_assignments"
+      ],
+      "db_targets": [
+        "timetable_course_eligibility.is_eligible"
+      ]
+    },
+    {
+      "id": "RM-01",
+      "domain": "RM",
+      "title": "Room Pools & Room Identity",
+      "short_label": "Room Pools",
+      "legacy_ids": [
+        "R14"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Every room belongs to one pool, such as general classroom, gallery, CSE lab, ECL lab, or Physics lab. Different names for one physical room resolve to a single room.",
+      "configurable_at": [
+        "/admin/timetable/rooms"
+      ],
+      "preflight_check_ids": [
+        "r14-baseline-pools"
+      ],
+      "conflict_codes": [],
+      "violation_keys": [
+        "unknown_rooms"
+      ],
+      "violation_labels": {
+        "unknown_rooms": "Unknown Rooms"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_rooms.room_pool_role",
+        "timetable_rooms.is_active"
+      ]
+    },
+    {
+      "id": "RM-02",
+      "domain": "RM",
+      "title": "Course-to-Room Pool Matching",
+      "short_label": "Course Room Pool",
+      "legacy_ids": [],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Each course uses its matching pool. An explicit course setting wins, then the lab type, then a reading of the title and code.",
+      "configurable_at": [
+        "/admin/timetable/courses",
+        "/admin/routine"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "lab_room_violations"
+      ],
+      "violation_labels": {
+        "lab_room_violations": "Lab Room Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "catalog_courses.class_type",
+        "catalog_courses.notes"
+      ]
+    },
+    {
+      "id": "RM-03",
+      "domain": "RM",
+      "title": "Shared ECL Lab Windows",
+      "short_label": "ECL Lab Windows",
+      "legacy_ids": [
+        "R10"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "EEE labs run only in ECL rooms, and only inside the slots EEE has released.",
+      "configurable_at": [
+        "/admin/timetable/rooms"
+      ],
+      "preflight_check_ids": [
+        "r10-ecl-windows"
+      ],
+      "conflict_codes": [
+        "ecl_lab_no_room",
+        "ecl_lab_missing_windows",
+        "ecl_lab_capacity_deficit"
+      ],
+      "violation_keys": [
+        "r10_ecl_window_violations"
+      ],
+      "violation_labels": {
+        "r10_ecl_window_violations": "ECL Lab Window Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_rooms.room_pool_role",
+        "timetable_rooms.available_slots"
+      ]
+    },
+    {
+      "id": "RM-04",
+      "domain": "RM",
+      "title": "Physics Lab Exclusivity & Windows",
+      "short_label": "Physics Lab",
+      "legacy_ids": [
+        "R11"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Physics labs run only in the Physics lab, and only inside its declared slots.",
+      "configurable_at": [
+        "/admin/timetable/rooms",
+        "/admin/timetable/courses",
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [
+        "r11-physics-lab",
+        "r11-physics-lab-room",
+        "r11-physics-lab-windows"
+      ],
+      "conflict_codes": [
+        "physics_lab_no_room",
+        "physics_lab_missing_windows",
+        "physics_lab_capacity_deficit"
+      ],
+      "violation_keys": [
+        "r11_physics_lab_violations"
+      ],
+      "violation_labels": {
+        "r11_physics_lab_violations": "Physics Lab Exclusivity Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_rooms.room_pool_role",
+        "timetable_rooms.available_slots",
+        "catalog_courses.is_physics_lab",
+        "policy_snapshots.physics_lab_course_codes"
+      ]
+    },
+    {
+      "id": "RM-05",
+      "domain": "RM",
+      "title": "Room Availability & Booked Windows",
+      "short_label": "Room Availability",
+      "legacy_ids": [
+        "R14"
+      ],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "A room is used only on its open days and slots, outside slots booked by others. Rooms without a number in their name are kept in the pool.",
+      "configurable_at": [
+        "/admin/timetable/rooms"
+      ],
+      "preflight_check_ids": [
+        "r14-nondigit-rooms"
+      ],
+      "conflict_codes": [
+        "cse_lab_capacity_deficit",
+        "gallery_room_capacity_deficit",
+        "theory_room_capacity_deficit",
+        "room_allocation_failed"
+      ],
+      "violation_keys": [
+        "r14_room_window_violations",
+        "unplaced_rooms",
+        "unavailable_room_assignments"
+      ],
+      "violation_labels": {
+        "r14_room_window_violations": "Room Availability Window Violations",
+        "unplaced_rooms": "Unplaced Rooms (TBA)",
+        "unavailable_room_assignments": "Unavailable Room Assignments"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_rooms.available_slots",
+        "timetable_rooms.booked_slots",
+        "timetable_rooms.unavailable_days"
+      ]
+    },
+    {
+      "id": "RM-06",
+      "domain": "RM",
+      "title": "CSE Lab Theory Overflow",
+      "short_label": "Lab Theory Overflow",
+      "legacy_ids": [],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "When enabled, CSE theory may use a free CSE lab once classrooms run out. Labs always keep priority. Off by default.",
+      "configurable_at": [
+        "/admin/timetable/settings",
+        "/admin/routine"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [
+        "cse_lab_theory_overflow"
+      ],
+      "db_targets": [
+        "timetable_settings.allow_theory_in_cse_labs"
+      ]
+    },
+    {
+      "id": "RM-07",
+      "domain": "RM",
+      "title": "Tri-Semester Room Isolation",
+      "short_label": "Tri-Semester Rooms",
+      "legacy_ids": [],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Tri-semester sections use only the tri-semester room pool when one is configured. Other sections use those rooms last.",
+      "configurable_at": [
+        "/admin/timetable/rooms",
+        "/admin/timetable/batches"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "tri_semester_room_pool_violations"
+      ],
+      "violation_labels": {
+        "tri_semester_room_pool_violations": "Tri-Semester Room Pool Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_rooms.calendar_pool",
+        "section_policies.calendar_system"
+      ]
+    },
+    {
+      "id": "RM-08",
+      "domain": "RM",
+      "title": "Room Capacity & Joint-Section Gallery Priority",
+      "short_label": "Room Capacity",
+      "legacy_ids": [],
+      "enforcement": "hybrid",
+      "status": "active",
+      "summary": "A class never exceeds its room's known seating. Joint sections prefer a gallery; single sections prefer a general classroom.",
+      "configurable_at": [
+        "/admin/timetable/rooms"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "room_capacity_violations"
+      ],
+      "violation_labels": {
+        "room_capacity_violations": "Room Capacity Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_rooms.capacity"
+      ]
+    },
+    {
+      "id": "ING-01",
+      "domain": "ING",
+      "title": "Distribution Source Integrity",
+      "short_label": "Source Integrity",
+      "legacy_ids": [
+        "CD1"
+      ],
+      "enforcement": "ingest",
+      "status": "active",
+      "summary": "The uploaded workbook is never altered and is identified by its hash. Corrections to columns A–L are audited, and blank teachers or uncalculated formulas are flagged before solving.",
+      "configurable_at": [
+        "/admin/scheduling"
+      ],
+      "preflight_check_ids": [
+        "cd1-pending-teachers",
+        "cd1-uncached-formulas",
+        "cd1-distribution-complete"
+      ],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": [
+        "course_distribution_sources",
+        "course_distribution_revisions",
+        "course_distribution_corrections"
+      ]
+    },
+    {
+      "id": "ING-02",
+      "domain": "ING",
+      "title": "Offering Consolidation & Co-Teachers",
+      "short_label": "Offering Consolidation",
+      "legacy_ids": [],
+      "enforcement": "ingest",
+      "status": "active",
+      "summary": "Split rows for one section and course merge into one offering with all co-teachers and joint sections kept. Weekly classes come from the fixed setting, then the workbook, then the credit default.",
+      "configurable_at": [
+        "/admin/timetable/settings"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "teacher_assignment_mismatches"
+      ],
+      "violation_labels": {
+        "teacher_assignment_mismatches": "Teacher Assignment Mismatches"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_settings.weeks_in_term",
+        "timetable_settings.fixed_sessions_per_week",
+        "routines.teacher_codes"
+      ]
+    },
+    {
+      "id": "ING-03",
+      "domain": "ING",
+      "title": "Hidden, Red & Struck-Out Row Exclusion",
+      "short_label": "Excluded Rows",
+      "legacy_ids": [],
+      "enforcement": "ingest",
+      "status": "active",
+      "summary": "Rows that are hidden, marked red, struck out, or explicitly excluded are left out of the routine.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": []
+    },
+    {
+      "id": "ING-04",
+      "domain": "ING",
+      "title": "Project & Thesis Exclusion",
+      "short_label": "Project & Thesis",
+      "legacy_ids": [],
+      "enforcement": "ingest",
+      "status": "active",
+      "summary": "Projects, theses, internships, and capstones without a timetabled class are left out of the routine.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": []
+    },
+    {
+      "id": "ING-05",
+      "domain": "ING",
+      "title": "Rendered Workbook Validation",
+      "short_label": "Uploaded Routine Checks",
+      "legacy_ids": [],
+      "enforcement": "ingest",
+      "status": "active",
+      "summary": "An uploaded finished routine is checked against its own clock times for clashes and Friday Jummah overlap, with optional off-day, lab room, and eligibility checks.",
+      "configurable_at": [
+        "/admin/routine"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [
+        "unresolved_faculty_names"
+      ],
+      "db_targets": []
+    },
+    {
+      "id": "ING-06",
+      "domain": "ING",
+      "title": "Upload & Request Safety Limits",
+      "short_label": "Upload Safety",
+      "legacy_ids": [],
+      "enforcement": "gate",
+      "status": "active",
+      "summary": "Only safe .xlsx files of 15 MiB or less are accepted, without macros or encryption. Requests and simultaneous solver runs are limited.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": []
+    },
+    {
+      "id": "GOV-01",
+      "domain": "GOV",
+      "title": "Complete & Clash-Free Placement",
+      "short_label": "Clash-Free Placement",
+      "legacy_ids": [],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Every required class is placed exactly once, and no teacher, section, or room is in two classes at the same time.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "missing_courses",
+        "under_scheduled",
+        "over_scheduled",
+        "unexpected_courses",
+        "teacher_clashes",
+        "cohort_clashes",
+        "room_clashes"
+      ],
+      "violation_labels": {
+        "missing_courses": "Missing Courses",
+        "under_scheduled": "Under-Scheduled",
+        "over_scheduled": "Over-Scheduled",
+        "unexpected_courses": "Unexpected Courses",
+        "teacher_clashes": "Teacher Clashes",
+        "cohort_clashes": "Cohort Clashes",
+        "room_clashes": "Room Clashes"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "routines"
+      ]
+    },
+    {
+      "id": "GOV-02",
+      "domain": "GOV",
+      "title": "No Silent Relaxation & Clear Solver Outcomes",
+      "short_label": "Solver Outcomes",
+      "legacy_ids": [
+        "D6",
+        "R16"
+      ],
+      "enforcement": "gate",
+      "status": "active",
+      "summary": "The solver never weakens a mandatory rule to produce a result. It reports the outcome and the conflicts it can identify, and committee rules are managed in the interface.",
+      "configurable_at": [
+        "/admin/scheduling",
+        "/admin/timetable/settings"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [
+        "solver_time_limit_exhausted",
+        "interacting_constraints_conflict"
+      ],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": [
+        "solver_jobs",
+        "policy_snapshots"
+      ]
+    },
+    {
+      "id": "GOV-03",
+      "domain": "GOV",
+      "title": "Pre-Publish Validation Gate",
+      "short_label": "Validation Gate",
+      "legacy_ids": [],
+      "enforcement": "gate",
+      "status": "active",
+      "summary": "A generated routine cannot be published while any blocking validation counter or committee rule violation is above zero.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [
+        "policy_violation_count"
+      ],
+      "violation_labels": {
+        "policy_violation_count": "Committee Rule Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "timetable_runs.validation"
+      ]
+    },
+    {
+      "id": "GOV-04",
+      "domain": "GOV",
+      "title": "Archived Publication & Version Control",
+      "short_label": "Safe Publication",
+      "legacy_ids": [],
+      "enforcement": "gate",
+      "status": "active",
+      "summary": "Publishing archives the previous routine so it can be restored, and is refused if the distribution changed in the meantime.",
+      "configurable_at": [
+        "/admin/routine"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": [
+        "routine_versions",
+        "routines.is_active",
+        "publish_routine",
+        "restore_routine_version"
+      ]
+    },
+    {
+      "id": "GOV-05",
+      "domain": "GOV",
+      "title": "Scheduling Health Score",
+      "short_label": "Scheduling Health",
+      "legacy_ids": [],
+      "enforcement": "soft",
+      "status": "active",
+      "summary": "The dashboard score (0–100) combines clashes, unassigned rooms, capacity, daily load, and off-day advisories. It informs; it does not block publishing.",
+      "configurable_at": [],
+      "preflight_check_ids": [],
+      "conflict_codes": [],
+      "violation_keys": [],
+      "violation_labels": {},
+      "soft_metric_keys": [],
+      "db_targets": []
+    }
+  ],
+  "policy_violation_keys": [
+    "r1_section_weekend_violations",
+    "r2_batch_fairness_violations",
+    "r3_section_gap_violations",
+    "r4_external_block_violations",
+    "r5_guest_availability_violations",
+    "r6_adjunct_band_violations",
+    "r7_permanent_offday_violations",
+    "r8_strict_window_violations",
+    "r9_sust_gap_violations",
+    "r10_ecl_window_violations",
+    "r11_physics_lab_violations",
+    "r12_sessional_pattern_violations",
+    "r13_low_credit_theory_violations",
+    "r14_room_window_violations",
+    "faculty_daily_cap_violations",
+    "section_daily_cap_violations",
+    "section_min_daily_violations",
+    "section_daily_span_violations",
+    "tri_semester_room_pool_violations"
+  ],
+  "legacy_primary_rule": {
+    "D1": "SEC-01",
+    "R14": "RM-05",
+    "R15": "CAL-01"
+  },
+  "contextual_conflict_codes": {
+    "teacher_slot_deficit": [
+      "FAC-01",
+      "FAC-02",
+      "FAC-04",
+      "FAC-05"
+    ],
+    "empty_session_domain": [
+      "FAC-01",
+      "FAC-02",
+      "FAC-04",
+      "FAC-05"
+    ]
+  }
+}

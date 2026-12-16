@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/AsyncStates";
 import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
@@ -395,7 +396,7 @@ export function ManageCoursesPage() {
           </div>
           {c.is_physics_lab && (
             <span className="font-mono-tabular text-[11px] font-medium text-[var(--sem-joint-ink)]">
-              R11 Physics Lab Bound
+              Physics Lab Bound
             </span>
           )}
         </div>
@@ -945,12 +946,16 @@ export function ManageCoursesPage() {
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="course-credit"
-                  className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
-                >
-                  Credits (R12/R13)
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label
+                    htmlFor="course-credit"
+                    className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                  >
+                    Credits
+                  </label>
+                  <RuleBadge rule="CRS-01" />
+                  <RuleBadge rule="CRS-02" />
+                </div>
                 <input
                   id="course-credit"
                   type="number"
@@ -1054,7 +1059,8 @@ export function ManageCoursesPage() {
                 <div className="flex flex-col gap-2 py-3">
                   <div>
                     <div className="text-[13px] font-medium text-[var(--ink-primary)]">
-                      Theory Consecutive-Slot Pattern (R13)
+                      Theory Consecutive-Slot Pattern{" "}
+                      <RuleBadge rule="CRS-02" />
                     </div>
                     <div className="text-[11.5px] text-[var(--ink-muted)]">
                       Override the term default for this course (e.g., mark a
@@ -1107,7 +1113,7 @@ export function ManageCoursesPage() {
                 >
                   <div>
                     <div className="font-medium text-[var(--ink-primary)]">
-                      Physics Lab Course (R11)
+                      Physics Lab Course <RuleBadge rule="RM-04" />
                     </div>
                     <div className="text-[11.5px] text-[var(--ink-muted)]">
                       Bind exclusively to Physics Lab rooms during preflight &amp; solve

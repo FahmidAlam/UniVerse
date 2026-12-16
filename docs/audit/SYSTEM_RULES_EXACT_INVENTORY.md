@@ -1,7 +1,76 @@
-# UniVerse — Exact Inventory of All System Rules (Current State Audit)
+# UniVerse — Exact Inventory of All System Rules
 
 > **Purpose:** Complete, source-verified inventory of every scheduling, validation, ingest, room, faculty, section, distribution, and database rule currently present in UniVerse — capturing its **exact current ID (or lack of ID)**, exact mechanics/thresholds, and every place it appears across `engine/`, `supabase/`, `apps/web/`, and `lib/`.
-> **Status:** Read-only audit baseline prepared prior to rule taxonomy restructuring. Zero code or rule IDs were modified.
+> **Status (2026-12-16):** Harmonization complete. §0 is the current state. §1–§5 are the audit baseline taken before the change and keep the old names on purpose.
+
+---
+
+## 0. Current State: Canonical Rule Registry
+
+Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/rule_registry.py`. `engine/tools/sync_rule_registry.py` writes the two mirrors, `test/fixtures/scheduling_rule_registry_v1.json` and `apps/web/src/core/rules/ruleRegistry.generated.ts`; run it after every registry edit. `engine/tests/test_rule_registry_parity.py` and `apps/web/tests/unit/ruleRegistryParity.test.ts` fail when a mirror, an emitted conflict code, a preflight check or a validation counter is out of step.
+
+### 0.1 Canonical ↔ Legacy Crosswalk
+
+| Canonical | Title | Domain | Legacy | Enforcement | Validation keys |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `CAL-01` | Daily Period Grid | Calendar, Time Grid & Breaks | `R15` | hard | `invalid_time_slots`, `invalid_days` |
+| `CAL-02` | Midday Break Detection | Calendar, Time Grid & Breaks | `R15` | hard | — |
+| `CAL-03` | Friday Jummah & Blocked Periods | Calendar, Time Grid & Breaks | `R15` | hard | `blocked_period_violations` |
+| `CAL-04` | Friday Load Minimization | Calendar, Time Grid & Breaks | — | soft | — |
+| `CAL-05` | Daytime First, Online Last Resort | Calendar, Time Grid & Breaks | — | hybrid | — |
+| `CAL-06` | Late-Slot Avoidance | Calendar, Time Grid & Breaks | — | soft | — |
+| `SEC-01` | Consecutive Two-Day Section Weekend | Section & Cohort Schedules | `R1` · `D1` | hybrid | `r1_section_weekend_violations` |
+| `SEC-02` | Batch Off-Day Fairness | Section & Cohort Schedules | `R2` · `D1` | hard | `r2_batch_fairness_violations` |
+| `SEC-03` | Section Gap Limit | Section & Cohort Schedules | `R3` | hybrid | `r3_section_gap_violations` |
+| `SEC-04` | Section Daily Class Load | Section & Cohort Schedules | `SECTION_DAILY_CAP` | hybrid | `section_daily_cap_violations`, `section_min_daily_violations`, `section_daily_span_violations` |
+| `SEC-05` | Cohort Day Compactness | Section & Cohort Schedules | — | soft | — |
+| `SEC-06` | External & Retake Cohort Scheduling | Section & Cohort Schedules | — | hard | — |
+| `FAC-01` | Faculty Booked & External Slots | Faculty Availability & Workload | `R4` | hard | `r4_external_block_violations` |
+| `FAC-02` | Guest & External Faculty Availability | Faculty Availability & Workload | `R5` | hard | `r5_guest_availability_violations` |
+| `FAC-03` | Adjunct Teaching-Day Bands | Faculty Availability & Workload | `R6` · `D4` | hybrid | `r6_adjunct_band_violations` |
+| `FAC-04` | Permanent Faculty Off-Days | Faculty Availability & Workload | `R7` · `D3` | hybrid | `r7_permanent_offday_violations`, `dayoff_violations` |
+| `FAC-05` | Faculty Preferred & Avoided Slots | Faculty Availability & Workload | `R8` | hybrid | `r8_strict_window_violations` |
+| `FAC-06` | SUST Adjunct Compactness | Faculty Availability & Workload | `R9` | hybrid | `r9_sust_gap_violations` |
+| `FAC-07` | Faculty Daily Class Load | Faculty Availability & Workload | `FACULTY_DAILY_CAP` | hybrid | `faculty_daily_cap_violations` |
+| `FAC-08` | Contractual Faculty Mode | Faculty Availability & Workload | — | hard | — |
+| `CRS-01` | Sessional Weekly Classes & 2+1 Pattern | Courses, Credits & Eligibility | `R12` · `D5` | hybrid | `r12_sessional_pattern_violations` |
+| `CRS-02` | Theory Credit Pattern & Low-Credit Blocks | Courses, Credits & Eligibility | `R13` · `D2` | hard | `r13_low_credit_theory_violations` |
+| `CRS-03` | One Class of a Course per Day | Courses, Credits & Eligibility | — | hybrid | `same_day_sessions` |
+| `CRS-04` | Lab Next to Its Theory Class | Courses, Credits & Eligibility | — | hybrid | `lab_theory_violations` |
+| `CRS-05` | Teacher–Course Eligibility | Courses, Credits & Eligibility | `COURSE_ELIGIBILITY` | hybrid | `ineligible_assignments` |
+| `CRS-06` | Pending Teacher Selection | Courses, Credits & Eligibility | — | hybrid | `unresolved_teachers` |
+| `RM-01` | Room Pools & Room Identity | Rooms, Lab Pools & Capacity | `R14` | hard | `unknown_rooms` |
+| `RM-02` | Course-to-Room Pool Matching | Rooms, Lab Pools & Capacity | — | hard | `lab_room_violations` |
+| `RM-03` | Shared ECL Lab Windows | Rooms, Lab Pools & Capacity | `R10` | hard | `r10_ecl_window_violations` |
+| `RM-04` | Physics Lab Exclusivity & Windows | Rooms, Lab Pools & Capacity | `R11` | hard | `r11_physics_lab_violations` |
+| `RM-05` | Room Availability & Booked Windows | Rooms, Lab Pools & Capacity | `R14` | hard | `r14_room_window_violations`, `unplaced_rooms`, `unavailable_room_assignments` |
+| `RM-06` | CSE Lab Theory Overflow | Rooms, Lab Pools & Capacity | — | hybrid | — |
+| `RM-07` | Tri-Semester Room Isolation | Rooms, Lab Pools & Capacity | — | hard | `tri_semester_room_pool_violations` |
+| `RM-08` | Room Capacity & Joint-Section Gallery Priority | Rooms, Lab Pools & Capacity | — | hybrid | `room_capacity_violations` |
+| `ING-01` | Distribution Source Integrity | Distribution & Workbook Ingestion | `CD1` | ingest | — |
+| `ING-02` | Offering Consolidation & Co-Teachers | Distribution & Workbook Ingestion | — | ingest | `teacher_assignment_mismatches` |
+| `ING-03` | Hidden, Red & Struck-Out Row Exclusion | Distribution & Workbook Ingestion | — | ingest | — |
+| `ING-04` | Project & Thesis Exclusion | Distribution & Workbook Ingestion | — | ingest | — |
+| `ING-05` | Rendered Workbook Validation | Distribution & Workbook Ingestion | — | ingest | — |
+| `ING-06` | Upload & Request Safety Limits | Distribution & Workbook Ingestion | — | gate | — |
+| `GOV-01` | Complete & Clash-Free Placement | Core Integrity, Diagnostics & Publication | — | hard | `missing_courses`, `under_scheduled`, `over_scheduled`, `unexpected_courses`, `teacher_clashes`, `cohort_clashes`, `room_clashes` |
+| `GOV-02` | No Silent Relaxation & Clear Solver Outcomes | Core Integrity, Diagnostics & Publication | `D6` · `R16` | gate | — |
+| `GOV-03` | Pre-Publish Validation Gate | Core Integrity, Diagnostics & Publication | — | gate | `policy_violation_count` |
+| `GOV-04` | Archived Publication & Version Control | Core Integrity, Diagnostics & Publication | — | gate | — |
+| `GOV-05` | Scheduling Health Score | Core Integrity, Diagnostics & Publication | — | soft | — |
+
+`D1` covers `SEC-01` and `SEC-02`, `R14` covers `RM-01` and `RM-05`, and `R15` covers `CAL-01` to `CAL-03`. A lookup by legacy ID alone returns `SEC-01`, `RM-05` and `CAL-01`.
+
+### 0.2 What Stayed the Same
+
+- All violation keys, database columns, enum values and solver arithmetic.
+- `rule` on a conflict keeps its old value (`R7`, `FACULTY_DAILY_CAP`). `rule_id`, `legacy_rule` and `legacy_ids` sit beside it.
+- No SQL migration was needed. Rule IDs are not stored in any column or constraint, and no migration raises a user-facing message that names an old rule code. `db_targets` in the registry records the columns each rule reads.
+
+### 0.3 Known Remaining Gaps
+
+- `timetable_settings.weights.spread` ("Balanced Daily Load") and `service_scope` ("External Service Course Handling") are saved but the solver reads neither. Both controls now say so and carry no rule badge.
+- Flutter mobile does not receive the configured Jummah period, so it recognises the break from the usual prayer window and shows only the real gap between classes.
 
 ---
 
@@ -95,7 +164,7 @@ Right now, rules across UniVerse fall into **five separate, overlapping naming b
 
 ---
 
-## 5. Specific Inconsistencies & Copy/Mapping Gaps Observed (For Your Restructuring Audit)
+## 5. Inconsistencies Found by the Audit (All Resolved Unless Listed in §0.3)
 
 1. **Fragmented Rule Taxonomy:** `R1`–`R15` (plus unused `R16`), `D1`–`D6` (with `D3`/`D5` leaking into UI and `D6` emitted by engine), `CD1` (engine-only, invisible in UI), `COURSE_ELIGIBILITY` / `FACULTY_DAILY_CAP` / `SECTION_DAILY_CAP` (ALL-CAPS engine tags), and 24+ unnumbered rules.
 2. **Three Conflicting Pillar Groupings in React Web:**

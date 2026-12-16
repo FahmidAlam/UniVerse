@@ -64,7 +64,7 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         cohort: "Batch 58 B+C",
         room: "RAB-302",
         category: "joint",
-        ruleStatus: "Joint B+C Cohort · R7 Off-Day Respected",
+        ruleStatus: "Joint B+C Cohort · Off-Day Respected",
         overrideNote:
           "Joint B+C theory offering shared across Sections 58 B and 58 C.",
       },
@@ -102,14 +102,14 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         period: 2,
         code: "CSE-3101",
         courseTitle: "Database Management Systems",
-        actorOrGroup: r7Enforced ? "EBH" : "EBH (R7 Clash)",
+        actorOrGroup: r7Enforced ? "EBH" : "EBH (Off-Day Clash)",
         instructor: "EBH",
         cohort: "Batch 58 B+C",
         room: "RAB-302",
         category: r7Enforced ? "joint" : "block",
         ruleStatus: r7Enforced
-          ? "R7 Enforced · Placed on Monday (EBH Thu–Fri Off)"
-          : "R7 Violation · Scheduled on EBH Permanent Off-Day",
+          ? "Off-Day Enforced · Placed on Monday (EBH Thu–Fri Off)"
+          : "Violation · Scheduled on EBH Permanent Off-Day",
         overrideNote: r7Enforced
           ? "Moved from Thu into Monday slot to satisfy EBH Thu–Fri off-day policy."
           : "Conflict flagged: permanent faculty off-day enforcement is disabled.",
@@ -252,14 +252,14 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         period: 2,
         code: "CSE-3101",
         courseTitle: "Database Management Systems",
-        actorOrGroup: r7Enforced ? "58 B+C" : "R7 Violation",
+        actorOrGroup: r7Enforced ? "58 B+C" : "Off-Day Violation",
         instructor: "EBH",
         cohort: "Batch 58 B+C",
         room: "RAB-302",
         category: r7Enforced ? "joint" : "block",
         ruleStatus: r7Enforced
-          ? "R7 Enforced · Placed on Monday"
-          : "R7 Violation · Thu Off-Day Violated",
+          ? "Off-Day Enforced · Placed on Monday"
+          : "Violation · Thu Off-Day Broken",
       },
       {
         id: "cse-4101-tue",
@@ -297,10 +297,10 @@ export function buildSandboxSlots(cfg: SandboxConfig): SandboxSlot[] {
         courseTitle: "Permanent Faculty Off-Day",
         actorOrGroup: "EBH Bound",
         instructor: "EBH",
-        cohort: "Policy R7",
-        room: "R7 Held",
+        cohort: "Off-Day Policy",
+        room: "Held",
         category: "block",
-        ruleStatus: "Hybrid R7 Lock · Thursday Reserved Off-Day",
+        ruleStatus: "Off-Day Lock · Thursday Reserved Off-Day",
       });
     }
     if (jummah) {

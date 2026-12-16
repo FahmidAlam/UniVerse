@@ -992,23 +992,23 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                     f"{s['code']} ({s['cohort']}) with its configured Allowed "
                     "faculty."
                 )
-            c_rule = "R7"
+            c_rule_id = "FAC-04"
             c_entity_type = "course"
             c_entity_id = f"{s['cohort']} {s['code']}"
             for t in teachers_of(s):
                 prof = (cfg.get("teacher_profiles") or {}).get(str(t).strip().upper()) or {}
                 if str(prof.get("preferred_slots_mode") or "soft").lower() == "strict" and prof.get("preferred_slots"):
-                    c_rule = "R8"
+                    c_rule_id = "FAC-05"
                     c_entity_type = "faculty"
                     c_entity_id = t
                     break
                 if prof.get("employment_type") == "guest":
-                    c_rule = "R5"
+                    c_rule_id = "FAC-02"
                     c_entity_type = "faculty"
                     c_entity_id = t
                     break
                 if prof.get("external_blocked_slots"):
-                    c_rule = "R4"
+                    c_rule_id = "FAC-01"
                     c_entity_type = "faculty"
                     c_entity_id = t
                     break
@@ -1019,7 +1019,7 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                 "proven_infeasible": True,
                 "conflicts": [
                     policy_constraints.make_conflict(
-                        rule=c_rule,
+                        rule_id=c_rule_id,
                         code="empty_session_domain",
                         entity_type=c_entity_type,
                         entity_id=c_entity_id,
@@ -1682,7 +1682,7 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
         for rf in room_failures[:10]:
             policy_warnings.append(
                 policy_constraints.make_conflict(
-                    rule="R14",
+                    rule_id="RM-05",
                     code="room_allocation_failed",
                     entity_type="room",
                     entity_id=f"{rf['cohort']} {rf['code']}",

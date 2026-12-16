@@ -46,7 +46,7 @@ const INPUT_NODES: readonly TopologyNodeMeta[] = [
     title: "Faculty & Policy Rules",
     subtitle: "Committee rules & off-day bounds",
     caption:
-      "Routine Committee scheduling rules, faculty off-day bounds, and Friday P4 Jummah blocks govern every valid slot.",
+      "Routine Committee scheduling rules, faculty off-day bounds, and Friday Jummah blocks govern every valid slot.",
     connectedTo: ["policies", "engine"],
     Icon: SlidersHorizontal,
   },

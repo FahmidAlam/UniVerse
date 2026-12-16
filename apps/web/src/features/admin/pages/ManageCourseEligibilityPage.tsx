@@ -37,6 +37,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   clearDistributionBoardSnapshot,
@@ -867,6 +868,7 @@ export function ManageCourseEligibilityPage() {
         data-testid="eligibility-coverage-strip"
         className="ledger-card flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 text-[12px]"
       >
+        <RuleBadge rule="CRS-05" />
         <span className="font-mono-tabular text-[var(--ink-primary)]">
           <strong>Active faculty assigned:</strong>{" "}
           {coverageSummary.eligibleFacultyCount} /{" "}

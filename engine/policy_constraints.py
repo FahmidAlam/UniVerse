@@ -16,6 +16,7 @@ from typing import Any
 from ortools.sat.python import cp_model
 
 import domain
+import rule_registry
 from ingest import normalize_course_code
 from room_policy import (
     classify_lab_kind,
@@ -186,7 +187,7 @@ def build_grid_topology(
 
 def make_conflict(
     *,
-    rule: str,
+    rule_id: str,
     code: str,
     entity_type: str,
     entity_id: str,
@@ -195,9 +196,17 @@ def make_conflict(
     severity: str = "blocker",
     suggested_route: str | None = None,
     context: dict[str, Any] | None = None,
+    legacy_rule: str | None = None,
 ) -> dict[str, Any]:
+    """Build one structured conflict.
+
+    `rule` keeps its historical value (`R7`, `FACULTY_DAILY_CAP`, ...) for stored
+    runs and older clients; `rule_id` is the canonical registry ID.
+    """
+    reference = rule_registry.rule_reference(rule_id, legacy_rule)
     return {
-        "rule": rule,
+        "rule": reference["legacy_rule"],
+        **reference,
         "severity": severity,
         "code": code,
         "entity_type": entity_type,
@@ -878,13 +887,13 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                 if expected_lab is not None:
                     if (source_natural is not None and source_natural != expected_lab) or old_req != expected_lab:
                         msg = (
-                            f"{code} {o['cohort']}: R12 requires {expected_lab} weekly class(es) for a "
+                            f"{code} {o['cohort']}: the sessional pattern (CRS-01) requires {expected_lab} weekly class(es) for a "
                             f"{cr}-credit sessional (distribution had {source_natural or old_req}/wk)."
                         )
                         warnings.append(msg)
                         policy_warnings.append(
                             make_conflict(
-                                rule="R12",
+                                rule_id="CRS-01",
                                 code="r12_credit_count_override",
                                 entity_type="course",
                                 entity_id=code,
@@ -903,13 +912,13 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                     if (source_natural is not None and source_natural != expected) or old_req != expected:
                         cr_label = f"{float(credit)}-credit " if credit is not None else ""
                         msg = (
-                            f"{code} {o['cohort']}: R13/D2 requires {expected} consecutive weekly classes "
+                            f"{code} {o['cohort']}: the theory slot pattern (CRS-02) requires {expected} consecutive weekly classes "
                             f"for {cr_label}theory course (distribution had {source_natural or old_req}/wk)."
                         )
                         warnings.append(msg)
                         policy_warnings.append(
                             make_conflict(
-                                rule="R13",
+                                rule_id="CRS-02",
                                 code="r13_credit_count_override",
                                 entity_type="course",
                                 entity_id=code,
@@ -927,13 +936,13 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                     if (source_natural is not None and source_natural != expected) or old_req != expected:
                         cr_label = f"{float(credit)}-credit " if credit is not None else ""
                         msg = (
-                            f"{code} {o['cohort']}: R13 1-slot-per-class mode sets {expected} weekly class "
+                            f"{code} {o['cohort']}: 1-slot-per-class mode (CRS-02) sets {expected} weekly class "
                             f"for {cr_label}theory course (distribution had {source_natural or old_req}/wk)."
                         )
                         warnings.append(msg)
                         policy_warnings.append(
                             make_conflict(
-                                rule="R13",
+                                rule_id="CRS-02",
                                 code="r13_credit_count_override",
                                 entity_type="course",
                                 entity_id=code,
@@ -960,7 +969,7 @@ def apply_policy_to_dataset(dataset: dict[str, Any], cfg: dict[str, Any]) -> dic
                         warnings.append(msg)
                         policy_warnings.append(
                             make_conflict(
-                                rule="R13",
+                                rule_id="CRS-02",
                                 code="r13_credit_count_override",
                                 entity_type="course",
                                 entity_id=code,
@@ -1068,7 +1077,7 @@ def check_presolve_inputs(
     if not periods:
         conflicts.append(
             make_conflict(
-                rule="R15",
+                rule_id="CAL-01",
                 code="no_usable_periods",
                 entity_type="settings",
                 entity_id="periods",
@@ -1125,7 +1134,7 @@ def check_presolve_inputs(
             context["conflict_kind"] = conflict_kind
         conflicts.append(
             make_conflict(
-                rule="COURSE_ELIGIBILITY",
+                rule_id="CRS-05",
                 code="course_teacher_assignment_blocked",
                 entity_type="faculty",
                 entity_id=teacher,
@@ -1269,14 +1278,14 @@ def check_presolve_inputs(
             if len(avail) == 0 and pending_mode != "open_until_declared":
                 conflicts.append(
                     make_conflict(
-                        rule="R5",
+                        rule_id="FAC-02",
                         code="guest_missing_availability",
                         entity_type="faculty",
                         entity_id=ac,
                         message=(
                             f"Guest faculty {ac} has 0 declared available slots but is assigned to "
                             f"{assigned_teachers[ac]} weekly session(s). Undeclared guest availability "
-                            f"means zero open slots under strict R5 (declare slots or switch to Open Until Declared)."
+                            f"means zero open slots under strict whitelist mode (declare slots or switch to Open Until Declared)."
                         ),
                         proven=True,
                     )
@@ -1297,13 +1306,13 @@ def check_presolve_inputs(
             if len(off_days) > 3 or (len(off_days) == 3 and not allow_three):
                 conflicts.append(
                     make_conflict(
-                        rule="R7",
+                        rule_id="FAC-04",
                         code="permanent_invalid_off_days",
                         entity_type="faculty",
                         entity_id=ac,
                         message=(
                             f"Permanent faculty {ac} has {len(off_days)} configured off-day(s) "
-                            f"(allow_three_off_days={allow_three}); R7/D3 requires 2 off-days or "
+                            f"(allow_three_off_days={allow_three}); the permanent off-day rule (FAC-04) requires 2 off-days or "
                             f"explicit authorization for 3 off-days."
                         ),
                         proven=True,
@@ -1312,13 +1321,13 @@ def check_presolve_inputs(
             elif len(off_days) in (0, 1) and not auto_resolve:
                 conflicts.append(
                     make_conflict(
-                        rule="R7",
+                        rule_id="FAC-04",
                         code="permanent_invalid_off_days",
                         entity_type="faculty",
                         entity_id=ac,
                         message=(
                             f"Permanent faculty {ac} has {len(off_days)} configured off-day(s) "
-                            f"with auto_resolve_undeclared_off_days disabled; R7/D3 requires 2 declared off-days."
+                            f"with auto_resolve_undeclared_off_days disabled; the permanent off-day rule (FAC-04) requires 2 declared off-days."
                         ),
                         proven=True,
                     )
@@ -1327,8 +1336,9 @@ def check_presolve_inputs(
             if days and set(days) <= set(off_days):
                 conflicts.append(
                     make_conflict(
-                        rule="R6" if emp == "adjunct" else "R7",
-                        code=f"{emp}_no_teachable_days",
+                        rule_id="FAC-03" if emp == "adjunct" else "FAC-08",
+                        legacy_rule="R6" if emp == "adjunct" else "R7",
+                        code="adjunct_no_teachable_days" if emp == "adjunct" else "contractual_no_teachable_days",
                         entity_type="faculty",
                         entity_id=ac,
                         message=(
@@ -1348,13 +1358,13 @@ def check_presolve_inputs(
             label = f"{sec.get('batch', '?')}-{sec.get('section', '?')}"
             conflicts.append(
                 make_conflict(
-                    rule="R1",
+                    rule_id="SEC-01",
                     code="invalid_section_weekend",
                     entity_type="section",
                     entity_id=label,
                     message=(
                         f"Section {label} declares non-consecutive weekend override {raw_days}; "
-                        f"R1 requires 2 consecutive weekdays."
+                        f"The section weekend rule (SEC-01) requires 2 consecutive weekdays."
                     ),
                     proven=True,
                 )
@@ -1389,13 +1399,13 @@ def check_presolve_inputs(
             codes = sorted({str(s["code"]).upper() for s in eee_lab_sessions})
             conflicts.append(
                 make_conflict(
-                    rule="R10",
+                    rule_id="RM-03",
                     code="ecl_lab_no_room",
                     entity_type="room",
                     entity_id=", ".join(codes),
                     message=(
                         f"No ECL laboratory room is configured or active for EEE lab course(s) "
-                        f"{', '.join(codes)}; EEE labs require an active ECL room (R10)."
+                        f"{', '.join(codes)}; EEE labs require an active ECL room (RM-03)."
                     ),
                     proven=True,
                 )
@@ -1411,13 +1421,13 @@ def check_presolve_inputs(
             if open_ecl_slots == 0:
                 conflicts.append(
                     make_conflict(
-                        rule="R10",
+                        rule_id="RM-03",
                         code="ecl_lab_missing_windows",
                         entity_type="room",
                         entity_id=", ".join(ecl_rooms),
                         message=(
                             f"EEE laboratory course(s) require an ECL lab, but active ECL room(s) "
-                            f"({', '.join(ecl_rooms)}) have 0 open available_slots (R10)."
+                            f"({', '.join(ecl_rooms)}) have 0 open available_slots (RM-03)."
                         ),
                         proven=True,
                     )
@@ -1429,13 +1439,13 @@ def check_presolve_inputs(
             codes = sorted({str(s["code"]).upper() for s in physics_sessions})
             conflicts.append(
                 make_conflict(
-                    rule="R11",
+                    rule_id="RM-04",
                     code="physics_lab_no_room",
                     entity_type="room",
                     entity_id=", ".join(codes),
                     message=(
                         f"Physics lab course(s) {', '.join(codes)} require an active room with "
-                        f"room_pool_role='physics_lab' (R11)."
+                        f"room_pool_role='physics_lab' (RM-04)."
                     ),
                     proven=True,
                 )
@@ -1451,13 +1461,13 @@ def check_presolve_inputs(
             if open_phy_slots == 0:
                 conflicts.append(
                     make_conflict(
-                        rule="R11",
+                        rule_id="RM-04",
                         code="physics_lab_missing_windows",
                         entity_type="room",
                         entity_id=", ".join(phy_rooms),
                         message=(
                             f"Physics lab room(s) ({', '.join(phy_rooms)}) have 0 open "
-                            f"available_slots for bound Physics lab courses (R11)."
+                            f"available_slots for bound Physics lab courses (RM-04)."
                         ),
                         proven=True,
                     )
@@ -2464,7 +2474,7 @@ def add_policy_constraints(
                 if not block_vars:
                     early_conflicts.append(
                         make_conflict(
-                            rule="R13",
+                            rule_id="CRS-02",
                             code="r13_no_consecutive_slot_pair",
                             entity_type="course",
                             entity_id=f"{o['cohort']} {code}",
@@ -2776,16 +2786,16 @@ def diagnose_infeasibility(
     for t, need, cap in over_teachers[:5]:
         prof = (cfg.get("teacher_profiles") or {}).get(str(t).strip().upper()) or {}
         if str(prof.get("preferred_slots_mode") or "soft").lower() == "strict" and prof.get("preferred_slots"):
-            rule = "R8"
+            rule_id = "FAC-05"
         elif prof.get("employment_type") == "guest":
-            rule = "R5"
+            rule_id = "FAC-02"
         elif prof.get("external_blocked_slots"):
-            rule = "R4"
+            rule_id = "FAC-01"
         else:
-            rule = "R7"
+            rule_id = "FAC-04"
         conflicts.append(
             make_conflict(
-                rule=rule,
+                rule_id=rule_id,
                 code="teacher_slot_deficit",
                 entity_type="faculty",
                 entity_id=t,
@@ -2824,7 +2834,7 @@ def diagnose_infeasibility(
         for t, need, eff_cap, eff_days in daily_cap_over[:5]:
             conflicts.append(
                 make_conflict(
-                    rule="FACULTY_DAILY_CAP",
+                    rule_id="FAC-07",
                     code="faculty_daily_cap_exceeded",
                     entity_type="faculty",
                     entity_id=t,
@@ -2857,7 +2867,7 @@ def diagnose_infeasibility(
             label = f"{grp[0]}-{grp[1]}" if grp[1] else grp[0]
             conflicts.append(
                 make_conflict(
-                    rule="R1",
+                    rule_id="SEC-01",
                     code="section_slot_deficit",
                     entity_type="section",
                     entity_id=label,
@@ -2887,7 +2897,7 @@ def diagnose_infeasibility(
                 label = f"{grp[0]}-{grp[1]}" if grp[1] else grp[0]
                 conflicts.append(
                     make_conflict(
-                        rule="SECTION_DAILY_CAP",
+                        rule_id="SEC-04",
                         code="section_daily_cap_exceeded",
                         entity_type="section",
                         entity_id=label,
@@ -2950,7 +2960,7 @@ def diagnose_infeasibility(
     if eee_labs and (not ecl_rooms or len(eee_labs) > _pool_cap(ecl_rooms)):
         conflicts.append(
             make_conflict(
-                rule="R10",
+                rule_id="RM-03",
                 code="ecl_lab_capacity_deficit",
                 entity_type="room",
                 entity_id=", ".join(ecl_rooms) or "ECL",
@@ -2965,7 +2975,7 @@ def diagnose_infeasibility(
     if cse_labs and (not cse_rooms or len(cse_labs) > _pool_cap(cse_rooms)):
         conflicts.append(
             make_conflict(
-                rule="R14",
+                rule_id="RM-05",
                 code="cse_lab_capacity_deficit",
                 entity_type="room",
                 entity_id=", ".join(cse_rooms) or "CSE-LAB",
@@ -2980,7 +2990,7 @@ def diagnose_infeasibility(
     if phy_labs and (not phy_rooms or len(phy_labs) > _pool_cap(phy_rooms)):
         conflicts.append(
             make_conflict(
-                rule="R11",
+                rule_id="RM-04",
                 code="physics_lab_capacity_deficit",
                 entity_type="room",
                 entity_id=", ".join(phy_rooms) or "PHY-LAB",
@@ -2993,7 +3003,7 @@ def diagnose_infeasibility(
     if gallery_only and (not gallery_rooms or len(gallery_only) > _pool_cap(gallery_rooms)):
         conflicts.append(
             make_conflict(
-                rule="R14",
+                rule_id="RM-05",
                 code="gallery_room_capacity_deficit",
                 entity_type="room",
                 entity_id=", ".join(gallery_rooms) or "GALLERY",
@@ -3014,7 +3024,7 @@ def diagnose_infeasibility(
     ):
         conflicts.append(
             make_conflict(
-                rule="R14",
+                rule_id="RM-05",
                 code="theory_room_capacity_deficit",
                 entity_type="room",
                 entity_id=", ".join(theory_rooms[:4]) or "THEORY",
@@ -3033,7 +3043,7 @@ def diagnose_infeasibility(
         if termination_reason == "time_limit_no_incumbent":
             conflicts.append(
                 make_conflict(
-                    rule="D6",
+                    rule_id="GOV-02",
                     code="solver_time_limit_exhausted",
                     entity_type="policy",
                     entity_id="time_limit_s",
@@ -3048,7 +3058,7 @@ def diagnose_infeasibility(
         else:
             conflicts.append(
                 make_conflict(
-                    rule="D6",
+                    rule_id="GOV-02",
                     code="interacting_constraints_conflict",
                     entity_type="policy",
                     entity_id="committee_policy",
@@ -3071,7 +3081,7 @@ def diagnose_infeasibility(
         )
     else:
         for c in conflicts[:4]:
-            lines.append(f"  - [{c['rule']}] {c['message']}")
+            lines.append(f"  - [{c.get('rule_id') or c['rule']}] {c['message']}")
 
     return "\n".join(lines), conflicts
 
@@ -3662,7 +3672,7 @@ def validate_policy_compliance(
                         if pair in br and not policy.allow_sessional_across_break:
                             _record_violation(
                                 "r12_sessional_pattern_violations",
-                                {"cohort": o["cohort"], "code": code, "day": dname, "periods": list(pair), "reason": "Break-crossing sessional pair disabled (D5)"},
+                                {"cohort": o["cohort"], "code": code, "day": dname, "periods": list(pair), "reason": "Break-crossing sessional pair disabled (CRS-01)"},
                             )
                         elif not same_room or (pair not in nb and pair not in br):
                             _record_violation(

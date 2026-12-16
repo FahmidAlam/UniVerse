@@ -762,6 +762,26 @@ function expandAtomicSections(batchRaw: unknown, sectionRaw: unknown): string[] 
     .map((m) => `${batch}-${m}`);
 }
 
+/** SEC-03 hard ceiling; the committee default of 1 may only be raised to 2. */
+const SECTION_GAP_CEILING = 2;
+
+/**
+ * Longest run of empty periods a section may have (SEC-03). The live routine is
+ * judged by the limit it was generated with, which the engine records under
+ * `soft_metrics.section_max_internal_gap.cap`. Uploaded and older routines carry
+ * no limit, so they are judged by the ceiling of 2 and not the stricter default.
+ */
+function resolveSectionGapLimit(
+  validation: Record<string, unknown> | null | undefined,
+): number {
+  const soft = validation?.soft_metrics as Record<string, unknown> | null | undefined;
+  const gap = soft?.section_max_internal_gap as { cap?: unknown } | null | undefined;
+  const cap = gap?.cap;
+  return typeof cap === "number" && Number.isFinite(cap) && cap >= 0
+    ? Math.min(Math.trunc(cap), SECTION_GAP_CEILING)
+    : SECTION_GAP_CEILING;
+}
+
 /**
  * Computes end-to-end Scheduling Health from live routine rows, active room catalog,
  * configured time grid (`timetable_settings`), and active version validation metadata.
@@ -1015,6 +1035,7 @@ export function deriveSchedulingHealth(
     else if (cnt === 1 && totalForSec >= 4) sectionUnderMinDays += 1;
   }
 
+  const sectionGapLimit = resolveSectionGapLimit(input.activeVersionValidation);
   let sectionGapBreachCount = 0;
   for (const posSet of sectionDayPeriodIdx.values()) {
     if (posSet.size < 2) continue;
@@ -1026,7 +1047,7 @@ export function deriveSchedulingHealth(
     for (let pos = lo; pos <= hi; pos += 1) {
       if (!posSet.has(pos)) {
         run += 1;
-        if (run > 2) {
+        if (run > sectionGapLimit) {
           breached = true;
           break;
         }
@@ -1149,7 +1170,7 @@ export function deriveSchedulingHealth(
     if (policyViolationCount > 0) parts.push(`${policyViolationCount} policy breach${policyViolationCount === 1 ? "" : "es"}`);
     if (facultyOverCapCount > 0) parts.push(`${facultyOverCapCount} faculty >5/day`);
     if (sectionOverCapCount > 0) parts.push(`${sectionOverCapCount} section >6/day`);
-    if (sectionGapBreachCount > 0) parts.push(`${sectionGapBreachCount} >2-slot gap${sectionGapBreachCount === 1 ? "" : "s"}`);
+    if (sectionGapBreachCount > 0) parts.push(`${sectionGapBreachCount} >${sectionGapLimit}-slot gap${sectionGapBreachCount === 1 ? "" : "s"}`);
     signals.push({
       id: "hard-constraints",
       label: "Constraint breach",
@@ -1258,7 +1279,7 @@ export function deriveSchedulingHealth(
     score -= Math.min(10, r7AdvisoryCount * 2);
     signals.push({
       id: "r7-advisory",
-      label: "R7 faculty off-days",
+      label: "Faculty off-days",
       detail: `${r7AdvisoryCount} active faculty profile${r7AdvisoryCount === 1 ? "" : "s"} need off-day review`,
       severity: "warning",
     });

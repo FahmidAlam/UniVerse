@@ -298,24 +298,24 @@ export function evaluateR7FacultyPolicy(fac: {
       severity: "ok",
       message:
         emp === "guest"
-          ? "Guest / External faculty governed by R5 availability windows."
+          ? "Guest / External faculty governed by declared availability windows."
           : emp === "contractual"
             ? "Contractual faculty governed by declared off-days and booked/available slots."
-            : "Adjunct faculty governed by R6 workload bands.",
+            : "Adjunct faculty governed by teaching-day bands.",
     };
   }
   const n = fac.off_days.length;
   if (n === 2) {
-    return { valid: true, severity: "ok", message: "2 off-days (R7 standard)" };
+    return { valid: true, severity: "ok", message: "2 off-days (standard)" };
   }
   if (n === 3 && fac.allow_three_off_days) {
-    return { valid: true, severity: "ok", message: "3 off-days (authorized D3)" };
+    return { valid: true, severity: "ok", message: "3 off-days (authorized)" };
   }
   if (n === 3) {
     return {
       valid: false,
       severity: "warning",
-      message: "3 off-days requires explicit D3 authorization",
+      message: "3 off-days need explicit authorization",
     };
   }
   if (n === 0 || n === 1) {
@@ -329,7 +329,7 @@ export function evaluateR7FacultyPolicy(fac: {
   return {
     valid: false,
     severity: "blocker",
-    message: `R7 permits at most 2 off-days (or 3 authorized); currently ${n}`,
+    message: `At most 2 off-days are allowed (3 when authorized); currently ${n}`,
   };
 }
 

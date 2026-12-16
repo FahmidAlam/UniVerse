@@ -478,7 +478,7 @@ def test_r12_d5_sessional_break_crossing_gate_and_same_lab_pair():
         policy_overrides={"allow_sessional_across_break": False},
     )
     ds_dis, _, res_dis = _solve_policy(rows, raw_disabled)
-    assert any("R12" in w for w in ds_dis["warnings"])
+    assert any("CRS-01" in w for w in ds_dis["warnings"])
     assert res_dis["outcome"] == "INFEASIBLE"
 
     raw_enabled = _make_policy_config(

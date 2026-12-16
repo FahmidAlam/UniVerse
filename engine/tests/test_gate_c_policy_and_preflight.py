@@ -119,8 +119,8 @@ def test_preflight_passes_valid_baseline_and_reports_d5_state():
     assert report["ok"] is True
     assert report["allow_sessional_across_break"] is False
     assert report["summary"]["blocker_count"] == 0
-    assert "R1" in report["rule_coverage"]
-    assert "R12" in report["rule_coverage"]
+    assert {"SEC-01", "CRS-01"} <= set(report["rule_coverage"])
+    assert {"R1", "R12"} <= set(report["legacy_rule_coverage"])
 
 
 def test_preflight_blocks_guest_empty_slots_r7_offdays_and_lab_windows():
@@ -134,7 +134,9 @@ def test_preflight_blocks_guest_empty_slots_r7_offdays_and_lab_windows():
     report = preflight.validate_policy_readiness(payload)
     assert report["ok"] is False
     blocker_rules = {b["rule_id"] for b in report["blockers"]}
-    assert {"R1", "R5", "R7", "R10", "R11"}.issubset(blocker_rules)
+    blocker_legacy_rules = {b["legacy_rule"] for b in report["blockers"]}
+    assert {"SEC-01", "FAC-02", "FAC-04", "RM-03", "RM-04"}.issubset(blocker_rules)
+    assert {"R1", "R5", "R7", "R10", "R11"}.issubset(blocker_legacy_rules)
 
 
 def test_preflight_allows_three_off_days_when_explicitly_authorized():

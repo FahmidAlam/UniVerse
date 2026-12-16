@@ -524,7 +524,7 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
     // Expand 20-counter validation diagnostic ledger (Fix #4: zero raw key suffixes)
     await expect(page.locator("main")).not.toContainText("Settings Row (id=1)");
     await page
-      .getByRole("button", { name: /20-Counter Validation Diagnostic Ledger/i })
+      .getByRole("button", { name: /Validation Diagnostic Ledger/i })
       .click();
     await expect(page.getByText("Missing Courses")).toBeVisible();
     await expect(page.locator("main")).not.toContainText("(missing_courses)");

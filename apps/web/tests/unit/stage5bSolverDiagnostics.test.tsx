@@ -261,7 +261,7 @@ describe("Stage 5B validationGate policy & outcome enforcement", () => {
     });
     expect(violations).toHaveLength(1);
     expect(violations[0].key).toBe("r1_section_weekend_violations");
-    expect(violations[0].label).toBe("R1 Section Weekend Violations");
+    expect(violations[0].label).toBe("Section Weekend Violations");
     expect(violations[0].count).toBe(2);
 
     const specificErr = blockingValidationErrorFor(
@@ -272,7 +272,7 @@ describe("Stage 5B validationGate policy & outcome enforcement", () => {
       },
       "OPTIMAL",
     );
-    expect(specificErr).toContain("r1 section weekend violations");
+    expect(specificErr).toContain("2 section weekend violations (SEC-01)");
 
     const aggregateErr = blockingValidationErrorFor(
       {

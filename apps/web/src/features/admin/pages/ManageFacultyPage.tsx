@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/AsyncStates";
 import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
@@ -61,6 +62,10 @@ import {
   type FacultyPreferredSlotsMode,
   type TimetableFacultyRecord,
 } from "@/features/admin/services/facultyService";
+import {
+  fetchTimetableSettings,
+  resolveEffectiveFridayJummahPeriod,
+} from "@/features/admin/services/settingsService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { cn } from "@/lib/utils";
 
@@ -187,6 +192,16 @@ export function ManageFacultyPage() {
     retry: false,
   });
   const isExtendedLive = extendedLiveQuery.data ?? false;
+
+  // Slot pickers mark the configured Jummah period, not a fixed one.
+  const settingsQuery = useQuery({
+    queryKey: ["admin-timetable-settings", isDevPreview],
+    queryFn: () => fetchTimetableSettings(isDevPreview),
+    retry: false,
+  });
+  const jummahPeriod = settingsQuery.data
+    ? resolveEffectiveFridayJummahPeriod(settingsQuery.data)
+    : undefined;
   const [showExternalPicker, setShowExternalPicker] = useState(false);
   const [showPreferredPicker, setShowPreferredPicker] = useState(false);
   const [showAvoidedPicker, setShowAvoidedPicker] = useState(false);
@@ -499,7 +514,7 @@ export function ManageFacultyPage() {
     },
     {
       id: "off_days",
-      header: "Weekly Off-Days (R7)",
+      header: "Weekly Off-Days",
       accessor: (f) => f.off_days.length,
       cell: (f) => {
         const evalPolicy = evaluateR7FacultyPolicy(f);
@@ -514,7 +529,7 @@ export function ManageFacultyPage() {
               aria-label={
                 f.off_days.length > 0
                   ? `Off-days: ${f.off_days.join(", ")}`
-                  : "No declared off-days (Hybrid R7)"
+                  : "No declared off-days (solver assigns them)"
               }
               className={cn(
                 "inline-flex items-center gap-0.5 rounded-[5px] p-0.5",
@@ -544,8 +559,10 @@ export function ManageFacultyPage() {
               })}
             </div>
             {hardConflict ? (
-              <span className="font-mono-tabular text-[11px] font-medium text-[var(--sem-conflict-ink)]">
-                R7 ({f.off_days.length})
+              <span
+                title={evalPolicy.message}
+                className="font-mono-tabular text-[11px] font-medium text-[var(--sem-conflict-ink)]">
+                {f.off_days.length} off-days
               </span>
             ) : hybridAuto ? (
               <span
@@ -775,7 +792,7 @@ export function ManageFacultyPage() {
             <LedgerEmptyState
               icon={<ChalkboardTeacher size={20} aria-hidden="true" />}
               title="No faculty profiles configured yet"
-              description="Add instructor acronyms, departments, designations, and weekly R7 off-day bounds prior to routine generation."
+              description="Add instructor acronyms, departments, designations, and weekly off-days prior to routine generation."
               actionLabel="Add First Faculty"
               onAction={() => openInspector("new")}
             />
@@ -941,13 +958,14 @@ export function ManageFacultyPage() {
               </div>
             </div>
 
-            {/* R7 Off-Day Bounds */}
+            {/* Off-Day Bounds */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                <span className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
                   {watchedEmploymentType === "permanent"
-                    ? "Permanent Weekly Off-Days (R7)"
+                    ? "Permanent Weekly Off-Days"
                     : "Weekly Off-Days (Hard Exclusion)"}
+                  <RuleBadge rule="FAC-04" />
                 </span>
                 <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
                   {watchedOffDays.length} selected
@@ -976,13 +994,15 @@ export function ManageFacultyPage() {
                 })}
               </div>
 
-              {watchedEmploymentType === "permanent" &&
-                isR7OffDayOutsideBounds(watchedOffDays) && (() => {
+              {watchedEmploymentType === "permanent" && (() => {
                   const isHard = isR7OffDayHardConflict({
                     employment_type: watchedEmploymentType,
                     off_days: watchedOffDays,
                     allow_three_off_days: watchedAllowThreeOffDays,
                   });
+                  if (!isHard && !isR7OffDayOutsideBounds(watchedOffDays)) {
+                    return null;
+                  }
                   return isHard ? (
                     <div
                       role="status"
@@ -996,7 +1016,7 @@ export function ManageFacultyPage() {
                       />
                       <span>
                         {watchedOffDays.length === 3
-                          ? "3 off-days selected without D3 authorization. Enable \"Authorize 3 Weekly Off-Days\" below or choose 2 days."
+                          ? "3 off-days selected without authorization. Enable \"Authorize 3 Weekly Off-Days\" below or choose 2 days."
                           : `Permanent faculty cannot exceed 3 off-days (${watchedOffDays.length} selected).`}
                       </span>
                     </div>
@@ -1101,10 +1121,10 @@ export function ManageFacultyPage() {
 
             {isExtendedLive ? (
               <div className="flex flex-col gap-3">
-                {/* Employment Type Segmented Control (R4-R9) */}
+                {/* Employment Type Segmented Control */}
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                    Appointment Category (R5–R9)
+                    Appointment Category
                   </span>
                   <Controller
                     name="employment_type"
@@ -1152,7 +1172,8 @@ export function ManageFacultyPage() {
                     >
                       <div>
                         <div className="font-medium text-[var(--ink-primary)]">
-                          Authorize 3 Weekly Off-Days (R7 / D3)
+                          Authorize 3 Weekly Off-Days{" "}
+                          <RuleBadge rule="FAC-04" />
                         </div>
                         <div className="text-[11.5px] text-[var(--ink-muted)]">
                           {evaluateR7FacultyPolicy({
@@ -1184,7 +1205,7 @@ export function ManageFacultyPage() {
                       className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-[12px]"
                     >
                       <div className="font-medium text-[var(--ink-primary)]">
-                        Adjunct Weekly Day-Spread (R6)
+                        Adjunct Weekly Day-Spread <RuleBadge rule="FAC-03" />
                       </div>
                       <div className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
                         Applies automatically to all adjunct faculty by distinct assigned
@@ -1200,7 +1221,8 @@ export function ManageFacultyPage() {
                       >
                         <div>
                           <div className="font-medium text-[var(--ink-primary)]">
-                            SUST Adjunct Compactness (R9)
+                            SUST Adjunct Compactness{" "}
+                            <RuleBadge rule="FAC-06" />
                           </div>
                           <div className="text-[11.5px] text-[var(--ink-muted)]">
                             Applies only to traveling SUST adjuncts: prefer all daily classes
@@ -1229,12 +1251,14 @@ export function ManageFacultyPage() {
                     className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-[12px]"
                   >
                     <div className="font-medium text-[var(--ink-primary)]">
-                      Contractual Faculty Scheduling
+                      Contractual Faculty Scheduling{" "}
+                      <RuleBadge rule="FAC-08" />
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
                       Honors declared OFF days, Booked / Busy slot exclusions,
-                      and optional Preferred or Avoided slot rules without
-                      Permanent R7 or strict Guest R5 blockers.
+                      and optional Preferred or Avoided slot rules without the
+                      permanent off-day count or the guest empty-availability
+                      block.
                     </div>
                   </div>
                 )}
@@ -1267,7 +1291,7 @@ export function ManageFacultyPage() {
                               Inherit Global Default (Timetable Settings)
                             </option>
                             <option value="strict_whitelist">
-                              Strict Whitelist Only (R5 — Block If Empty)
+                              Strict Whitelist Only (Block If Empty)
                             </option>
                             <option value="open_until_declared">
                               Open Until Declared (Allow Solve Before Slots Filled)
@@ -1278,8 +1302,10 @@ export function ManageFacultyPage() {
                     </div>
 
                     <DaySlotMatrixPicker
+                      jummahPeriod={jummahPeriod}
                       testId="faculty-guest-available-slots"
-                      label="Guest Declared Available Slots (R5)"
+                      label="Guest Declared Available Slots"
+                      ruleId="FAC-02"
                       description="Select approved teaching slots once provided by the external department."
                       disabledDays={watchedOffDays}
                       value={watchedAvailableSlots}
@@ -1306,7 +1332,7 @@ export function ManageFacultyPage() {
                         >
                           <WarningCircle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
                           <span>
-                            R5 Blocker (Strict Whitelist): Guest faculty with 0 available slots cannot be scheduled unless switched to Open Until Declared.
+                            Blocked (Strict Whitelist): Guest faculty with 0 available slots cannot be scheduled unless switched to Open Until Declared.
                           </span>
                         </div>
                       ))}
@@ -1323,8 +1349,9 @@ export function ManageFacultyPage() {
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
                     )}
                   >
-                    <span>
+                    <span className="flex flex-wrap items-center gap-2">
                       Booked / Busy Slots — Hard Exclusion ({watchedExternalSlots.length})
+                      <RuleBadge rule="FAC-01" />
                     </span>
                     <input
                       type="checkbox"
@@ -1336,8 +1363,10 @@ export function ManageFacultyPage() {
                   </label>
                   {(showExternalPicker || watchedExternalSlots.length > 0) && (
                     <DaySlotMatrixPicker
+                      jummahPeriod={jummahPeriod}
                       testId="faculty-external-blocked-slots"
-                      label="Booked / Busy Slots (R4 Hard Exclusion)"
+                      label="Booked / Busy Slots (Hard Exclusion)"
+                      ruleId="FAC-01"
                       description="Click cells, day headers (e.g. Sat 1–7), or add a time range (e.g. Mon 13:10–16:10). Solver never places classes here."
                       disabledDays={watchedOffDays}
                       allowTimeRange
@@ -1359,11 +1388,11 @@ export function ManageFacultyPage() {
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
                     )}
                   >
-                    <span>
-                      Preferred Teaching Slots — R8 (
-                      {watchedPreferredSlots.length}
-                      {watchedPreferredSlotsMode === "strict" ? " · Strict Only" : ""}
-                      )
+                    <span className="flex flex-wrap items-center gap-2">
+                      {`Preferred Teaching Slots (${watchedPreferredSlots.length}${
+                        watchedPreferredSlotsMode === "strict" ? " · Strict Only" : ""
+                      })`}
+                      <RuleBadge rule="FAC-05" />
                     </span>
                     <input
                       type="checkbox"
@@ -1382,8 +1411,9 @@ export function ManageFacultyPage() {
                     watchedPreferredSlotsMode === "strict") && (
                     <div className="space-y-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11.5px] font-semibold text-[var(--ink-primary)]">
+                        <span className="flex flex-wrap items-center gap-2 text-[11.5px] font-semibold text-[var(--ink-primary)]">
                           Preferred Slot Enforcement Mode
+                          <RuleBadge rule="FAC-05" />
                         </span>
                         <Controller
                           name="preferred_slots_mode"
@@ -1396,7 +1426,7 @@ export function ManageFacultyPage() {
                             >
                               {(
                                 [
-                                  { id: "soft", label: "Soft Preference (R8)" },
+                                  { id: "soft", label: "Soft Preference" },
                                   { id: "strict", label: "Strict / Exclusive Window" },
                                 ] as const
                               ).map((opt) => (
@@ -1422,12 +1452,14 @@ export function ManageFacultyPage() {
                       </div>
 
                       <DaySlotMatrixPicker
+                        jummahPeriod={jummahPeriod}
                         testId="faculty-preferred-slots"
                         label={
                           watchedPreferredSlotsMode === "strict"
                             ? "Strict Exclusive Teaching Window (Only These Slots)"
-                            : "Preferred Teaching Windows (R8 Soft)"
+                            : "Preferred Teaching Windows (Soft)"
                         }
+                        ruleId="FAC-05"
                         description={
                           watchedPreferredSlotsMode === "strict"
                             ? "Hard constraint: all classes for this instructor will be placed strictly inside the selected slots."
@@ -1451,8 +1483,9 @@ export function ManageFacultyPage() {
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
                     )}
                   >
-                    <span>
-                      Avoided Slots — Negative R8 Preference ({watchedAvoidedSlots.length})
+                    <span className="flex flex-wrap items-center gap-2">
+                      Avoided Slots — Soft Negative Preference ({watchedAvoidedSlots.length})
+                      <RuleBadge rule="FAC-05" />
                     </span>
                     <input
                       type="checkbox"
@@ -1464,8 +1497,10 @@ export function ManageFacultyPage() {
                   </label>
                   {(showAvoidedPicker || watchedAvoidedSlots.length > 0) && (
                     <DaySlotMatrixPicker
+                      jummahPeriod={jummahPeriod}
                       testId="faculty-avoided-slots"
                       label="Avoided Slots (Soft Negative Preference)"
+                      ruleId="FAC-05"
                       description="Click a column header (e.g. P1) to avoid that slot across all active days without causing hard infeasibility."
                       disabledDays={watchedOffDays}
                       value={watchedAvoidedSlots}

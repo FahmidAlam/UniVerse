@@ -214,7 +214,7 @@ export function resolveEffectiveFridayJummahPeriod(
 }
 
 /**
- * Splits `periods` into regular on-campus R15 periods (`P1..P6` or `P1..P7`)
+ * Splits `periods` into regular on-campus periods (`P1..P6` or `P1..P7`)
  * and the optional separate online slot (`online_periods`, defaulting to `idx = 8`).
  * Ensures regular slots 6 vs. 7 NEVER turn P7 into an online slot or mutate `allow_online_periods`.
  */
@@ -236,7 +236,7 @@ export function partitionPeriods(settings: TimetableSettingsRecord): {
 }
 
 /**
- * Switches R15 regular on-campus daily slots between 6 (`P1..P6`, cols `D..J`)
+ * Switches regular on-campus daily slots between 6 (`P1..P6`, cols `D..J`)
  * and 7 (`P1..P7`, cols `D..K`) without altering `allow_online_periods` or the
  * independent online slot entry.
  */
@@ -298,7 +298,7 @@ export function setRegularSlotCount(
 }
 
 /**
- * Toggles the separate Online Slot independently from regular 6-vs-7 on-campus R15 periods.
+ * Toggles the separate Online Slot independently from regular 6-vs-7 on-campus periods.
  */
 export function setOnlineSlotEnabled(
   settings: TimetableSettingsRecord,

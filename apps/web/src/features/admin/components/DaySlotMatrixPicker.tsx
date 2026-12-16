@@ -2,6 +2,7 @@ import { Lightning, Plus, X } from "@phosphor-icons/react";
 import { useState } from "react";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import { cn } from "@/lib/utils";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 
 export interface SlotMatrixEntry {
   day: string;
@@ -87,6 +88,8 @@ export function parseQuickFillSlotTokens(
 
 interface DaySlotMatrixPickerProps {
   label: string;
+  /** Canonical rule enforced by the selected slots, shown as a badge. */
+  ruleId?: string;
   description?: string;
   value: readonly SlotMatrixEntry[];
   onChange: (next: SlotMatrixEntry[]) => void;
@@ -100,6 +103,7 @@ interface DaySlotMatrixPickerProps {
 
 export function DaySlotMatrixPicker({
   label,
+  ruleId,
   description,
   value,
   onChange,
@@ -342,8 +346,9 @@ export function DaySlotMatrixPicker({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
             {label}
+            {ruleId && <RuleBadge rule={ruleId} />}
           </div>
           {description && (
             <div className="text-[11.5px] text-[var(--ink-muted)]">

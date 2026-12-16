@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 import { Button } from "@/components/ui/Button";
 import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
 import { SolverExecutionConduit } from "@/features/routine/components/SolverExecutionConduit";
@@ -870,9 +871,8 @@ export function RevisionSolveStage({
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 font-semibold">
                       <WarningCircle size={15} aria-hidden="true" />
-                      <span>
-                        {diag.constraintId}: {diag.title}
-                      </span>
+                      <RuleBadge rule={diag.constraintId} tone="conflict" />
+                      <span>{diag.title}</span>
                     </div>
                     <p>{diag.humanExplanation}</p>
                     <p className="text-[11.5px]">

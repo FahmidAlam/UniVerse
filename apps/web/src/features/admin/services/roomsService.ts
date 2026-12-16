@@ -34,8 +34,8 @@ export type RoomPoolRole =
 export const ROOM_POOL_ROLE_LABELS: Record<RoomPoolRole, string> = {
   general: "General Classroom",
   cse_lab: "CSE Lab",
-  ecl_lab: "ECL Lab (EEE-Shared · R10)",
-  physics_lab: "Physics Lab (R11)",
+  ecl_lab: "ECL Lab (EEE-Shared)",
+  physics_lab: "Physics Lab",
   gallery: "Gallery Hall",
   other: "Other / Special",
 };

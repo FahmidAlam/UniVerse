@@ -125,7 +125,7 @@ export function SchedulingWorkbenchHeader({
     <div className="space-y-4">
       <AdminPageHeader
         title="Committee Scheduling Workbench"
-        subtitle="Committee governance console: manage audited course revisions, configure R1–R16 scheduling policies, run preflight checks, and compare candidate diffs before publishing."
+        subtitle="Committee governance console: manage audited course revisions, configure committee scheduling rules, run preflight checks, and compare candidate diffs before publishing."
         tone={hasUnavailableServices ? "warning" : "healthy"}
         actions={
           <div className="flex flex-wrap items-center gap-2">
