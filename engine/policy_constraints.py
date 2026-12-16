@@ -577,6 +577,137 @@ def effective_max_section_internal_gap(cfg: dict[str, Any]) -> int:
     return min(DEFAULT_MAX_SECTION_INTERNAL_GAP, max(0, int(raw)))
 
 
+def lab_theory_sibling_code(code: str) -> str | None:
+    """Theory code a lab must sit beside (even last digit `d` -> `d-1`), else None.
+
+    E.g. CSE-1102 -> CSE-1101. Codes not ending in an even digit have no sibling.
+    """
+    m = re.search(r"(\d)\s*$", code)
+    if m is None or int(m.group(1)) % 2 != 0:
+        return None
+    return code[:m.start(1)] + str(int(m.group(1)) - 1) + code[m.end(1):]
+
+
+def section_daily_minimum_is_attainable(
+    courses: list[dict[str, Any]],
+    *,
+    topology: GridTopology,
+    cfg: dict[str, Any],
+) -> bool:
+    """False only when SEC-04's hard daily minimum is *proven* impossible for one section.
+
+    Counting sessions and days is necessary but not sufficient: a same-day pair,
+    a lab glued to its theory, or labs pinned to separate days can leave a class
+    that has no possible companion. This solves the section on its own, ignoring
+    every other section, so a False here means the full timetable could never
+    have met the minimum either. Shared by the solver and the validator so both
+    apply the same hard/soft decision.
+
+    Each course is `{oid, cohort, code, count, mode, slots}` where `slots` is the
+    set of `(day_index, period_idx)` it may use and `mode` is one of
+    `r13` / `r12` / `exempt` / `single`.
+    """
+    target_min, _target_max, hard_max = effective_section_daily_bounds(cfg)
+    if target_min <= 1:
+        return True
+
+    m = cp_model.CpModel()
+    y: dict[tuple[int, int, int], cp_model.IntVar] = {}
+    used_periods: dict[int, set[int]] = defaultdict(set)
+    for c in courses:
+        for di, p in c["slots"]:
+            y[(c["oid"], di, p)] = m.NewBoolVar(f"y_{c['oid']}_{di}_{p}")
+            used_periods[di].add(p)
+
+    def at(oid: int, di: int, p: int) -> Any:
+        return y.get((oid, di, p), 0)
+
+    def on_day(oid: int, di: int) -> Any:
+        return sum(at(oid, di, p) for p in used_periods[di])
+
+    day_indices = sorted(used_periods)
+    for c in courses:
+        oid, count, mode = c["oid"], int(c["count"]), c["mode"]
+        m.Add(sum(on_day(oid, di) for di in day_indices) == count)
+
+        if mode == "r13" and count == 2:
+            blocks = []
+            for di in day_indices:
+                for a, b in topology.non_break_adj_pairs.get(di, []):
+                    if (oid, di, a) in y and (oid, di, b) in y:
+                        block = m.NewBoolVar(f"blk_{oid}_{di}_{a}")
+                        m.AddImplication(block, y[(oid, di, a)])
+                        m.AddImplication(block, y[(oid, di, b)])
+                        blocks.append(block)
+            m.Add(sum(blocks) == 1)
+        elif mode == "r12":
+            if count >= 3:
+                doubles = []
+                for di in day_indices:
+                    double = m.NewBoolVar(f"dbl_{oid}_{di}")
+                    m.Add(on_day(oid, di) <= 1 + double)
+                    doubles.append(double)
+                m.Add(sum(doubles) <= 1)
+        elif mode != "exempt":
+            for di in day_indices:
+                m.Add(on_day(oid, di) <= 1)
+
+    # Hard lab/theory adjacency puts both siblings on the same day. With unequal
+    # counts only the shorter course is fully paired, so only it is constrained.
+    if cfg.get("lab_adjacency", "hard") == "hard":
+        by_code = {(c["cohort"], c["code"]): c for c in courses}
+        for lab in courses:
+            theory = by_code.get((lab["cohort"], lab_theory_sibling_code(lab["code"])))
+            if theory is None or "r13" in (lab["mode"], theory["mode"]):
+                continue
+            for short, long in ((lab, theory), (theory, lab)):
+                if int(short["count"]) > int(long["count"]):
+                    continue
+                for di in day_indices:
+                    m.Add(on_day(short["oid"], di) <= on_day(long["oid"], di))
+                    for p in used_periods[di]:
+                        if (short["oid"], di, p) in y:
+                            m.Add(
+                                y[(short["oid"], di, p)]
+                                <= sum(at(long["oid"], di, q) for q in topology.neighbors.get(p, []))
+                            )
+
+    gap_window = effective_max_section_internal_gap(cfg) + 1
+    total = sum(int(c["count"]) for c in courses)
+    for di in day_indices:
+        occ = {p: sum(at(c["oid"], di, p) for c in courses) for p in used_periods[di]}
+        for terms in occ.values():
+            m.Add(terms <= 1)
+        if hard_max is not None and total > hard_max:
+            m.Add(sum(occ.values()) <= hard_max)
+
+        # The minimum counts on-campus periods only; online ones stay exempt.
+        grid = topology.day_grid_pidx.get(di, [])
+        active = m.NewBoolVar(f"active_{di}")
+        daytime = sum(occ.get(p, 0) for p in grid)
+        m.Add(daytime >= target_min * active)
+        m.Add(daytime <= len(grid) * active)
+
+        for i, p_first in enumerate(grid):
+            for j in range(i + 1, len(grid)):
+                if p_first not in occ or grid[j] not in occ:
+                    continue
+                ends = occ[p_first] + occ[grid[j]]
+                if hard_max is not None and j - i >= hard_max:
+                    m.Add(ends <= 1)
+                for k in range(i + 1, j - gap_window + 1):
+                    m.Add(ends - sum(occ.get(q, 0) for q in grid[k:k + gap_window]) <= 1)
+
+    probe = cp_model.CpSolver()
+    probe.parameters.num_workers = 1
+    # Tiny model: presolve and LP cost more than the search they would save.
+    probe.parameters.cp_model_presolve = False
+    probe.parameters.linearization_level = 0
+    # Deterministic budget: solver and validator must reach the same answer.
+    probe.parameters.max_deterministic_time = 2.0
+    return probe.Solve(m) != cp_model.INFEASIBLE
+
+
 def effective_friday_penalty_weight(cfg: dict[str, Any]) -> int:
     """Resolve soft per-class penalty for Friday placements (default 45; 0 disables)."""
     if "friday_penalty_weight" in cfg and cfg["friday_penalty_weight"] is not None:
@@ -2180,6 +2311,21 @@ def add_policy_constraints(
             sec_target_min > 1
             and total_sec_sessions >= sec_target_min * min_days_required
             and all_offerings_have_pairable_days
+            and section_daily_minimum_is_attainable(
+                [
+                    {
+                        "oid": oid,
+                        "cohort": (offering_of.get(oid) or {}).get("cohort"),
+                        "code": str((offering_of.get(oid) or {}).get("code") or ""),
+                        "count": len(o_sess),
+                        "mode": oid_day_cap_mode[oid],
+                        "slots": set(slots_for[o_sess[0]["sid"]]),
+                    }
+                    for oid, o_sess in by_oid_sessions.items()
+                ],
+                topology=topology,
+                cfg=cfg,
+            )
         )
         under_min_weight = (
             SECTION_UNDER_MIN_DAILY_PENALTY
@@ -3413,6 +3559,7 @@ def validate_policy_compliance(
         blocked_cfg = cfg.get("blocked_periods") or {}
         day_cap: dict[int, int] = {}
         oid_days: dict[int, set[int]] = defaultdict(set)
+        oid_slots: dict[int, set[tuple[int, int]]] = defaultdict(set)
         for di, dname in enumerate(days):
             seq_di = topology.day_grid_pidx.get(di, [])
             day_blk = blocked_cfg.get(dname, set())
@@ -3431,14 +3578,17 @@ def validate_policy_compliance(
                     "teachers": teachers,
                     "teacher": teachers[0] if teachers else None,
                 }
-                has_slot = any(
-                    p not in day_blk
+                open_periods = {
+                    p
+                    for p in {*seq_di, *topology.online_pidx}
+                    if p not in day_blk
+                    and not (o.get("is_lab") and p in topology.online_pidx)
                     and session_slot_allowed_by_teachers_and_rooms(
                         fake_session, o, dname, p, pmeta, cfg, physics_codes
                     )
-                    for p in seq_di
-                )
-                if not has_slot:
+                }
+                oid_slots[oid].update((di, p) for p in open_periods)
+                if open_periods.isdisjoint(seq_di):
                     continue
                 oid_days[oid].add(di)
                 md = mode_by_oid[oid]
@@ -3458,7 +3608,21 @@ def validate_policy_compliance(
             pairable = [di for di in oid_days.get(oid, set()) if day_cap.get(di, 0) >= sec_target_min]
             if len(pairable) < nd:
                 return False
-        return True
+        return section_daily_minimum_is_attainable(
+            [
+                {
+                    "oid": o["oid"],
+                    "cohort": o.get("cohort"),
+                    "code": str(o.get("code") or ""),
+                    "count": int(o.get("required_sessions") or 0),
+                    "mode": mode_by_oid[o["oid"]],
+                    "slots": oid_slots[o["oid"]],
+                }
+                for o in sec_offs
+            ],
+            topology=topology,
+            cfg=cfg,
+        )
 
     _sec_min_reach_cache: dict[tuple[str, str], bool] = {}
 

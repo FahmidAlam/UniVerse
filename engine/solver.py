@@ -761,12 +761,6 @@ class _Progress:
                 self.cb(value)
 
 
-def _last_digit_pos(code: str):
-    """(int last digit, match) of the trailing number, or (None, None)."""
-    m = re.search(r"(\d)\s*$", code)
-    return (int(m.group(1)), m) if m else (None, None)
-
-
 def _build_pairs(offerings: list[dict],
                  sessions_by_oid: dict[int, list[dict]]) -> list[tuple[dict, dict]]:
     """Match each lab offering to its sibling theory offering and return the
@@ -783,11 +777,8 @@ def _build_pairs(offerings: list[dict],
 
     pairs: list[tuple[dict, dict]] = []
     for o in offerings:
-        d, m = _last_digit_pos(o["code"])
-        if d is None or d % 2 != 0:
-            continue
-        theory = by_cc.get((o["cohort"], o["code"][:m.start(1)] + str(d - 1)
-                            + o["code"][m.end(1):]))
+        theory = by_cc.get((o["cohort"],
+                            policy_constraints.lab_theory_sibling_code(o["code"])))
         if theory is None:
             continue
         tsess = sorted(sessions_by_oid[theory["oid"]], key=lambda s: s["occurrence"])
