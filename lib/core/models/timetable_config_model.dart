@@ -1,4 +1,4 @@
-// PHASE A: Extended TimetableRoom and TimetableFaculty with Routine Committee R1-R15 metadata
+// PHASE A: Extended TimetableRoom and TimetableFaculty with Routine Committee rule metadata
 import 'package:universe/core/models/admin_catalog_models.dart';
 
 typedef FacultyMember = TimetableFaculty;
@@ -262,7 +262,7 @@ class TimetableFaculty {
   bool get isR7Violation {
     if (!isPermanent) return false;
     final count = offDays.length;
-    // R7: Min 2 / Max 3 weekly days off for permanent faculty
+    // FAC-04: 2 weekly off-days for permanent faculty, 3 when authorized
     return count < 2 || count > 3;
   }
 

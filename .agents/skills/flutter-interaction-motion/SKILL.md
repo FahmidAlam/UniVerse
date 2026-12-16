@@ -32,7 +32,7 @@ Coding agents and developers MUST use standardized Flutter duration and curve to
 Every interactive component (Buttons, Class Cards, Room Tiles, Form Fields) MUST implement an explicit state matrix:
 
 1. **Idle / Default State:** Base surface layer (`#14161C`) with standard border contrast (`#2A2E39`).
-2. **Hover State (Web/Desktop):** Elevated surface fill (`#1F2229`) with top-lit border highlight.
+2. **Hover State (Pointer / Tablet):** Elevated surface fill (`#1F2229`) with top-lit border highlight.
 3. **Focus State (Keyboard):** Prominent 2px `#FF7A00` outline with a 2px offset ring; high-contrast focus indicator.
 4. **Pressed State (Active Tap):** Scaled down slightly (`Transform.scale(scale: 0.98)` over 100ms) or darker fill (`#0B0C0E`).
 5. **Disabled State:** Opacity reduced to `0.38`, hit testing disabled (`IgnorePointer`), cursor set to `SystemMouseCursors.forbidden`.
@@ -57,7 +57,7 @@ Every interactive component (Buttons, Class Cards, Room Tiles, Form Fields) MUST
 
 ## 5. Mobile Gestures & Touch Feedback
 
-- **Touch Target Dimensions:** Minimum 48x48 dp touch target on Mobile (`Compact <768px`) and 40x40 dp on Web (`Medium` / `Expanded`).
+- **Touch Target Dimensions:** Minimum 48x48 dp touch target on Mobile (`Compact <768px`) and 40x40 dp on Tablet/Wide viewports (`Medium` / `Expanded`).
 - **Modal Sheet Gestures:** Drag-to-dismiss modal sheets on mobile must monitor drag velocity (`velocity.pixelsPerSecond.dy > 300`) or drag threshold (>50% container height) to trigger predictable dismissal.
 - **Swipe Actions:** Class cancellation and schedule adjustment sheets must provide clear haptic feedback (`HapticFeedback.lightImpact()`) upon threshold crossing.
 
@@ -104,7 +104,7 @@ AppMotion in lib/core/theme/app_motion.dart supersedes the baseline duration tab
 
 ## Precision Motion & Everyday UI Transitions (Phase A & B)
 1. **Everyday Transitions (No Elastic Bounce):**
-   - In `u_adaptive_overlay.dart`, dropdown popovers, dialogs, and modal sheets: replace `Curves.easeOutBack` with **`Curves.easeOutCubic`**. Everyday operational software must feel crisp, decisive, and stable—zero rubber-band or cartoon bounce on standard administrative interfaces.
+   - In `u_adaptive_overlay.dart`, dropdown popovers, dialogs, and modal sheets: replace `Curves.easeOutBack` with **`Curves.easeOutCubic`**. Everyday academic software must feel crisp, decisive, and stable—zero rubber-band or cartoon bounce on standard operational interfaces.
 2. **Asymmetric Durations (Fast Exits):**
    - Entrances: `180–220ms` (`Curves.easeOutCubic`), starting with scale `0.95` and opacity `0.0`.
    - Exits: **15–20% shorter** (`140–160ms`) (`Curves.easeInCubic`) so dismissal feels instantaneous.

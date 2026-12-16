@@ -1,6 +1,6 @@
 ---
 name: universe-web-dashboard-telemetry
-description: End-to-end dynamic skill for /admin/dashboard combining expressive personalized widgets (Bloom subtle pointer sheen & SVG arcPath coverage ring, Blank BentoLight/NumberTicker, transitions.dev diff-aware DigitPopIn, SevenUI Recharts ChartContainer & Meter04, Verdara keyboard bar readout & live summary) with 100% verified real Supabase/FastAPI data contracts and strictly accurate metric terminology in apps/web/. Load alongside react-web-academic-design-system and react-admin-backend-contracts before editing AdminDashboardPage.tsx or adminDashboardService.ts.
+description: End-to-end dynamic skill for /admin/dashboard combining expressive personalized widgets (pointer sheen, Scheduling Health BentoGauge + Room Coverage & Room-Slot Load meters, RollingNumber/DigitPopIn, Recharts v3 ChartContainer & 5-lens Distribution Explorer, ScheduleComparisonCard, keyboard bar readout) with 100% verified real Supabase/FastAPI data contracts and strictly accurate metric terminology in apps/web/. Load alongside react-web-academic-design-system and react-admin-backend-contracts before editing AdminDashboardPage.tsx or adminDashboardService.ts.
 ---
 
 # UniVerse Web — Dynamic Command Dashboard & Verified Telemetry
@@ -32,8 +32,9 @@ Inspect `apps/web/src/features/admin/services/adminDashboardService.ts` before w
    - Counting non-zero records across 4 baseline tables (`timetable_rooms`, `timetable_faculty`, `timetable_course_eligibility`, active `routines`) MUST be labeled **Configured Inputs Present**, explicitly stating that full clash/policy validation executes in Routine Operations preflight (`ImportMissingFacultyModal`, `CourseRoomPoolReviewModal`) and live Track 2 `scheduling-live-gates`.
    - Use semantic Phosphor icons (`CheckCircle`, `WarningCircle`, `MinusCircle`) — **zero unchecked boxes** — and keep all primary action buttons full-contrast at rest.
 3. **Descriptive Analytics vs. Operational Warnings (Zero Arbitrary Thresholds):**
-   - **Daily Schedule Distribution** (`By Day`), **Scheduled Entries by Batch** (`By Batch`), and **Scheduled Classes by Room** (`By Room`) are strictly **descriptive analytics** — **ZERO arbitrary % health thresholds** (never attach invented `<=22%` / `>28%` warning/critical badges to daily share).
-   - Reserve operational warning strips strictly for verifiable conditions: `0` configured rooms/faculty, `0` eligibility rows (advisory), `TBA`/blank room entries `> 0` in active routine, or query/engine failures.
+   - All 5 descriptive lenses in `RoutineDistributionExplorer` (**By Day**, **By Batch**, **By Section**, **By Room (Full Roster)**, **By Teacher (Full Roster)**) and `ScheduleComparisonCard` (side-by-side daily comparison for up to 4 selected teachers, sections, or rooms) are strictly **descriptive analytics** — **ZERO arbitrary % health thresholds** (never attach invented `<=22%` / `>28%` warning/critical badges to daily share).
+   - Reserve operational warning strips strictly for verifiable conditions: `0` configured rooms/faculty, `0` eligibility rows (`empty-eligibility-warning`), `TBA`/blank room entries `> 0` (`dashboard-tba-warning`), R7 off-day advisories (`dashboard-r7-advisory-link`), or query/engine failures.
+   - The composite **Scheduling Health (`0–100`)** score (`deriveSchedulingHealth` in `dashboardMetrics.ts`) must derive strictly from verifiable published-schedule & catalog invariants (hard clashes, cap/gap breaches, TBA rooms, missing pools, tight slot capacity, narrow spread, faculty 5/day & section 6/day worst-case days, single-class days, R7 advisories, missing baseline) and display its breakdown transparently.
 4. **Zero Synthetic Loops:** Never run autonomous `setInterval` random ticks or fake ECG waveforms. Numeric transitions fire **only** on real initial hydration or manual **Refresh** updates.
 
 ## 4. Verified 9-Field Metric Contract
@@ -51,7 +52,9 @@ Inspect `apps/web/src/features/admin/services/adminDashboardService.ts` before w
 | **Configured Inputs Present** | Which of the 4 baseline layers have >= 1 row | `(rooms>0)+(faculty>0)+(eligibility>0)+(activeRoutines>0)` | Populated categories | `4` | `timetable_rooms`, `timetable_faculty`, `timetable_course_eligibility`, `routines` | Current live DB state | Presence only — does NOT certify solver/preflight readiness | `0 / 4` with direct config links |
 | **Active Version & Latest Solver Run** | Active version & most recent run outcome | Active `routine_versions.semester_label` + latest `timetable_runs` | N/A | N/A | `routine_versions`, `timetable_runs` | Active version & latest run | Latest run only (full archive in `?tab=archive`) | *"No active version"* / *"No runs yet"* |
 | **Governance & Comms Counts** | Exact footprint of users, whitelists, resources, notices | Head counts per table | Rows per table | None | `profiles`, `whitelists`, `resources`, `notifications` | Current live DB state | Totals only; no historical deltas | `0` cleanly |
-| **Engine Reachability** | FastAPI solver live status | `GET ${VITE_TIMETABLE_ENGINE_URL}/` (5s timeout) | HTTP liveness probe | N/A | `apps/web/src/services/engineHealth.ts` | Live 60s probe | Liveness only, not Render RAM/queue | `Engine · Preview` / `Offline` |
+| **Scheduling Health (Composite `0–100`)** | Overall published timetable health & constraint tightness | `deriveSchedulingHealth(...)` (`healthy` / `constrained` / `degraded` / `unavailable`) | `100 - deductions` | `100` | `public.routines`, `timetable_rooms`, `timetable_faculty`, `timetable_runs`, `timetable_settings` | Active published routine | Transparently shows Room Coverage & Configured Room-Slot Load sub-metrics | `unavailable` if no active routine |
+| **Side-by-Side Daily Comparison** | Compare daily class spread across up to 4 teachers, sections, or rooms | `buildDailyComparisonSeries(rows, mode, selected)` | Entries per day per entity | None | `public.routines` via `ScheduleComparisonCard` | Active published routine | Strictly descriptive meeting counts across Sun–Sat | Empty selection prompt |
+| **Engine Reachability** | FastAPI solver live status | `GET ${VITE_TIMETABLE_BASE_URL}/` (5s timeout) | HTTP liveness probe | N/A | `apps/web/src/services/engineHealth.ts` | Live 60s probe | Liveness only, not Render RAM/queue | `Engine · Preview` / `Offline` |
 
 ## 5. Personalized Visual Composition (12-Col `7 / 5` Split at `>= 1120px`)
 1. **Command Overview Hero (`cards.md` + `bloom-widgets-guide.md` + `dashboard.md`):**
@@ -61,15 +64,16 @@ Inspect `apps/web/src/features/admin/services/adminDashboardService.ts` before w
 2. **Conditional Operational Warning Strip (`3px` left border):**
    - Renders ONLY when a verifiable operational warning exists (`0` rooms/faculty, `0` eligibility advisory, or `TBA > 0`).
 3. **Left Primary Column:**
-   - **Active Routine Distribution Explorer (`charts.md` + `verdara-dashboard-guide.md` + `navigation.md`):**
-     - `AnimatedTabs` (`role="tablist"`, `By Day` | `By Batch` | `By Room`) over Recharts v3 `ChartContainer` (`--chart-1..--chart-4`, explicit axes, flat unrounded bar tops, sibling-bar hover dimming `0.35`, dashed weekly mean `ReferenceLine` on `By Day` with Fri P4 Jummah note).
-     - Keep Recharts v3's native `accessibilityLayer={true}` active (do NOT attach a conflicting custom keydown engine on the wrapper); sync hovered/focused datum into a Verdara-style interactive **bar-scrub highlight rail & `aria-live="polite"` inspection readout strip** beneath the chart.
+   - **Active Routine Distribution Explorer (`RoutineDistributionExplorer.tsx`):**
+     - `AnimatedTabs` (`role="tablist"`, `By Day` | `By Batch` | `By Section` | `By Room` | `By Teacher`, with search/sort controls for full-roster lenses) over Recharts v3 `ChartContainer` (`--chart-1..--chart-4`, explicit axes, flat unrounded bar tops, sibling-bar hover dimming `0.35`, dashed weekly mean `ReferenceLine` on `By Day` with dynamic Friday Jummah note).
+     - Keep Recharts v3's native `accessibilityLayer={true}` active (do NOT attach a conflicting custom keydown engine on the wrapper); sync hovered/focused datum into an interactive **bar-scrub highlight rail & `aria-live="polite"` inspection readout strip** beneath the chart.
    - **Configured Inputs Present Pipeline:** Hairline-divided 4-stage baseline presence list with semantic icons, full-contrast links, and Track 2 `scheduling-live-gates` cleanly separated in the footer.
-4. **Right Secondary Column:**
-   - **Schedule Coverage Visual Panel (`BentoGauge` + `charts.md` `Meter04`):**
-     - Compact Theme v3 **`BentoGauge`** (`size="compact"`, 48-tick radial dial, smooth `motion.path` arc + non-blur semi-transparent underlay, `+6°` hover rev, `@number-flow/react` `RollingNumber` center percentage + `distinct/total` sub-caption) for **Room Coverage** (retaining 100% honest `distinctNonTbaRooms / roomsCount` calculation and terminology; zero Bloom lime `#E4F25B`, zero `filter: blur(...)`, zero drifting blobs).
+4. **Right Secondary Column & Bottom Full-Width Row:**
+   - **Scheduling Health & Coverage Visual Panel (`RoomCoverageRing.tsx` + `BentoGauge` + `ThresholdMeter`):**
+     - Compact Theme v3 **`BentoGauge`** (`size="compact"`, 48-tick radial dial, smooth `motion.path` arc + non-blur semi-transparent underlay, `+6°` hover rev, `@number-flow/react` `RollingNumber` center score) for **Scheduling Health (`0–100`)** with transparent **Room Coverage** (`distinctNonTbaRooms / roomsCount`) and **Configured Room-Slot Load** sub-metrics (zero Bloom lime `#E4F25B`, zero `filter: blur(...)`, zero drifting blobs).
      - Semantic ARIA `ThresholdMeter` (`role="meter"`) bars for **Configured Baseline Categories (`X / 4`)** and **Unassigned (`TBA`) Room Entries**.
    - **Latest Solver Run & Governance Ledger:** Latest `timetable_runs` card + dissolved `<Link>` rows (`profiles`, `whitelists`, `resources`, `notifications`).
+   - **Schedule Comparison Card (`ScheduleComparisonCard.tsx`):** Full-width bottom panel comparing daily class distributions side by side for up to 4 selected teachers, sections, or rooms (`AnimatedTabs` `Teacher | Section | Room` + Recharts v3 grouped `BarChart`).
 5. **All 5 Async States:** Layout-matched skeleton loading, actionable first-use empty state, zero-match state, recoverable error card with 1-click Retry (*Service Recovery Paradox*), and honest Dev Preview state.
 
 ## 6. Verification & Acceptance Gates

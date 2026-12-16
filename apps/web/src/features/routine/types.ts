@@ -233,7 +233,12 @@ export type ConflictEntityType =
   | "settings";
 
 export interface SolverConflictItem {
+  /** Historical tag (`R7`, `COURSE_ELIGIBILITY`), kept for stored runs. */
   rule: string;
+  /** Canonical registry ID (`FAC-04`); missing on runs stored by older engines. */
+  rule_id?: string;
+  legacy_rule?: string;
+  legacy_ids?: string[];
   severity: "blocker" | "warning" | "info" | string;
   code: string;
   entity_type: ConflictEntityType | string;

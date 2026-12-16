@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { getRuleById } from "@/core/rules/ruleRegistry";
 import { describe, expect, it, vi } from "vitest";
 import {
   PREVIEW_DISTRIBUTION_RECORDS,
@@ -100,7 +101,7 @@ describe("Track 2 Scheduling Workbench contracts & fail-closed boundaries", () =
     ).toBe(false);
   });
 
-  it("reconciles Design Preview fixture to 23 CSE offerings, 3 overlays, 2 conflicts, and 16 policy items across 5 pillars", () => {
+  it("reconciles Design Preview fixture to 23 CSE offerings, 3 overlays, 2 conflicts, and 16 policy items across 6 rule domains", () => {
     expect(PREVIEW_DISTRIBUTION_RECORDS).toHaveLength(23);
     expect(PREVIEW_REVISION_CONTEXT.totalRows).toBe(23);
     expect(PREVIEW_REVISION_CONTEXT.correctionCount).toBe(3);
@@ -115,10 +116,10 @@ describe("Track 2 Scheduling Workbench contracts & fail-closed boundaries", () =
     expect(getEffectiveColumnValue(row32, "L")).toBe("2");
 
     expect(PREVIEW_POLICY_ITEMS).toHaveLength(16);
-    const pillars = new Set(PREVIEW_POLICY_ITEMS.map((i) => i.pillar));
-    expect(pillars).toEqual(
-      new Set(["calendar", "faculty", "facilities", "distribution", "governance"]),
+    const domains = new Set(
+      PREVIEW_POLICY_ITEMS.map((i) => getRuleById(i.ruleId)?.domain),
     );
+    expect(domains).toEqual(new Set(["CAL", "SEC", "FAC", "CRS", "RM", "GOV"]));
 
     const readinessSummary = PREVIEW_READINESS_ITEMS.find(
       (i) => i.id === "chk-dist-accepted",
@@ -126,7 +127,7 @@ describe("Track 2 Scheduling Workbench contracts & fail-closed boundaries", () =
     expect(readinessSummary.description).toContain("23 CSE");
   });
 
-  it("updates Design Preview store counts, artifact freshness, and readiness when applying an overlay or R15 override", () => {
+  it("updates Design Preview store counts, artifact freshness, and readiness when applying an overlay or CAL-01 override", () => {
     useSchedulingWorkbenchStore.getState().resetWorkbench();
     const store = useSchedulingWorkbenchStore.getState();
     store.setMode("preview");
@@ -157,9 +158,9 @@ describe("Track 2 Scheduling Workbench contracts & fail-closed boundaries", () =
         .validationReportStatus,
     ).toBe("current");
 
-    // R15 6-slot override marks artifacts stale; Reset restores baseline
+    // 6-slot override marks artifacts stale; Reset restores baseline
     afterEdit.applyPreviewPolicyOverride({
-      ruleId: "R15",
+      ruleId: "CAL-01",
       overrideValue: "6 daily slots",
       effectiveValue: "6 slots",
       typedPayload: { slot_count: 6 },
@@ -171,7 +172,7 @@ describe("Track 2 Scheduling Workbench contracts & fail-closed boundaries", () =
     afterEdit.resetPreviewPolicyOverride();
     const r15AfterReset = useSchedulingWorkbenchStore
       .getState()
-      .previewPolicyItems.find((i) => i.ruleId === "R15");
+      .previewPolicyItems.find((i) => i.ruleId === "CAL-01");
     expect(r15AfterReset?.overrideValue).toBe("None");
   });
 

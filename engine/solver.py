@@ -761,12 +761,6 @@ class _Progress:
                 self.cb(value)
 
 
-def _last_digit_pos(code: str):
-    """(int last digit, match) of the trailing number, or (None, None)."""
-    m = re.search(r"(\d)\s*$", code)
-    return (int(m.group(1)), m) if m else (None, None)
-
-
 def _build_pairs(offerings: list[dict],
                  sessions_by_oid: dict[int, list[dict]]) -> list[tuple[dict, dict]]:
     """Match each lab offering to its sibling theory offering and return the
@@ -783,11 +777,8 @@ def _build_pairs(offerings: list[dict],
 
     pairs: list[tuple[dict, dict]] = []
     for o in offerings:
-        d, m = _last_digit_pos(o["code"])
-        if d is None or d % 2 != 0:
-            continue
-        theory = by_cc.get((o["cohort"], o["code"][:m.start(1)] + str(d - 1)
-                            + o["code"][m.end(1):]))
+        theory = by_cc.get((o["cohort"],
+                            policy_constraints.lab_theory_sibling_code(o["code"])))
         if theory is None:
             continue
         tsess = sorted(sessions_by_oid[theory["oid"]], key=lambda s: s["occurrence"])
@@ -992,23 +983,23 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                     f"{s['code']} ({s['cohort']}) with its configured Allowed "
                     "faculty."
                 )
-            c_rule = "R7"
+            c_rule_id = "FAC-04"
             c_entity_type = "course"
             c_entity_id = f"{s['cohort']} {s['code']}"
             for t in teachers_of(s):
                 prof = (cfg.get("teacher_profiles") or {}).get(str(t).strip().upper()) or {}
                 if str(prof.get("preferred_slots_mode") or "soft").lower() == "strict" and prof.get("preferred_slots"):
-                    c_rule = "R8"
+                    c_rule_id = "FAC-05"
                     c_entity_type = "faculty"
                     c_entity_id = t
                     break
                 if prof.get("employment_type") == "guest":
-                    c_rule = "R5"
+                    c_rule_id = "FAC-02"
                     c_entity_type = "faculty"
                     c_entity_id = t
                     break
                 if prof.get("external_blocked_slots"):
-                    c_rule = "R4"
+                    c_rule_id = "FAC-01"
                     c_entity_type = "faculty"
                     c_entity_id = t
                     break
@@ -1019,7 +1010,7 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
                 "proven_infeasible": True,
                 "conflicts": [
                     policy_constraints.make_conflict(
-                        rule=c_rule,
+                        rule_id=c_rule_id,
                         code="empty_session_domain",
                         entity_type=c_entity_type,
                         entity_id=c_entity_id,
@@ -1682,7 +1673,7 @@ def solve(dataset: dict, config: dict, time_limit_s: float = 60.0,
         for rf in room_failures[:10]:
             policy_warnings.append(
                 policy_constraints.make_conflict(
-                    rule="R14",
+                    rule_id="RM-05",
                     code="room_allocation_failed",
                     entity_type="room",
                     entity_id=f"{rf['cohort']} {rf['code']}",

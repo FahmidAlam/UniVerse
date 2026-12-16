@@ -52,7 +52,7 @@ function BentoCard({
 const VALIDATION_CHECKS = [
   "Zero teacher time clashes",
   "Zero room double-bookings",
-  "Friday P4 Jummah window protected",
+  "Friday Jummah window protected",
   "Faculty off-day bounds enforced",
   "Schedule verification checks active",
 ] as const;

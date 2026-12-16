@@ -1,5 +1,7 @@
 # UniVerse — Standalone React Web Source Verification Report
 
+> **Historical Snapshot Notice:** Point-in-time pre-Phase-1 audit baseline (21 November 2026, findings `F-01`–`F-31`). All findings were remediated across Phases 1–5C, Wave 2B, and subsequent migrations (`web/` & `lib/features/admin/` pruned; Theme v3 + Gates A–D + FastAPI auth/durability + RLS/Storage hardening shipped). Preserved intact as audit provenance; for current state see [`WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md`](WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md) and [`docs/backend/README.md`](../backend/README.md).
+
 > **Audit Scope:** Strictly read-only repository inspection of `apps/web/`, `lib/`, `engine/`, `supabase/`, `.github/`, `.agents/`, and project governance/architecture documentation on working tree branch `feature/react-admin-web-v1`.
 > **Verification Date:** 21 November 2026
 > **Safety Compliance:** Zero application code, Flutter code, Python engine code, SQL migrations, or package dependencies were modified. No live Supabase writes, Supabase CLI commands, or hosted auth tests were executed. All secrets/tokens are redacted (`<REDACTED>`).

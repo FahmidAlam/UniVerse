@@ -63,6 +63,7 @@ import { fetchRoutines } from "@/features/routine/services/routineService";
 import { triggerBrowserDownload } from "@/features/routine/services/timetableEngineService";
 import { normalizeTeacherAcronyms } from "@/features/routine/services/workbookFacultyScanner";
 import {
+  hasCommitteeDraftRows,
   mapPublishedRoutinesToDistribution,
   useDistributionDraftStore,
 } from "@/features/routine/store/distributionDraftStore";
@@ -776,6 +777,8 @@ export function DistributionStudioTab({
       ? rowVirtualizer.getTotalSize() - virtualItems[virtualItems.length - 1]!.end
       : 0;
 
+  const canGenerateFromSheet = hasCommitteeDraftRows(rows);
+
   return (
     <div className="space-y-4">
       {/* Honesty / Persistence Disclosure Banner */}
@@ -938,7 +941,10 @@ export function DistributionStudioTab({
               variant="primary"
               size="sm"
               className="!h-[36px]"
-              disabled={rows.length === 0}
+              disabled={!canGenerateFromSheet}
+              aria-describedby={
+                canGenerateFromSheet ? undefined : "dist-generate-hint"
+              }
               onClick={onGenerateFromSheet}
               data-testid="dist-generate-cta"
             >
@@ -947,6 +953,18 @@ export function DistributionStudioTab({
             </Button>
           </div>
         </div>
+
+        {!canGenerateFromSheet && (
+          <p
+            id="dist-generate-hint"
+            data-testid="dist-generate-hint"
+            className="mt-2 text-[12px] text-[var(--ink-secondary)]"
+          >
+            {rows.length === 0
+              ? "Add or paste offerings to generate a routine from this sheet."
+              : "These are sample rows. Edit them, or add or paste your own offerings, to generate a routine from this sheet."}
+          </p>
+        )}
 
         {/* Upfront Filter Counts */}
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">

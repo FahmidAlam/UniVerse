@@ -128,20 +128,15 @@ test.describe("UniVerse Academic Ledger — Phase 2A Fixes & Sub-Phase 2B E2E", 
     await page.evaluate(() => window.scrollTo(0, 0));
     await saveScreenshot(page, "06_settings_clock_1440x900.png", true);
 
-    // Fix 2: Tab 2 R1-R15 Policy Ledger shows exact official R1-R15 rules & non-occluding bar
+    // Fix 2: Tab 2 Policy Ledger lists every registry rule & non-occluding bar
     await page
       .getByRole("tab", { name: /Committee Rules & Blocked Slots/i })
       .click();
-    await expect(
-      page.getByText(
-        "Consecutive 2-day section weekends across the 7-day week (Sunday–Saturday).",
-      ),
-    ).toBeVisible();
-    await expect(
-      page.getByText(
-        "Flexible 6-slot or 7-slot regular daily on-campus period configuration (independent of optional online slots).",
-      ),
-    ).toBeVisible();
+    for (const ruleId of ["CAL-01", "SEC-01", "FAC-07", "ING-01", "GOV-02"]) {
+      await expect(page.getByTestId(`policy-ledger-${ruleId}`)).toContainText(
+        ruleId,
+      );
+    }
 
     const serviceBox = await page
       .getByRole("heading", { name: "External Service Course Handling" })

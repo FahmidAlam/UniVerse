@@ -161,7 +161,7 @@ const devPreviewSectionsStore: SectionPolicyRecord[] = [
     weekend_override_days: ["Saturday", "Sunday"],
     student_count: 48,
     is_active: true,
-    notes: "Staggered R1 override",
+    notes: "Staggered weekend override",
     created_at: "2026-11-20T00:00:00.000Z",
     updated_at: "2026-11-20T00:00:00.000Z",
   },

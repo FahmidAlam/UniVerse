@@ -18,7 +18,7 @@ export type CourseRoomPool =
   | "physics_lab";
 
 export const COURSE_ROOM_POOL_LABELS: Record<CourseRoomPool, string> = {
-  theory: "Theory Room",
+  theory: "General Classroom",
   gallery: "Gallery Hall",
   cse_lab: "CSE Lab",
   ecl_lab: "ECL Lab",
@@ -190,7 +190,7 @@ export function isMachineLearningTheoryTitle(title: string | null | undefined): 
  * Authoritative credit-to-weekly-class mapping mirrored 1:1 with
  * `engine/policy_constraints.py` and `engine/preflight.py`:
  * - Lab: 1.0 cr -> 1/wk, 1.5 cr -> 2/wk, 2.0 cr -> 3/wk
- * - Theory: 3.0 cr -> 2/wk; 2.0 cr -> 2/wk when consecutive (R13 default for CSE,
+ * - Theory: 3.0 cr -> 2/wk; 2.0 cr -> 2/wk when consecutive (CRS-02 default for CSE,
  *   Machine Learning (ML), or explicit `consecutive_pair` / `consecutiveTheoryCourseCodes`),
  *   else 1/wk in 1-slot mode.
  */
@@ -351,7 +351,7 @@ export function classifyScannedCourses(
     // Tier 2 + Tier 3 heuristic baseline
     const heur = inferIsLabDynamic(code, course.title, effectiveCredit);
     let heuristicPool: CourseRoomPool = "theory";
-    let heuristicReason = `${heur.reason} → Theory Room`;
+    let heuristicReason = `${heur.reason} → ${COURSE_ROOM_POOL_LABELS.theory}`;
     if (heur.isLab) {
       const routed = routeLabPool(code, effectiveDept, false, physicsSet);
       heuristicPool = routed.pool;
@@ -377,7 +377,7 @@ export function classifyScannedCourses(
         roomPool = "theory";
         isCatalogOverridden = heuristicPool !== "theory";
         autoDetectedReason = isCatalogOverridden
-          ? "Catalog override → Theory Room"
+          ? `Catalog override → ${COURSE_ROOM_POOL_LABELS.theory}`
           : heuristicReason;
       } else if (cat.class_type === "lab") {
         const routed = routeLabPool(code, effectiveDept, false, physicsSet);

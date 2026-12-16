@@ -8,11 +8,18 @@ import {
   SlidersHorizontal,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { LedgerTableSkeleton } from "@/components/ui/AsyncStates";
 import { Badge } from "@/components/ui/Badge";
+import { RuleBadge } from "@/components/ui/RuleBadge";
+import {
+  RULE_DOMAINS,
+  getDomain,
+  getRuleById,
+  type RuleDomainPrefix,
+} from "@/core/rules/ruleRegistry";
 import { Button } from "@/components/ui/Button";
 import { Switch } from "@/components/ui/Switch";
 import {
@@ -31,44 +38,44 @@ import { useSchedulingWorkbenchStore } from "@/features/scheduling/store/schedul
 import type {
   GateStatusInfo,
   PolicyConfigItem,
-  PolicyPillarId,
   RevisionContext,
   WorkbenchMode,
   WorkbenchStageId,
 } from "@/features/scheduling/types";
 import { cn } from "@/lib/utils";
 
-const PILLARS: readonly {
-  id: PolicyPillarId;
-  title: string;
-  subtitle: string;
-}[] = [
-  {
-    id: "calendar",
-    title: "1. Term Grid & Section Calendar",
-    subtitle: "6- vs 7-slot daily grid, 7-day staggered weekends, and gap bounds.",
-  },
-  {
-    id: "faculty",
-    title: "2. Faculty Workload, Categories & Compactness",
-    subtitle: "Permanent off-day bounds, adjunct scaling, and blackout windows.",
-  },
-  {
-    id: "facilities",
-    title: "3. Shared Labs & Dynamic Classroom Pools",
-    subtitle: "EEE-shared ECL windows, Physics exclusivity, and capacity matching.",
-  },
-  {
-    id: "distribution",
-    title: "4. Credit-Based Course Distribution Rules",
-    subtitle: "Sessional break boundaries and 3-credit non-adjacent day spacing.",
-  },
-  {
-    id: "governance",
-    title: "5. Revision Governance & Impact Warnings",
-    subtitle: "Revision snapshot integrity and impact guardrails.",
-  },
-];
+/** One card per rule domain, titled from the canonical registry. */
+function DomainSection({
+  prefix,
+  action,
+  children,
+}: {
+  prefix: RuleDomainPrefix;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  const domain = getDomain(prefix);
+  return (
+    <section
+      aria-label={domain.title}
+      data-testid={`policy-domain-${prefix}`}
+      className="ledger-card space-y-5 p-5"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
+        <div className="space-y-0.5">
+          <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+            {domain.title}
+          </h2>
+          <p className="text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+            {domain.description}
+          </p>
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
 
 function hasActiveOverride(item: PolicyConfigItem): boolean {
   const ov = item.overrideValue.trim();
@@ -382,24 +389,95 @@ export function PolicyStudioStage({
           </div>
         </div>
 
-        {/* Pillar 1: R15, R1, R2, R3 */}
-        <section className="ledger-card space-y-5 p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
-            <div className="space-y-0.5">
-              <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-                1. Term Grid &amp; Section Calendar
-              </h2>
-              <p className="text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
-                Set daily class slots, default consecutive 2-day section weekends, and batch fairness bounds. Clock times and non-numeric/Retake cohort mode live in{" "}
-                <Link
-                  to="/admin/timetable/settings"
-                  className="font-medium text-[var(--accent-brand)] hover:underline"
-                >
-                  Timetable Settings
-                </Link>
-                .
-              </p>
+        <DomainSection
+          prefix="CAL"
+          action={
+            <Link
+              to="/admin/timetable/settings"
+              className="inline-flex shrink-0 items-center gap-1 text-[12px] font-semibold text-[var(--accent-brand)] no-underline hover:underline"
+            >
+              <span>Clock times &amp; Jummah in Settings</span>
+              <ArrowRight size={12} aria-hidden="true" />
+            </Link>
+          }
+        >
+          <div className="flex flex-col gap-2">
+            <span className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
+              Daily Regular Slots
+              <RuleBadge rule="CAL-01" />
+            </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
+                role="group"
+                aria-label="Daily slot count"
+                className="inline-flex h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
+              >
+                {([6, 7] as const).map((slots) => {
+                  const active = draft.policyPayload.daily_slot_count === slots;
+                  return (
+                    <button
+                      key={slots}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setDraft((p) => ({
+                          ...p,
+                          policyPayload: {
+                            ...p.policyPayload,
+                            daily_slot_count: slots,
+                          },
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className={cn(
+                        "font-mono-tabular rounded-[5px] px-3 text-[12px] transition-colors",
+                        active
+                          ? "bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                      )}
+                    >
+                      {slots}-Slot Grid
+                    </button>
+                  );
+                })}
+              </div>
+
+              <label
+                className={cn(
+                  "inline-flex h-[36px] cursor-pointer items-center gap-2 rounded-[var(--r-control)] border px-3 text-[12px]",
+                  draft.policyPayload.allow_online_slot
+                    ? "border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] text-[var(--sem-joint-ink)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={draft.policyPayload.allow_online_slot}
+                  onChange={(e) => {
+                    setDraft((p) => ({
+                      ...p,
+                      policyPayload: {
+                        ...p.policyPayload,
+                        allow_online_slot: e.target.checked,
+                      },
+                    }));
+                    setIsDirty(true);
+                  }}
+                  className="h-3.5 w-3.5 accent-[var(--accent-brand)]"
+                />
+                <span>Online Slot</span>
+              </label>
+              <RuleBadge rule="CAL-05" />
             </div>
+            <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+              Choose 6 or 7 regular on-campus periods per day; enable the Online Slot only if evening online classes are allowed.
+            </p>
+          </div>
+        </DomainSection>
+
+        <DomainSection
+          prefix="SEC"
+          action={
             <Link
               to="/admin/timetable/batches"
               className="font-mono-tabular inline-flex shrink-0 items-center gap-1 text-[12px] font-semibold text-[var(--accent-brand)] no-underline hover:underline"
@@ -407,87 +485,19 @@ export function PolicyStudioStage({
               <span>{sectionOverrideCount} Section Override(s)</span>
               <ArrowRight size={12} aria-hidden="true" />
             </Link>
-          </div>
-
-          <div className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2">
+          }
+        >
+          <div className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2 lg:grid-cols-3">
             <div className="flex flex-col gap-2">
-              <span className="block text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                Daily Regular Slots
-              </span>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div
-                  role="group"
-                  aria-label="Daily slot count"
-                  className="inline-flex h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
-                >
-                  {([6, 7] as const).map((slots) => {
-                    const active = draft.policyPayload.daily_slot_count === slots;
-                    return (
-                      <button
-                        key={slots}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => {
-                          setDraft((p) => ({
-                            ...p,
-                            policyPayload: {
-                              ...p.policyPayload,
-                              daily_slot_count: slots,
-                            },
-                          }));
-                          setIsDirty(true);
-                        }}
-                        className={cn(
-                          "font-mono-tabular rounded-[5px] px-3 text-[12px] transition-colors",
-                          active
-                            ? "bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
-                        )}
-                      >
-                        {slots}-Slot Grid
-                      </button>
-                    );
-                  })}
-                </div>
-
+              <div className="flex flex-wrap items-center gap-2">
                 <label
-                  className={cn(
-                    "inline-flex h-[36px] cursor-pointer items-center gap-2 rounded-[var(--r-control)] border px-3 text-[12px]",
-                    draft.policyPayload.allow_online_slot
-                      ? "border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] text-[var(--sem-joint-ink)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
-                  )}
+                  htmlFor="live-default-weekend"
+                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
-                  <input
-                    type="checkbox"
-                    checked={draft.policyPayload.allow_online_slot}
-                    onChange={(e) => {
-                      setDraft((p) => ({
-                        ...p,
-                        policyPayload: {
-                          ...p.policyPayload,
-                          allow_online_slot: e.target.checked,
-                        },
-                      }));
-                      setIsDirty(true);
-                    }}
-                    className="h-3.5 w-3.5 accent-[var(--accent-brand)]"
-                  />
-                  <span>Online Slot (P8)</span>
+                  Default Consecutive Section Weekend
                 </label>
+                <RuleBadge rule="SEC-01" />
               </div>
-              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                Choose 6 or 7 regular on-campus periods per day; enable Online Slot (P8) only if evening online classes are allowed.
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <label
-                htmlFor="live-default-weekend"
-                className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
-              >
-                Default Consecutive Section Weekend
-              </label>
               <select
                 id="live-default-weekend"
                 value={weekendPairKey}
@@ -518,12 +528,15 @@ export function PolicyStudioStage({
             </div>
 
             <div className="flex flex-col gap-2">
-              <label
-                htmlFor="live-r2-spread"
-                className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
-              >
-                Batch Max Off-Day Spread (0–3)
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="live-r2-spread"
+                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  Batch Max Off-Day Spread (0–3)
+                </label>
+                <RuleBadge rule="SEC-02" />
+              </div>
               <input
                 id="live-r2-spread"
                 type="number"
@@ -543,43 +556,36 @@ export function PolicyStudioStage({
             </div>
 
             <div className="flex flex-col gap-2">
-              <label
-                htmlFor="live-r3-gap"
-                className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
-              >
-                Max Consecutive Section Gap (0–3 slots)
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="live-r3-gap"
+                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  Max Consecutive Section Gap (0–2 slots)
+                </label>
+                <RuleBadge rule="SEC-03" />
+              </div>
               <input
                 id="live-r3-gap"
                 type="number"
                 min={0}
-                max={3}
+                max={2}
                 value={draft.maxSectionInternalGap}
                 onChange={(e) => {
-                  const val = Math.max(0, Math.min(3, Number(e.target.value) || 0));
+                  const val = Math.max(0, Math.min(2, Number(e.target.value) || 0));
                   setDraft((p) => ({ ...p, maxSectionInternalGap: val }));
                   setIsDirty(true);
                 }}
                 className="font-mono-tabular block h-[36px] w-32 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
               />
               <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                Maximum back-to-back empty periods a student section can wait between classes on the same day.
+                Maximum back-to-back empty periods a student section can wait between classes on the same day (committee default 1).
               </p>
             </div>
           </div>
-        </section>
+        </DomainSection>
 
-        {/* Pillar 2 & 3: Faculty Weights, Physics Lab Codes & Sessional Break Crossing */}
-        <section className="ledger-card space-y-5 p-5">
-          <div className="border-b border-[var(--border-subtle)] pb-3.5">
-            <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-              2. Faculty Off-Days, Physics Lab &amp; Sessional Break Rules
-            </h2>
-            <p className="mt-0.5 text-[12px] text-[var(--ink-secondary)]">
-              Control automatic off-day resolution for permanent faculty, explicit Physics Lab bindings, and whether 2-credit labs may cross the midday break.
-            </p>
-          </div>
-
+        <DomainSection prefix="FAC">
           <div
             className={cn(
               "flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border p-3.5 transition-colors",
@@ -603,6 +609,7 @@ export function PolicyStudioStage({
                 <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
                   Auto-Resolve Undeclared Faculty Off-Days
                 </span>
+                <RuleBadge rule="FAC-04" />
               </div>
               <p className="mt-0.5 text-[12px] text-[var(--ink-secondary)]">
                 {draft.policyPayload.auto_resolve_undeclared_off_days
@@ -627,6 +634,78 @@ export function PolicyStudioStage({
             />
           </div>
 
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="live-r8-pref-weight"
+                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  Faculty Preference Weight
+                </label>
+                <RuleBadge rule="FAC-05" />
+              </div>
+              <input
+                id="live-r8-pref-weight"
+                type="number"
+                min={0}
+                max={200}
+                value={draft.policyPayload.faculty_preference_weight}
+                onChange={(e) => {
+                  const v = Math.max(0, Math.min(200, Number(e.target.value) || 0));
+                  setDraft((p) => ({
+                    ...p,
+                    policyPayload: {
+                      ...p.policyPayload,
+                      faculty_preference_weight: v,
+                    },
+                  }));
+                  setIsDirty(true);
+                }}
+                className="font-mono-tabular block h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
+              />
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                Priority weight (0–200) for matching faculty preferred time slots.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="live-r9-max-gap"
+                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  SUST Adjunct Max Gap (slots)
+                </label>
+                <RuleBadge rule="FAC-06" />
+              </div>
+              <input
+                id="live-r9-max-gap"
+                type="number"
+                min={0}
+                max={4}
+                value={draft.policyPayload.sust_adjunct_max_gap}
+                onChange={(e) => {
+                  const v = Math.max(0, Math.min(4, Number(e.target.value) || 0));
+                  setDraft((p) => ({
+                    ...p,
+                    policyPayload: {
+                      ...p.policyPayload,
+                      sust_adjunct_max_gap: v,
+                    },
+                  }));
+                  setIsDirty(true);
+                }}
+                className="font-mono-tabular block h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
+              />
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                Max empty periods between classes on the same day for SUST adjuncts.
+              </p>
+            </div>
+          </div>
+        </DomainSection>
+
+        <DomainSection prefix="CRS">
           <div
             className={cn(
               "flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border p-3.5 transition-colors",
@@ -646,6 +725,7 @@ export function PolicyStudioStage({
                 <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
                   Allow 2-Credit Sessional Labs Across Midday Break
                 </span>
+                <RuleBadge rule="CRS-01" />
               </div>
               <p className="mt-0.5 text-[12px] text-[var(--ink-secondary)]">
                 {draft.allowSessionalAcrossBreak
@@ -663,164 +743,103 @@ export function PolicyStudioStage({
               }}
             />
           </div>
+        </DomainSection>
 
-          <div className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2">
-            <div className="flex flex-col gap-2">
+        <DomainSection prefix="RM">
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <label
                 htmlFor="live-physics-lab-input"
                 className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
               >
                 Bound Physics Lab Course Codes
               </label>
-              <div className="flex gap-2">
-                <input
-                  id="live-physics-lab-input"
-                  list="live-physics-lab-suggestions"
-                  value={physicsInput}
-                  onChange={(e) => setPhysicsInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      addPhysicsCode(physicsInput);
-                    }
-                  }}
-                  placeholder="e.g. PHY-1104"
-                  className="font-mono-tabular h-[36px] flex-1 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[12.5px] uppercase text-[var(--ink-primary)]"
-                />
-                <datalist id="live-physics-lab-suggestions">
-                  {labCourseSuggestions.map((code) => (
-                    <option key={code} value={code} />
-                  ))}
-                </datalist>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => addPhysicsCode(physicsInput)}
-                >
-                  Add
-                </Button>
-              </div>
-              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                Only courses listed here are routed exclusively to Physics Lab rooms.
-              </p>
-              {draft.physicsLabCourseCodes.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {draft.physicsLabCourseCodes.map((code) => (
-                    <span
-                      key={code}
-                      className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-tabular text-[12px]"
-                    >
-                      <span>{code}</span>
-                      <button
-                        type="button"
-                        aria-label={`Remove ${code}`}
-                        onClick={() => {
-                          setDraft((p) => ({
-                            ...p,
-                            physicsLabCourseCodes: p.physicsLabCourseCodes.filter(
-                              (c) => c !== code,
-                            ),
-                          }));
-                          setIsDirty(true);
-                        }}
-                        className="text-[var(--ink-muted)] hover:text-[var(--sem-conflict-ink)]"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
+              <RuleBadge rule="RM-04" />
             </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-2">
-                <label
-                  htmlFor="live-r8-pref-weight"
-                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
-                >
-                  Faculty Preference Weight
-                </label>
-                <input
-                  id="live-r8-pref-weight"
-                  type="number"
-                  min={0}
-                  max={200}
-                  value={draft.policyPayload.faculty_preference_weight}
-                  onChange={(e) => {
-                    const v = Math.max(0, Math.min(200, Number(e.target.value) || 0));
-                    setDraft((p) => ({
-                      ...p,
-                      policyPayload: {
-                        ...p.policyPayload,
-                        faculty_preference_weight: v,
-                      },
-                    }));
-                    setIsDirty(true);
-                  }}
-                  className="font-mono-tabular block h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
-                />
-                <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                  Priority weight (0–200) for matching faculty preferred time slots.
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <label
-                  htmlFor="live-r9-max-gap"
-                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
-                >
-                  SUST Adjunct Max Gap (slots)
-                </label>
-                <input
-                  id="live-r9-max-gap"
-                  type="number"
-                  min={0}
-                  max={4}
-                  value={draft.policyPayload.sust_adjunct_max_gap}
-                  onChange={(e) => {
-                    const v = Math.max(0, Math.min(4, Number(e.target.value) || 0));
-                    setDraft((p) => ({
-                      ...p,
-                      policyPayload: {
-                        ...p.policyPayload,
-                        sust_adjunct_max_gap: v,
-                      },
-                    }));
-                    setIsDirty(true);
-                  }}
-                  className="font-mono-tabular block h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
-                />
-                <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                  Max empty periods between classes on the same day for SUST adjuncts.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {onJumpToStage && (
-            <div className="flex justify-end border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex gap-2">
+              <input
+                id="live-physics-lab-input"
+                list="live-physics-lab-suggestions"
+                value={physicsInput}
+                onChange={(e) => setPhysicsInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addPhysicsCode(physicsInput);
+                  }
+                }}
+                placeholder="e.g. PHY-1104"
+                className="font-mono-tabular h-[36px] flex-1 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[12.5px] uppercase text-[var(--ink-primary)]"
+              />
+              <datalist id="live-physics-lab-suggestions">
+                {labCourseSuggestions.map((code) => (
+                  <option key={code} value={code} />
+                ))}
+              </datalist>
               <Button
+                type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => onJumpToStage("readiness")}
+                onClick={() => addPhysicsCode(physicsInput)}
               >
-                <span>Proceed to Server Preflight Validation</span>
-                <ArrowRight size={13} aria-hidden="true" />
+                Add
               </Button>
             </div>
-          )}
-        </section>
+            <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+              Only courses listed here are routed exclusively to Physics Lab rooms.
+            </p>
+            {draft.physicsLabCourseCodes.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {draft.physicsLabCourseCodes.map((code) => (
+                  <span
+                    key={code}
+                    className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-tabular text-[12px]"
+                  >
+                    <span>{code}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${code}`}
+                      onClick={() => {
+                        setDraft((p) => ({
+                          ...p,
+                          physicsLabCourseCodes: p.physicsLabCourseCodes.filter(
+                            (c) => c !== code,
+                          ),
+                        }));
+                        setIsDirty(true);
+                      }}
+                      className="text-[var(--ink-muted)] hover:text-[var(--sem-conflict-ink)]"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </DomainSection>
+
+        {onJumpToStage && (
+          <div className="flex justify-end">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onJumpToStage("readiness")}
+            >
+              <span>Proceed to Server Preflight Validation</span>
+              <ArrowRight size={13} aria-hidden="true" />
+            </Button>
+          </div>
+        )}
       </div>
     );
   }
 
   // ── Design Preview Mode (existing unchanged local simulation) ────────────
-  const r15Item = previewPolicyItems.find((p) => p.ruleId === "R15");
+  const slotGridItem = previewPolicyItems.find((p) => p.ruleId === "CAL-01");
   const r15Slots =
-    Number(r15Item?.typedPayload.slot_count ?? 7) === 6 ? 6 : 7;
-  const r15Online = Boolean(r15Item?.typedPayload.allow_online_slot);
+    Number(slotGridItem?.typedPayload.slot_count ?? 7) === 6 ? 6 : 7;
+  const r15Online = Boolean(slotGridItem?.typedPayload.allow_online_slot);
   const activeOverrideCount = previewPolicyItems.filter(hasActiveOverride).length;
 
   return (
@@ -834,7 +853,7 @@ export function PolicyStudioStage({
           />
           <div>
             <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
-              Departmental Policy Rules (5 Pillars)
+              Departmental Policy Rules
             </div>
             <p className="text-[12.5px] text-[var(--ink-secondary)]">
               Baseline rules remain quiet neutral until overridden. Any change
@@ -860,8 +879,8 @@ export function PolicyStudioStage({
         </div>
       </div>
 
-      {/* Prominent Interactive R15 6/7-Slot Grid Editor */}
-      {r15Item && (
+      {/* Prominent Interactive 6/7-Slot Grid Editor */}
+      {slotGridItem && (
         <section
           data-testid="r15-slot-grid-control"
           className="ledger-card space-y-3 p-5"
@@ -897,12 +916,12 @@ export function PolicyStudioStage({
                       aria-pressed={active}
                       onClick={() =>
                         applyPreviewPolicyOverride({
-                          ruleId: "R15",
+                          ruleId: "CAL-01",
                           overrideValue:
                             slots === 6 ? "6 daily slots (compact day)" : "None",
                           effectiveValue: `${slots} slots (Period 4 Midday Break)`,
                           typedPayload: {
-                            ...r15Item.typedPayload,
+                            ...slotGridItem.typedPayload,
                             slot_count: slots,
                           },
                         })
@@ -934,15 +953,15 @@ export function PolicyStudioStage({
                   checked={r15Online}
                   onChange={(e) =>
                     applyPreviewPolicyOverride({
-                      ruleId: "R15",
+                      ruleId: "CAL-01",
                       overrideValue: e.target.checked
                         ? `${r15Slots} daily + Online evening slot`
                         : r15Slots === 6
                           ? "6 daily slots (compact day)"
                           : "None",
-                      effectiveValue: `${r15Slots} on-campus slots${e.target.checked ? " + Online P8" : ""}`,
+                      effectiveValue: `${r15Slots} on-campus slots${e.target.checked ? " + Online Slot" : ""}`,
                       typedPayload: {
-                        ...r15Item.typedPayload,
+                        ...slotGridItem.typedPayload,
                         allow_online_slot: e.target.checked,
                       },
                     })
@@ -955,7 +974,7 @@ export function PolicyStudioStage({
           </div>
 
           <div
-            aria-label="R15 period strip preview"
+            aria-label="Daily period strip preview"
             className="grid grid-cols-3 gap-1.5 sm:grid-cols-8"
           >
             {[1, 2, 3, 4, 5, 6, 7].map((idx) => {
@@ -997,22 +1016,26 @@ export function PolicyStudioStage({
         </section>
       )}
 
-      {/* 5 Committee Pillars */}
+      {/* Rules by registry domain; a domain with no rules here is left out */}
       <div className="space-y-4">
-        {PILLARS.map((pillar) => {
-          const items = previewPolicyItems.filter((i) => i.pillar === pillar.id);
+        {RULE_DOMAINS.map((domain) => {
+          const items = previewPolicyItems.filter(
+            (i) => getRuleById(i.ruleId)?.domain === domain.prefix,
+          );
+          if (items.length === 0) return null;
           return (
             <section
-              key={pillar.id}
-              aria-label={pillar.title}
+              key={domain.prefix}
+              data-testid={`policy-domain-${domain.prefix}`}
+              aria-label={domain.title}
               className="ledger-card overflow-hidden"
             >
               <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 px-5 py-3">
                 <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                  {pillar.title}
+                  {domain.title}
                 </h3>
                 <p className="text-[12px] text-[var(--ink-secondary)]">
-                  {pillar.subtitle}
+                  {domain.description}
                 </p>
               </div>
               <div className="divide-y divide-[var(--border-subtle)]">
@@ -1032,6 +1055,7 @@ export function PolicyStudioStage({
                           <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                             {item.label}
                           </span>
+                          <RuleBadge rule={item.ruleId} />
                         </div>
                         <div className="flex items-center gap-2">
                           {overridden ? (

@@ -47,94 +47,19 @@ import {
   type TimetableSettingsRecord,
 } from "@/features/admin/services/settingsService";
 import { useAuth } from "@/features/auth/AuthProvider";
+import { RuleBadge } from "@/components/ui/RuleBadge";
+import { RULES, getDomain } from "@/core/rules/ruleRegistry";
 import { cn } from "@/lib/utils";
 
 type SettingsTabId = "clock" | "rules" | "weights";
 
-const COMMITTEE_POLICY_LEDGER: ReadonlyArray<{
-  code: string;
-  rule: string;
-  pillar: string;
-}> = [
-  {
-    code: "R1",
-    rule: "Consecutive 2-day section weekends across the 7-day week (Sunday–Saturday).",
-    pillar: "Batch & Section Structure",
-  },
-  {
-    code: "R2",
-    rule: "Balanced weekly days-off parity across sections in the same batch (max +/- 1 day variance).",
-    pillar: "Batch & Section Structure",
-  },
-  {
-    code: "R3",
-    rule: "Compact section schedules — no more than 2 consecutive empty slots (Committee R3 default: max 1 empty slot).",
-    pillar: "Batch & Section Structure",
-  },
-  {
-    code: "R4",
-    rule: "Block CSE faculty periods committed to external department teaching.",
-    pillar: "Faculty Availability & Workload",
-  },
-  {
-    code: "R5",
-    rule: "Schedule guest faculty from external departments (GED, EEE, Physics, English) strictly within declared available windows.",
-    pillar: "Faculty Availability & Workload",
-  },
-  {
-    code: "R6",
-    rule: "Category-based workload spread (Permanent: 4–5 working days; Adjunct: 2 crs <=2d, 3 crs 3–4d, 4+ crs 4–5d) and max 5 classes/day per faculty.",
-    pillar: "Faculty Availability & Workload",
-  },
-  {
-    code: "R7",
-    rule: "Permanent faculty weekly off-day bounds (minimum 2 days off, maximum 3 days off per 7-day week).",
-    pillar: "Faculty Availability & Workload",
-  },
-  {
-    code: "R8",
-    rule: "Prioritize declared individual faculty day and time-slot preferences.",
-    pillar: "Faculty Availability & Workload",
-  },
-  {
-    code: "R9",
-    rule: "SUST traveling adjunct compactness (all daily classes before or after break; max daily gap <=2 slots).",
-    pillar: "Faculty Availability & Workload",
-  },
-  {
-    code: "R10",
-    rule: "EEE-owned ECL laboratory allocation strictly within declared available windows.",
-    pillar: "Laboratories & Course Placement",
-  },
-  {
-    code: "R11",
-    rule: "Physics laboratory exclusivity for Physics lab courses within declared availability.",
-    pillar: "Laboratories & Course Placement",
-  },
-  {
-    code: "R12",
-    rule: "Sessional weekly class counts by credit (1–1.5 Cr = 2/wk; 2 Cr = 3/wk, 2 consecutive slots preferred).",
-    pillar: "Laboratories & Course Placement",
-  },
-  {
-    code: "R13",
-    rule: "1–2 credit CSE theory courses scheduled in 2 consecutive slots on a single day in the same room.",
-    pillar: "Laboratories & Course Placement",
-  },
-  {
-    code: "R14",
-    rule: "Dynamic general classroom pool management per semester.",
-    pillar: "Classroom & Daily Grid",
-  },
-  {
-    code: "R15",
-    rule: "Flexible 6-slot or 7-slot regular daily on-campus period configuration (independent of optional online slots).",
-    pillar: "Classroom & Daily Grid",
-  },
-];
+/** Registry order already groups rules by domain. */
+const LEDGER_RULES = RULES.filter((rule) => rule.status === "active");
 
 const WEIGHT_LABELS: ReadonlyArray<{
   key: keyof SolverWeights;
+  /** Canonical rule this weight tunes; null when no solver rule reads it. */
+  ruleId: string | null;
   title: string;
   hint: string;
   max?: number;
@@ -144,6 +69,7 @@ const WEIGHT_LABELS: ReadonlyArray<{
 }> = [
   {
     key: "friday_penalty",
+    ruleId: "CAL-04",
     title: "Minimize Friday Classes",
     hint: "Strongly avoids placing classes on Friday whenever feasible, while keeping hard feasibility intact.",
     max: 100,
@@ -153,23 +79,27 @@ const WEIGHT_LABELS: ReadonlyArray<{
   },
   {
     key: "different_days",
+    ruleId: "CRS-03",
     title: "Spread Across Different Days",
     hint: "Penalizes placing repeat sessions of the same course on the same day.",
   },
   {
     key: "compactness",
+    ruleId: "SEC-05",
     title: "Schedule Compactness",
-    hint: "Reduces idle multi-hour gaps between teaching periods for a batch.",
+    hint: "Groups a section's classes into fewer teaching days.",
   },
   {
     key: "spread",
+    ruleId: null,
     title: "Balanced Daily Load",
-    hint: "Evens session density across active departmental teaching days.",
+    hint: "Saved with the settings, but the current solver does not use it.",
   },
   {
     key: "late_slot",
+    ruleId: "CAL-06",
     title: "Avoid Late Afternoon Slots",
-    hint: "Preferentially fills morning and midday teaching slots before late afternoon.",
+    hint: "Discourages classes in the last period of the day.",
   },
 ];
 
@@ -678,13 +608,16 @@ export function TimetableSettingsPage() {
                 </div>
               </section>
 
-              {/* R15 Regular Daily On-Campus Slots (6-Slot vs 7-Slot, decoupled from Online Slot) */}
+              {/* Regular Daily On-Campus Slots (6-Slot vs 7-Slot, decoupled from Online Slot) */}
               <section className="ledger-card space-y-4 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                      R15 Regular Daily On-Campus Period Clock
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                        Regular Daily On-Campus Period Clock
+                      </h2>
+                      <RuleBadge rule="CAL-01" />
+                    </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                       24-hour <code className="font-mono-tabular">HH:MM</code>{" "}
                       boundaries for regular on-campus classes across workbook
@@ -696,7 +629,7 @@ export function TimetableSettingsPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <div
                       role="group"
-                      aria-label="R15 regular on-campus daily slots"
+                      aria-label="Regular on-campus daily slots"
                       className="inline-flex items-center gap-1 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
                     >
                       <Button
@@ -1009,16 +942,19 @@ export function TimetableSettingsPage() {
                 </div>
               </section>
 
-              {/* Separate Optional Online Slot Configuration (Independent of R15 6- vs 7-Slot Regular Grid) */}
+              {/* Separate Optional Online Slot Configuration (Independent of the 6- vs 7-Slot Regular Grid) */}
               <section
                 data-testid="online-slot-config-card"
                 className="ledger-card space-y-3 p-5"
               >
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                      Optional Online Slot Allocation
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                        Optional Online Slot Allocation
+                      </h2>
+                      <RuleBadge rule="CAL-05" />
+                    </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                       Configured separately from regular daily on-campus P1–P6 /
                       P1–P7 slots. Enables the reserved evening online lane when
@@ -1175,12 +1111,15 @@ export function TimetableSettingsPage() {
               <section className="ledger-card space-y-4 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-4 py-3">
                   <div className="min-w-[220px] flex-1">
-                    <label
-                      htmlFor="friday-jummah-period-select"
-                      className="block text-[14px] font-semibold text-[var(--ink-primary)]"
-                    >
-                      Friday Jummah Break
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="friday-jummah-period-select"
+                        className="block text-[14px] font-semibold text-[var(--ink-primary)]"
+                      >
+                        Friday Jummah Break
+                      </label>
+                      <RuleBadge rule="CAL-03" />
+                    </div>
                     <div className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                       Reserves the Friday prayer slot in the blocked matrix. Summer
                       75-min terms usually use Period 4; Winter/Fall 60-min terms
@@ -1217,9 +1156,12 @@ export function TimetableSettingsPage() {
                 </div>
 
                 <div>
-                  <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                    Weekly Blocked Slot Matrix
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                      Weekly Blocked Slot Matrix
+                    </h2>
+                    <RuleBadge rule="CAL-03" />
+                  </div>
                   <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                     Toggle cells to block the solver from scheduling sessions on
                     specific day/period combinations.
@@ -1302,9 +1244,12 @@ export function TimetableSettingsPage() {
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                      Schedule Non-Numeric &amp; Retake Cohorts
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                        Schedule Non-Numeric &amp; Retake Cohorts
+                      </h2>
+                      <RuleBadge rule="SEC-06" />
+                    </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                       Choose whether the engine schedules class times and rooms
                       for non-numeric or Retake groups taught by CSE faculty
@@ -1384,9 +1329,12 @@ export function TimetableSettingsPage() {
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                      CSE Theory Overflow in CSE Labs
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                        CSE Theory Overflow in CSE Labs
+                      </h2>
+                      <RuleBadge rule="RM-06" />
+                    </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                       Allow CSE theory courses to use remaining free slots in
                       CSE computer labs strictly after all sessional/lab
@@ -1466,9 +1414,12 @@ export function TimetableSettingsPage() {
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                      2-Credit CSE Theory Slot Mode (R13)
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                        2-Credit CSE Theory Slot Mode
+                      </h2>
+                      <RuleBadge rule="CRS-02" />
+                    </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                       Choose whether 1–2 credit CSE theory courses default to 2
                       consecutive slots on a single day or 1 class/week (1 slot
@@ -1485,7 +1436,7 @@ export function TimetableSettingsPage() {
                     data-testid="low-credit-theory-mode-badge"
                   >
                     {draft.low_credit_cse_theory_consecutive !== false
-                      ? "2 Consecutive Slots (R13)"
+                      ? "2 Consecutive Slots"
                       : "1 Slot / Class"}
                   </Badge>
                 </div>
@@ -1499,7 +1450,7 @@ export function TimetableSettingsPage() {
                     {
                       value: true,
                       testId: "low-credit-theory-consecutive-btn",
-                      title: "2 Consecutive Slots on 1 Day (R13 Default)",
+                      title: "2 Consecutive Slots on 1 Day (Default)",
                       desc: "Schedules 1–2 credit CSE theory courses as 2 back-to-back non-break-crossing slots in the same room.",
                     },
                     {
@@ -1553,9 +1504,12 @@ export function TimetableSettingsPage() {
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                      Pending External / Guest Faculty Availability (R5)
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                        Pending External / Guest Faculty Availability
+                      </h2>
+                      <RuleBadge rule="FAC-02" />
+                    </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                       Controls how Guest / External Dept faculty rows with 0
                       declared slots yet (&ldquo;To be filled in later&rdquo;)
@@ -1588,7 +1542,7 @@ export function TimetableSettingsPage() {
                     {
                       value: "strict_whitelist" as const,
                       testId: "guest-pending-strict-btn",
-                      title: "Strict Whitelist Only (R5 Default)",
+                      title: "Strict Whitelist Only (Default)",
                       desc: "Guest faculty with 0 declared slots are treated as having zero availability and blocked before solving.",
                     },
                     {
@@ -1644,7 +1598,8 @@ export function TimetableSettingsPage() {
                   <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
                     Controls how cross-department GED or external service-course
                     validation records are treated (separate from CSE-taught
-                    non-numeric &amp; Retake cohort scheduling above).
+                    non-numeric &amp; Retake cohort scheduling above). Stored with
+                    the settings; the current solver does not read it.
                   </p>
                 </div>
 
@@ -1694,29 +1649,33 @@ export function TimetableSettingsPage() {
               <section className="ledger-card overflow-hidden">
                 <div className="border-b border-[var(--border-subtle)] px-5 py-3.5">
                   <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                    Routine Committee Policy Ledger (R1–R15)
+                    Routine Committee Policy Ledger
                   </h2>
                   <p className="mt-0.5 text-[12px] text-[var(--ink-secondary)]">
-                    Official Leading University CSE Routine Committee
-                    constraints enforced across automated schedule generation.
+                    Every rule the system enforces, grouped by the seven policy
+                    domains.
                   </p>
                 </div>
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {COMMITTEE_POLICY_LEDGER.map((item) => (
+                  {LEDGER_RULES.map((rule) => (
                     <div
-                      key={item.code}
+                      key={rule.id}
+                      data-testid={`policy-ledger-${rule.id}`}
                       className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-[13px]"
                     >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <Badge tone="neutral" mono>
-                          {item.code}
-                        </Badge>
-                        <span className="text-[var(--ink-primary)]">
-                          {item.rule}
-                        </span>
+                      <div className="flex min-w-0 flex-1 basis-full items-start gap-3 sm:basis-0">
+                        <RuleBadge rule={rule} className="shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-medium text-[var(--ink-primary)]">
+                            {rule.title}
+                          </div>
+                          <p className="mt-0.5 text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                            {rule.summary}
+                          </p>
+                        </div>
                       </div>
                       <span className="shrink-0 text-[12px] text-[var(--ink-muted)]">
-                        {item.pillar}
+                        {getDomain(rule.domain).title}
                       </span>
                     </div>
                   ))}
@@ -1733,8 +1692,8 @@ export function TimetableSettingsPage() {
                     CP-SAT Soft Objective Weights
                   </h2>
                   <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                    Adjust trade-offs between multi-day spacing, student gap
-                    compactness, and late afternoon avoidance.
+                    Adjust trade-offs between Friday load, multi-day spacing,
+                    fewer teaching days, and late-slot avoidance.
                   </p>
                 </div>
 
@@ -1777,8 +1736,9 @@ export function TimetableSettingsPage() {
                       className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 p-4"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                        <span className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-[var(--ink-primary)]">
                           {item.title}
+                          {item.ruleId && <RuleBadge rule={item.ruleId} />}
                         </span>
                         <span className="font-mono-tabular rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[12px] font-semibold text-[var(--accent-brand)]">
                           {val}

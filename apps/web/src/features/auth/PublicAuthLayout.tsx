@@ -30,7 +30,7 @@ const STAGES: StageEntry[] = [
     num: "01",
     label: "Catalog & Off-Day Policy",
     Icon: ShieldCheck,
-    detail: "20/20 Checks · Fri P4 Protected · Off-Day R7 Enforced",
+    detail: "20/20 Checks · Friday Jummah Protected · Off-Days Enforced",
   },
   {
     id: "validation",

@@ -524,7 +524,7 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
     // Expand 20-counter validation diagnostic ledger (Fix #4: zero raw key suffixes)
     await expect(page.locator("main")).not.toContainText("Settings Row (id=1)");
     await page
-      .getByRole("button", { name: /20-Counter Validation Diagnostic Ledger/i })
+      .getByRole("button", { name: /Validation Diagnostic Ledger/i })
       .click();
     await expect(page.getByText("Missing Courses")).toBeVisible();
     await expect(page.locator("main")).not.toContainText("(missing_courses)");
@@ -548,13 +548,12 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
 
     // Inspect in 2D Grid candidate preview
     await page.getByRole("button", { name: "Inspect in 2D Grid" }).click();
-    await expect(page).toHaveURL(/\/admin\/routine\?tab=grid/);
+    await expect(page).toHaveURL(/\/admin\/timetable\/grid\?from=generate/);
     await expect(page.getByTestId("candidate-preview-banner")).toBeVisible();
 
     // Return to Generate & execute 3-step guarded publish modal
     await page
-      .getByRole("navigation", { name: "Routine operations" })
-      .getByRole("link", { name: "Generate Routine" })
+      .getByRole("link", { name: "Back to Generate Routine" })
       .click();
     await page.getByRole("button", { name: "Publish to Active Routine" }).click();
     await expect(

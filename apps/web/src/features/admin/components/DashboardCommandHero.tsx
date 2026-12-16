@@ -100,7 +100,7 @@ export function DashboardCommandHero({
       value: data.timetableFaculty,
       sub:
         (data.r7AdvisoryCount ?? 0) > 0
-          ? `${data.r7AdvisoryCount} R7 off-day advisory`
+          ? `${data.r7AdvisoryCount} off-day ${data.r7AdvisoryCount === 1 ? "advisory" : "advisories"}`
           : "Instructor catalog rows",
       to: "/admin/timetable/faculty",
       icon: ChalkboardTeacher,

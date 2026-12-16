@@ -337,7 +337,7 @@ export function ImportMissingFacultyModal({
                       </select>
                       {row.employmentType === "guest" && (
                         <p className="text-[11px] leading-[1.35] text-[var(--sem-joint-ink)]">
-                          Guest (R5) requires declared available slots in Faculty.
+                          Guest faculty need declared available slots in Faculty.
                         </p>
                       )}
                     </div>

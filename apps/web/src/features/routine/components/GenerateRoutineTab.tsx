@@ -19,6 +19,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
+import { RuleBadge } from "@/components/ui/RuleBadge";
+import { getRuleForViolationKey } from "@/core/rules/ruleRegistry";
 import { Button } from "@/components/ui/Button";
 import {
   Dialog,
@@ -85,11 +87,14 @@ import {
   blockingValidationErrorFor,
   extractRowTeacherCodes,
   findCoTeacherBlockers,
-  inspectPolicyViolations,
+  inspectPolicyCounters,
   inspectValidationCounters,
 } from "@/features/routine/services/validationGate";
 import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
-import { useDistributionDraftStore } from "@/features/routine/store/distributionDraftStore";
+import {
+  hasCommitteeDraftRows,
+  useDistributionDraftStore,
+} from "@/features/routine/store/distributionDraftStore";
 import {
   readSessionJobId,
   useRoutineOperationsStore,
@@ -310,9 +315,10 @@ export function GenerateRoutineTab({
     ],
   );
 
-  const hasCustomDraftRows =
-    draftRows.length > 0 &&
-    !draftRows.every((r) => r.id.startsWith("sample-"));
+  const hasCustomDraftRows = useMemo(
+    () => hasCommitteeDraftRows(draftRows),
+    [draftRows],
+  );
   const usingSavedCourseMatrix = savedMatrixRows.length > 0;
   const effectiveSheetRows = useMemo(
     () =>
@@ -452,12 +458,14 @@ export function GenerateRoutineTab({
     [candidateResult],
   );
 
-  const policyViolations = useMemo(
+  const policyInspections = useMemo(
     () =>
-      candidateResult
-        ? inspectPolicyViolations(candidateResult.validation)
-        : [],
+      candidateResult ? inspectPolicyCounters(candidateResult.validation) : [],
     [candidateResult],
+  );
+  const policyViolations = useMemo(
+    () => policyInspections.filter((item) => item.count > 0),
+    [policyInspections],
   );
 
   const candidateDiagnostics = useMemo(() => {
@@ -492,6 +500,17 @@ export function GenerateRoutineTab({
   const failingCounters = useMemo(
     () => counterInspections.filter((c) => c.count > 0),
     [counterInspections],
+  );
+
+  const ledgerRows = useMemo(
+    () => [
+      ...counterInspections.map((item) => ({
+        ...item,
+        ruleId: getRuleForViolationKey(item.key)?.id ?? null,
+      })),
+      ...policyInspections,
+    ],
+    [counterInspections, policyInspections],
   );
 
   const coTeacherBlockers = useMemo(
@@ -1520,6 +1539,7 @@ export function GenerateRoutineTab({
                 <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
                   Schedule Non-Numeric &amp; Retake Cohorts
                 </h3>
+                <RuleBadge rule="SEC-06" />
                 <Badge
                   tone={scheduleExternalCohorts ? "lab" : "neutral"}
                   data-testid="generate-external-cohorts-status-badge"
@@ -1611,6 +1631,7 @@ export function GenerateRoutineTab({
                 <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
                   CSE Theory Overflow in CSE Labs
                 </h3>
+                <RuleBadge rule="RM-06" />
                 <Badge
                   tone={allowTheoryInCseLabs ? "lab" : "neutral"}
                   data-testid="generate-cse-lab-overflow-status-badge"
@@ -1691,7 +1712,7 @@ export function GenerateRoutineTab({
           </div>
         </div>
 
-        {/* Compact Per-Run Overrides: R13 2-Credit Theory Mode & Pending Guest Availability */}
+        {/* Compact Per-Run Overrides: 2-Credit Theory Mode & Pending Guest Availability */}
         <div className="grid gap-3 md:grid-cols-2">
           <div
             data-testid="generate-low-credit-theory-card"
@@ -1700,8 +1721,9 @@ export function GenerateRoutineTab({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                  2-Credit CSE Theory (R13)
+                  2-Credit CSE Theory
                 </h3>
+                <RuleBadge rule="CRS-02" />
                 {isLowCreditConsecutiveOverridden && (
                   <Badge tone="joint" className="text-[10.5px]">
                     This run only
@@ -1758,8 +1780,9 @@ export function GenerateRoutineTab({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                  Pending Guest Faculty (R5)
+                  Pending Guest Faculty
                 </h3>
+                <RuleBadge rule="FAC-02" />
                 {isGuestPendingModeOverridden && (
                   <Badge tone="joint" className="text-[10.5px]">
                     This run only
@@ -2155,7 +2178,7 @@ export function GenerateRoutineTab({
           reconnectingInfo={reconnectingInfo}
         >
 
-          {/* Service Recovery / D6 Structured Diagnostics on Solve Failure */}
+          {/* Service Recovery / Structured Diagnostics on Solve Failure */}
           {solverPhase === "error" && (
             <div className="space-y-3">
               {solverDiagnostics ? (
@@ -2333,7 +2356,7 @@ export function GenerateRoutineTab({
             ))}
           </div>
 
-          {/* D6 Outcome Diagnostics & Soft Optimization Scorecard */}
+          {/* Outcome Diagnostics & Soft Optimization Scorecard */}
           {candidateDiagnostics && (
             <SolverDiagnosticsPanel diagnostics={candidateDiagnostics} />
           )}
@@ -2374,7 +2397,7 @@ export function GenerateRoutineTab({
             </div>
           )}
 
-          {/* Validation Diagnostic Banner + Expandable 20-Counter Ledger */}
+          {/* Validation Diagnostic Banner + Expandable Validation Ledger */}
           {validationError && (
             <div
               role="alert"
@@ -2399,21 +2422,29 @@ export function GenerateRoutineTab({
                 ) : (
                   <CaretRight size={14} aria-hidden="true" />
                 )}
-                <span>20-Counter Validation Diagnostic Ledger</span>
+                <span>Validation Diagnostic Ledger</span>
               </span>
               <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
                 {failingCounters.length + policyViolations.length} failing /{" "}
-                {20 + policyViolations.length} checks
+                {ledgerRows.length} checks
               </span>
             </button>
 
             {validationExpanded && (
-              <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-                {counterInspections.map((item) => (
-                  <div key={item.key} className="px-3.5 py-2 text-[12px]">
+              <div
+                data-testid="validation-ledger-rows"
+                className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]"
+              >
+                {ledgerRows.map((item) => (
+                  <div
+                    key={item.key}
+                    data-testid={`validation-row-${item.key}`}
+                    className="px-3.5 py-2 text-[12px]"
+                  >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-[var(--ink-primary)]">
+                      <span className="flex flex-wrap items-center gap-2 font-medium text-[var(--ink-primary)]">
                         {item.label}
+                        {item.ruleId && <RuleBadge rule={item.ruleId} />}
                       </span>
                       <Badge
                         tone={item.count > 0 ? "conflict" : "lab"}

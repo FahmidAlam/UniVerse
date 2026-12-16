@@ -102,7 +102,7 @@ export const CAPABILITY_REGISTRY: readonly CapabilityDescriptor[] = [
     implementedInPhase1A: false,
     plannedPhaseLabel: "Phase 4B · Track 2 Workbench",
     summary:
-      "5-stage committee workbook distribution ledger, R1–R16 policy studio, preflight readiness, CP-SAT solve, and candidate diff/publish workbench (live mode gated per Gate A–D; Design Preview available).",
+      "5-stage committee workbook distribution ledger, scheduling policy studio, preflight readiness, CP-SAT solve, and candidate diff/publish workbench (live mode gated per Gate A–D; Design Preview available).",
     governanceNote: "Fail-closed in live mode until Track 2 Gates A–D verify cleanly.",
     backendContract:
       "course_distribution_sources, course_distribution_revisions(revision_version), RPC read_course_distribution_revision, RPC append_course_distribution_correction",
@@ -134,7 +134,7 @@ export const CAPABILITY_REGISTRY: readonly CapabilityDescriptor[] = [
     plannedPhaseLabel: "Configuration Phase",
     summary:
       "Maintain instructor acronyms, designations, permanent weekly off-days, and active teaching status.",
-    governanceNote: "Backed by persisted faculty roster & R7 rules.",
+    governanceNote: "Backed by persisted faculty roster & off-day rules.",
     backendContract: "timetable_faculty (live baseline columns)",
   },
   {
@@ -331,7 +331,7 @@ export function resolveLiveCapabilityDescriptor(
       sidebarBadge: undefined,
       plannedPhaseLabel: "Stage 5A Active",
       summary:
-        "Manage persistent institutional courses, credits, service flags, R11 Physics Lab tags, and default weekly session counts.",
+        "Manage persistent institutional courses, credits, service flags, Physics Lab tags, and default weekly session counts.",
       governanceNote: "Backed by persisted public.catalog_courses.",
       backendContract: "public.catalog_courses",
     };
@@ -343,7 +343,7 @@ export function resolveLiveCapabilityDescriptor(
       sidebarBadge: undefined,
       plannedPhaseLabel: "Stage 5A Active",
       summary:
-        "Manage cohort batches, sections, calendar systems, headcounts, and R1 consecutive 2-day weekend overrides.",
+        "Manage cohort batches, sections, calendar systems, headcounts, and consecutive 2-day weekend overrides.",
       governanceNote: "Backed by persisted public.section_policies.",
       backendContract: "public.section_policies",
     };
@@ -387,7 +387,7 @@ export function resolveLiveSubfeatureCapabilities(
           status: "live-persisted",
           badgeLabel: "Gates A–D Live",
           summary:
-            "Immutable revisions, audited overlays, R1–R16 policy snapshots, and durable CP-SAT solves active.",
+            "Immutable revisions, audited overlays, policy snapshots, and durable CP-SAT solves active.",
         };
       }
       if (gatesABCLive) {

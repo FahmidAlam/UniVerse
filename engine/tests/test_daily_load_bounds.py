@@ -400,3 +400,59 @@ def test_online_slot_never_used_when_daytime_cse_rooms_or_labs_remain_free():
     assert ol_5["online_sessions"] == 1
     assert ol_5["theoretical_min_online"] == 1
     assert ol_5["unused_daytime_cse_room_slots"] == 0
+
+
+def _min_daily_case(courses: list[tuple[str, float]], **settings):
+    rows = [
+        make_row(batch="66", section="A", code=code, teacher=f"T{i}", classes=28, credit=credit)
+        for i, (code, credit) in enumerate(courses)
+    ]
+    raw_cfg = {
+        "days": list(WEEKDAYS),
+        "rooms": [
+            {"name": "R-1", "is_lab": False, "is_gallery": False, "is_active": True},
+            {"name": "ACL-1", "is_lab": True, "is_gallery": False, "is_active": True},
+        ],
+        "teachers": [
+            {"acronym": f"T{i}", "employment_type": "permanent", "off_days": []}
+            for i in range(len(courses))
+        ],
+        "policy_snapshot": domain.CommitteePolicySnapshot().to_dict(),
+        "settings": {
+            "semester_label": "Fall 2026",
+            "periods": PERIODS_7,
+            "weeks_in_term": 14,
+            "online_periods": [8],
+            "allow_online_periods": False,
+            **settings,
+        },
+    }
+    return _solve_raw(rows, raw_cfg)
+
+
+def test_min_daily_softens_only_when_no_timetable_could_meet_it():
+    """A 2-slot block plus a 3-credit course: four classes, but the 3-credit course needs
+    two days and the block can only accompany one of them. The session count alone
+    (4 >= 2 x 2) used to call that reachable and make the whole solve INFEASIBLE."""
+    _, _, res = _min_daily_case([("CSE-1201", 1.5), ("CSE-3101", 3.0)])
+    assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
+    assert res["validation"]["ok"] is True
+    assert res["validation"]["policy_violations"].get("section_min_daily_violations", 0) == 0
+    # Softened, not dropped: the one avoidable single-class day is still avoided.
+    assert res["validation"]["soft_metrics"]["section_daily_classes"]["days_below_target_min"] == 1
+
+
+def test_min_daily_stays_hard_when_a_companion_course_makes_it_reachable():
+    """Adding one more 3-credit course gives both days a companion, so the minimum is hard
+    again: the solver meets it, and the validator rejects a tampered single-class day."""
+    ds, cfg, res = _min_daily_case([("CSE-1201", 1.5), ("CSE-3101", 3.0), ("CSE-3201", 3.0)])
+    assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
+    assert res["validation"]["soft_metrics"]["section_daily_classes"]["days_below_target_min"] == 0
+
+    tampered = copy.deepcopy(res["rows"])
+    used_days = {r["day"] for r in tampered}
+    moved = next(r for r in tampered if r["subject_code"] == "CSE-3101")
+    moved["day"] = next(d for d in WEEKDAYS if d not in used_days)
+    bad = solver._validate(ds, cfg, tampered, cfg["days"], {int(p["idx"]): p for p in cfg["periods"]})
+    assert bad["ok"] is False
+    assert bad["policy_violations"].get("section_min_daily_violations", 0) >= 1

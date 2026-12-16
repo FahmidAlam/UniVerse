@@ -119,6 +119,9 @@ const SolverOutcomeSchema = z.enum([
 const SolverConflictSchema = z
   .object({
     rule: z.string(),
+    rule_id: z.string().optional(),
+    legacy_rule: z.string().optional(),
+    legacy_ids: z.array(z.string()).optional(),
     severity: z.string().default("blocker"),
     code: z.string().default("conflict"),
     entity_type: z.string().default("policy"),

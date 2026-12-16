@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/AsyncStates";
 import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
@@ -401,7 +402,7 @@ export function ManageBatchesPage() {
       accessor: (s) => s.calendar_system,
       cell: (s) => (
         <span className="font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
-          {s.calendar_system === "trimester" ? "Trimester" : "Bi-Semester"}
+          {s.calendar_system === "trimester" ? "Tri-Semester" : "Bi-Semester"}
         </span>
       ),
     },
@@ -418,7 +419,7 @@ export function ManageBatchesPage() {
     },
     {
       id: "weekend",
-      header: "R1 Weekend",
+      header: "Weekend",
       accessor: (s) =>
         s.weekend_override_days ? s.weekend_override_days.join(" + ") : "Inherit",
       cell: (s) =>
@@ -755,7 +756,7 @@ export function ManageBatchesPage() {
             tabs={[
               { value: "all", label: `All (${filterCounts.all})` },
               { value: "bi_semester", label: `Bi-Sem (${filterCounts.bi_semester})` },
-              { value: "trimester", label: `Trimester (${filterCounts.trimester})` },
+              { value: "trimester", label: `Tri-Sem (${filterCounts.trimester})` },
               { value: "overridden", label: `Custom Weekend (${filterCounts.overridden})` },
               { value: "joint", label: `Joint B+C (${filterCounts.joint})` },
             ]}
@@ -879,8 +880,9 @@ export function ManageBatchesPage() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                <span className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
                   Calendar System
+                  <RuleBadge rule="RM-07" />
                 </span>
                 <Controller
                   name="calendar_system"
@@ -894,7 +896,7 @@ export function ManageBatchesPage() {
                       {(
                         [
                           { id: "bi_semester", label: "Bi-Semester" },
-                          { id: "trimester", label: "Trimester" },
+                          { id: "trimester", label: "Tri-Semester" },
                         ] as const
                       ).map((opt) => (
                         <button
@@ -918,12 +920,15 @@ export function ManageBatchesPage() {
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="section-student-count"
-                  className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
-                >
-                  Student Headcount
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label
+                    htmlFor="section-student-count"
+                    className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                  >
+                    Student Headcount
+                  </label>
+                  <RuleBadge rule="RM-08" />
+                </div>
                 <input
                   id="section-student-count"
                   type="number"
@@ -941,7 +946,7 @@ export function ManageBatchesPage() {
               </div>
             </div>
 
-            {/* R1 Weekend Override with Checkbox Off = Gray */}
+            {/* Weekend Override with Checkbox Off = Gray */}
             <div
               className={cn(
                 "flex flex-col gap-3 rounded-[var(--r-control)] border p-3.5 transition-colors",
@@ -956,7 +961,7 @@ export function ManageBatchesPage() {
               >
                 <div>
                   <div className="font-medium text-[var(--ink-primary)]">
-                    Override Committee Weekend (R1)
+                    Override Committee Weekend <RuleBadge rule="SEC-01" />
                   </div>
                   <div className="text-[11.5px] text-[var(--ink-muted)]">
                     {watchedHasOverride

@@ -11,6 +11,7 @@ import { useEffect } from "react";
 import { toast } from "sonner";
 import { LedgerTableSkeleton } from "@/components/ui/AsyncStates";
 import { Badge } from "@/components/ui/Badge";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 import { Button } from "@/components/ui/Button";
 import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
@@ -387,9 +388,7 @@ export function PreflightReadinessStage({
                     )}
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge tone="neutral" mono>
-                          {item.rule_id}
-                        </Badge>
+                        <RuleBadge rule={item.rule_id} />
                         <span className="font-mono-tabular text-[11px] font-semibold text-[var(--ink-muted)] uppercase">
                           {item.category}
                         </span>
@@ -574,6 +573,9 @@ export function PreflightReadinessStage({
 
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
+                    {item.ruleIds.map((ruleId) => (
+                      <RuleBadge key={ruleId} rule={ruleId} />
+                    ))}
                     <span className="font-mono-tabular text-[11px] font-semibold text-[var(--ink-muted)] uppercase">
                       {item.category}
                     </span>

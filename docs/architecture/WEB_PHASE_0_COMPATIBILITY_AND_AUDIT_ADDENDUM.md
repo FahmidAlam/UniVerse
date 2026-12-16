@@ -1,5 +1,7 @@
 # UniVerse — Phase 0 Compatibility Matrix, Audit Addendum & SQL Diagnostic Packet
 
+> **Historical Snapshot Notice:** Point-in-time Phase 0 readiness baseline (21 November 2026) superseded by subsequent package installations (`apps/web/package.json`), Theme v3, Stage 5A–5C, and the 42-table / 27-migration schema (`20261122`–`20261215`). Preserved intact for provenance; for current live specs see [`WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md`](WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md) and [`docs/backend/01_SUPABASE_DATABASE_AND_SECURITY_ARCHITECTURE.md`](../backend/01_SUPABASE_DATABASE_AND_SECURITY_ARCHITECTURE.md).
+
 > **Document Role:** Phase 0 Readiness Addendum supporting [`WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md`](WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md), [`WEB_SOURCE_VERIFICATION_REPORT.md`](WEB_SOURCE_VERIFICATION_REPORT.md), and [`WEB_IMPLEMENTATION_ROADMAP.md`](WEB_IMPLEMENTATION_ROADMAP.md).
 > **Verification Date:** 21 November 2026
 > **Safety Status:** Strictly read-only inspection (`npm view` metadata lookup, local source reads, zero package installs, zero Supabase CLI calls, zero live database writes, zero secrets exposed).

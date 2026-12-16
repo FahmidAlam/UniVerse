@@ -158,7 +158,7 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
     await context.close();
   });
 
-  test("Completes Rooms, Faculty (R7 advisory, zero Permanent chip), Course Eligibility (cmdk), Settings (3 tabs), and Staged routes across viewports", async ({
+  test("Completes Rooms, Faculty (R7 advisory, zero Permanent chip), Course Eligibility (direct-edit matrix), Settings (3 tabs), and Staged routes across viewports", async ({
     browser,
   }) => {
     const context = await browser.newContext({
@@ -248,30 +248,26 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
     await expectNoHorizontalOverflow(page, "Faculty 1440x900");
     await saveScreenshot(page, "04_faculty_1440x900.png");
 
-    // --- 3. COURSE ELIGIBILITY (cmdk Combobox selectors) ---
+    // --- 3. COURSE ELIGIBILITY (direct-edit course matrix) ---
     await page
       .locator("aside nav")
       .first()
       .getByRole("link", { name: "Course Eligibility" })
       .click();
-    await page.getByRole("button", { name: /Add Rule/i }).click();
-
-    // Pick faculty MHK from cmdk combobox
-    await page.locator("#elig-acronym").click();
-    await page.getByRole("option", { name: /MHK/i }).first().click();
-
-    // Enter custom course code CSE-2101 into cmdk combobox
-    await page.locator("#elig-course-code").click();
-    await page
-      .getByPlaceholder("Filter dynamic courses...")
-      .fill("CSE-2101");
-    await page.getByRole("option", { name: /Use CSE-2101/i }).click();
-
-    await page.fill("#elig-priority", "1");
-    await page.getByRole("button", { name: "Save Rule" }).click();
-    await expect(
-      page.locator("table").getByText("CSE-2101", { exact: true }),
-    ).toBeVisible();
+    const matrixRow = page
+      .getByTestId("distribution-board-table")
+      .locator("tbody tr")
+      .first();
+    await page.getByTestId("add-matrix-row-button").click();
+    await matrixRow.getByLabel(/^Batch for/).fill("66");
+    await matrixRow.getByLabel(/^Section for/).fill("A");
+    await matrixRow.getByLabel(/^Course code for/).fill("CSE-2101");
+    await matrixRow.getByLabel(/^Teacher for/).selectOption("MHK");
+    await expect(matrixRow).toContainText("Ready to Save");
+    await page.getByTestId("resolve-distribution-button").click();
+    await expect(matrixRow.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(matrixRow.getByLabel(/^Course code for/)).toHaveValue("CSE-2101");
+    await expect(matrixRow.getByLabel(/^Teacher for/)).toHaveValue("MHK");
 
     await expectNoHorizontalOverflow(page, "Eligibility 1440x900");
     await saveScreenshot(page, "05_eligibility_1440x900.png");

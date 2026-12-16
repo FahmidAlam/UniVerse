@@ -16,6 +16,8 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { RuleBadge } from "@/components/ui/RuleBadge";
+import { getRuleForConflict } from "@/core/rules/ruleRegistry";
 import { upsertEligibilityRecord } from "@/features/admin/services/eligibilityService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import type {
@@ -350,7 +352,7 @@ export function SolverDiagnosticsPanel({
       data-testid="solver-diagnostics-panel"
       className={cn("space-y-3", className)}
     >
-      {/* D6 Semantic Outcome Banner */}
+      {/* Semantic Outcome Banner */}
       <div
         role={
           diagnostics.outcome === "OPTIMAL" || diagnostics.outcome === "FEASIBLE"
@@ -401,7 +403,7 @@ export function SolverDiagnosticsPanel({
         </div>
       </div>
 
-      {/* Actionable D6 Conflict Ledger */}
+      {/* Actionable Conflict Ledger */}
       {conflictGroups.length > 0 && (
         <div
           data-testid="solver-conflict-ledger"
@@ -430,6 +432,7 @@ export function SolverDiagnosticsPanel({
           <ul className="divide-y divide-[var(--border-subtle)]">
             {conflictGroups.map((group) => {
               const { conflict } = group;
+              const rule = getRuleForConflict(conflict);
               const route = resolveConflictRoute(conflict);
               const isBlocker = conflict.severity === "blocker";
               const isEligibility =
@@ -448,9 +451,15 @@ export function SolverDiagnosticsPanel({
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge tone={isBlocker ? "conflict" : "joint"} mono>
-                        {conflict.rule}
-                      </Badge>
+                      <RuleBadge
+                        rule={rule ?? conflict.rule}
+                        tone={isBlocker ? "conflict" : "joint"}
+                      />
+                      {rule && (
+                        <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+                          {rule.title}
+                        </span>
+                      )}
                       <Badge tone="neutral" mono>
                         {conflict.proven ? "Proven Conflict" : "Diagnostic Hint"}
                       </Badge>
@@ -546,8 +555,9 @@ export function SolverDiagnosticsPanel({
 
           <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
             <div className="px-3.5 py-2.5">
-              <div className="text-[11px] text-[var(--ink-muted)]">
-                R8 Faculty Preferences
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                Faculty Preferences
+                <RuleBadge rule="FAC-05" />
               </div>
               <div className="font-mono-tabular mt-0.5 text-[13.5px] font-semibold text-[var(--ink-primary)]">
                 {soft.r8_faculty_preferences &&
@@ -568,8 +578,9 @@ export function SolverDiagnosticsPanel({
             </div>
 
             <div className="px-3.5 py-2.5">
-              <div className="text-[11px] text-[var(--ink-muted)]">
-                R9 SUST Break Splits
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                SUST Break Splits
+                <RuleBadge rule="FAC-06" />
               </div>
               <div className="font-mono-tabular mt-0.5 text-[13.5px] font-semibold text-[var(--ink-primary)]">
                 {soft.r9_sust_compactness
@@ -581,8 +592,9 @@ export function SolverDiagnosticsPanel({
             </div>
 
             <div className="px-3.5 py-2.5">
-              <div className="text-[11px] text-[var(--ink-muted)]">
-                R12 Sessional Lab Pairs
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                Sessional Lab Pairs
+                <RuleBadge rule="CRS-01" />
               </div>
               <div className="font-mono-tabular mt-0.5 flex flex-wrap items-center gap-1.5 text-[13.5px] font-semibold text-[var(--ink-primary)]">
                 <span>
@@ -602,16 +614,17 @@ export function SolverDiagnosticsPanel({
                     mono
                   >
                     {soft.r12_sessional_pairs.allow_sessional_across_break
-                      ? "D5 Break On"
-                      : "D5 Break Off"}
+                      ? "Across Break On"
+                      : "Across Break Off"}
                   </Badge>
                 )}
               </div>
             </div>
 
             <div className="px-3.5 py-2.5">
-              <div className="text-[11px] text-[var(--ink-muted)]">
-                R3 Single-Slot Gaps
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                Single-Slot Gaps
+                <RuleBadge rule="SEC-03" />
               </div>
               <div className="font-mono-tabular mt-0.5 text-[13.5px] font-semibold text-[var(--ink-primary)]">
                 {typeof soft.r3_single_slot_holes === "number"
@@ -629,8 +642,9 @@ export function SolverDiagnosticsPanel({
             <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] sm:grid-cols-2 lg:grid-cols-5 sm:divide-x sm:divide-y-0">
               {soft.friday_classes && (
                 <div className="px-3.5 py-2.5">
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
                     Friday Load Minimization
+                    <RuleBadge rule="CAL-04" />
                   </div>
                   <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                     {soft.friday_classes.count} class(es) ({soft.friday_classes.pct}%)
@@ -639,8 +653,9 @@ export function SolverDiagnosticsPanel({
               )}
               {soft.max_faculty_daily_classes && (
                 <div className="px-3.5 py-2.5">
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
                     Faculty Daily Load (0–4 normal)
+                    <RuleBadge rule="FAC-07" />
                   </div>
                   <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                     Peak {soft.max_faculty_daily_classes.max_observed}
@@ -657,8 +672,9 @@ export function SolverDiagnosticsPanel({
               )}
               {soft.section_daily_classes && (
                 <div className="px-3.5 py-2.5">
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
                     Section Daily Load (2–5 target)
+                    <RuleBadge rule="SEC-04" />
                   </div>
                   <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                     {soft.section_daily_classes.min_active_observed}–
@@ -679,8 +695,9 @@ export function SolverDiagnosticsPanel({
               )}
               {soft.cse_lab_theory_overflow && (
                 <div className="px-3.5 py-2.5">
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
                     CSE Lab Theory Overflow
+                    <RuleBadge rule="RM-06" />
                   </div>
                   <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                     {soft.cse_lab_theory_overflow.enabled
@@ -694,8 +711,9 @@ export function SolverDiagnosticsPanel({
                   className="px-3.5 py-2.5"
                   data-testid="scorecard-online-last-resort"
                 >
-                  <div className="text-[11px] text-[var(--ink-muted)]">
-                    Daytime Exhaustion &amp; Online P8
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                    Daytime Exhaustion &amp; Online Slot
+                    <RuleBadge rule="CAL-05" />
                   </div>
                   <div className="font-mono-tabular mt-0.5 flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                     <span>
@@ -724,8 +742,9 @@ export function SolverDiagnosticsPanel({
 
           {soft.r6_adjunct_workload && soft.r6_adjunct_workload.length > 0 && (
             <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5">
-              <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
-                R6 Adjunct Distinct-Course Workload Span
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                Adjunct Distinct-Course Workload Span
+                <RuleBadge rule="FAC-03" />
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {soft.r6_adjunct_workload.map((adj) => (
@@ -747,7 +766,7 @@ export function SolverDiagnosticsPanel({
         </div>
       )}
 
-      {/* Hybrid R7 / R6 Resolved Faculty Off-Days Provenance Table */}
+      {/* Resolved Faculty Off-Days Provenance Table */}
       {hasHybridResolved && (
         <div
           data-testid="resolved-faculty-offdays-panel"
@@ -766,8 +785,10 @@ export function SolverDiagnosticsPanel({
                 <CaretRight size={14} aria-hidden="true" />
               )}
               <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                Resolved Faculty Off-Days (Hybrid R7/R6)
+                Resolved Faculty Off-Days
               </span>
+              <RuleBadge rule="FAC-04" />
+              <RuleBadge rule="FAC-03" />
               <Badge tone="lab" mono>
                 {resolvedOffDays.filter((r) => r.provenance !== "declared").length} auto-resolved
               </Badge>

@@ -217,7 +217,7 @@ const devPreviewCoursesStore: CatalogCourseRecord[] = [
     is_physics_lab: true,
     default_weekly_sessions: 2,
     is_active: true,
-    notes: "Bound to Physics Lab under R11",
+    notes: "Bound to the Physics Lab",
     created_at: "2026-11-20T00:00:00.000Z",
     updated_at: "2026-11-20T00:00:00.000Z",
   },

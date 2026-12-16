@@ -5,7 +5,11 @@ import {
   type FacultyEmploymentType,
 } from "@/features/admin/services/facultyService";
 import { fetchRooms } from "@/features/admin/services/roomsService";
-import { fetchTimetableSettings } from "@/features/admin/services/settingsService";
+import {
+  fetchTimetableSettings,
+  getDefaultSettings,
+  resolveEffectiveFridayJummahPeriod,
+} from "@/features/admin/services/settingsService";
 import {
   aggregateRoomLoad,
   computeBatchSectionBreakdown,
@@ -61,6 +65,8 @@ export interface AdminDashboardCounts {
   roomCategorySummary: RoomCategoryDatum[];
   dailySlotLoadSummary?: DailySlotLoadDatum[];
   r7AdvisoryCount?: number;
+  /** Configured Friday Jummah period; null when disabled, undefined when settings are unavailable. */
+  fridayJummahPeriod?: number | null;
   activeRoutineEntries?: number;
   activeRoomsCount?: number;
   distinctNonTbaRooms?: number;
@@ -106,6 +112,7 @@ export function getDevPreviewCounts(): AdminDashboardCounts {
       { day: "Saturday", shortDay: "Sat", slots: 88 },
     ],
     r7AdvisoryCount: 0,
+    fridayJummahPeriod: resolveEffectiveFridayJummahPeriod(getDefaultSettings()),
     activeRoutineEntries: 796,
     distinctNonTbaRooms: 18,
     tbaRoomEntriesCount: 0,
@@ -199,7 +206,9 @@ export function countR7Advisories(
     if (r.is_active === false) continue;
     const offDays = Array.isArray(r.off_days) ? r.off_days.map(String) : [];
     const emp: FacultyEmploymentType =
-      r.employment_type === "adjunct" || r.employment_type === "guest"
+      r.employment_type === "adjunct" ||
+      r.employment_type === "guest" ||
+      r.employment_type === "contractual"
         ? r.employment_type
         : "permanent";
     const evaluation = evaluateR7FacultyPolicy({
@@ -282,8 +291,8 @@ export function aggregateRoomCategories(
   }>,
 ): RoomCategoryDatum[] {
   if (rows.length === 0) return [];
-  const buckets: Record<"Theory Rooms" | "Labs" | "Galleries", RoomCategoryDatum> = {
-    "Theory Rooms": { category: "Theory Rooms", active: 0, inactive: 0, total: 0 },
+  const buckets: Record<"General Classrooms" | "Labs" | "Galleries", RoomCategoryDatum> = {
+    "General Classrooms": { category: "General Classrooms", active: 0, inactive: 0, total: 0 },
     Labs: { category: "Labs", active: 0, inactive: 0, total: 0 },
     Galleries: { category: "Galleries", active: 0, inactive: 0, total: 0 },
   };
@@ -292,7 +301,7 @@ export function aggregateRoomCategories(
       ? buckets.Labs
       : r.is_gallery
         ? buckets.Galleries
-        : buckets["Theory Rooms"];
+        : buckets["General Classrooms"];
     if (r.is_active === false) {
       bucket.inactive += 1;
     } else {
@@ -300,7 +309,7 @@ export function aggregateRoomCategories(
     }
     bucket.total += 1;
   }
-  return [buckets["Theory Rooms"], buckets.Labs, buckets.Galleries];
+  return [buckets["General Classrooms"], buckets.Labs, buckets.Galleries];
 }
 
 /**
@@ -399,6 +408,9 @@ export async function fetchAdminDashboardCounts(
     roomCategorySummary: aggregateRoomCategories(catalogRooms),
     dailySlotLoadSummary: aggregateDailySlotLoad(activeRoutineRows),
     r7AdvisoryCount,
+    fridayJummahPeriod: timetableSettings
+      ? resolveEffectiveFridayJummahPeriod(timetableSettings)
+      : undefined,
     activeRoutineEntries: coverage.activeEntriesCount,
     distinctNonTbaRooms: coverage.distinctNonTbaRooms,
     tbaRoomEntriesCount: coverage.tbaRoomEntriesCount,

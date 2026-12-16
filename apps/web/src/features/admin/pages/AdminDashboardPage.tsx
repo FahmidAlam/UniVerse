@@ -18,6 +18,7 @@ import {
 import { DashboardCommandHero } from "@/features/admin/components/DashboardCommandHero";
 import { GovernanceLedgerCard } from "@/features/admin/components/GovernanceLedgerCard";
 import { RoomCoverageRing } from "@/features/admin/components/RoomCoverageRing";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 import { RoutineDistributionExplorer } from "@/features/admin/components/RoutineDistributionExplorer";
 import { ScheduleComparisonCard } from "@/features/admin/components/ScheduleComparisonCard";
 import { ThresholdMeter } from "@/features/admin/components/ThresholdMeter";
@@ -300,17 +301,18 @@ export function AdminDashboardView({
             <span>
               <strong className="font-semibold text-[var(--ink-primary)]">
                 {r7Count} active faculty{" "}
-                {r7Count === 1 ? "member has" : "members have"} an R7 off-day
+                {r7Count === 1 ? "member has" : "members have"} an off-day
                 advisory
               </strong>{" "}
-              (fewer than 2 or more than 3 declared off-days).
+              (3 off-days without authorization, or more than 3).
             </span>
+            <RuleBadge rule="FAC-04" />
           </div>
           <Link
             to="/admin/timetable/faculty?filter=r7"
             className="btn-secondary group !h-[30px] !px-2.5 !text-[12px] no-underline"
           >
-            <span>Inspect R7 Faculty</span>
+            <span>Inspect Faculty</span>
             <ArrowRight
               size={13}
               aria-hidden="true"

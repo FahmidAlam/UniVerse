@@ -20,7 +20,7 @@ description: Governs marketable web onboarding & interactive product showcases, 
    - **Truthfulness Guardrail:** Label pre-auth data as an *Illustrative Institutional Preview* powered by client-side fixtures; never call live backend endpoints unauthenticated.
 2. **Role Signposting & Verified Dashboard Telemetry:**
    - Guide Students and Teachers clearly toward the **Flutter Mobile** companion app while keeping authenticated web focused on Administrators.
-   - On `/admin/dashboard`, follow [`universe-web-dashboard-telemetry`](../universe-web-dashboard-telemetry/SKILL.md) to surface **Configured Inputs Present** (100% derived from live Supabase baseline tables, cleanly separated from Routine Operations preflight and Track 2 `scheduling-live-gates`) and **Room Coverage** (distinct assigned rooms vs. configured rooms — distinct from deferred *Actual Room Utilization*), with zero hardcoded fixture hashes or fake completion badges.
+   - On `/admin/dashboard`, follow [`universe-web-dashboard-telemetry`](../universe-web-dashboard-telemetry/SKILL.md) to surface **Configured Inputs Present** (100% derived from live Supabase baseline tables, cleanly separated from Routine Operations preflight and Track 2 `scheduling-live-gates`), the composite **Scheduling Health (`0–100`)** gauge alongside Room Coverage & Configured Room-Slot Load sub-metrics, the 5-lens `RoutineDistributionExplorer`, and `ScheduleComparisonCard`, with zero hardcoded fixture hashes or fake completion badges.
 
 ---
 
@@ -47,10 +47,10 @@ Use the single **`motion`** package (`motion/react`) plus CSS transitions, along
 ## 4. Dense Admin Console, Distribution Studio & Print Craft
 1. **Custom 2D Scheduling Matrices & Print:**
    - Render schedules in `AcademicTimetableMatrix` (Section / Faculty / Room lenses + Compact List toggle, dynamic midday break slot, 7-day `Sun–Sat` week with Friday Jummah lock) and `CommitteeDaySheetView` (Official Leading University day sheet with single-sheet Landscape A4 `@media print` formatting).
-2. **In-Browser Course Distribution Studio:**
-   - Enable structured offering composition and workbook generation (`distributionXlsxBuilder`) directly in the browser without fabricating server persistence when Track 2 gates are locked.
+2. **In-Browser Course Distribution Studio & Persistent Board:**
+   - Enable structured offering composition, workbook generation (`distributionXlsxBuilder`), and persistent Course Distribution Board snapshots (`public.timetable_distribution_boards` with graceful `localStorage` fallback pre-migration) without fabricating server persistence when Track 2 Gate A–D probes fail closed on an unpromoted target.
 3. **Progressive Disclosure & Keyboard Fluency:**
    - Hide secondary row actions and copy buttons until hover/`focus-within`; dim inactive rows cleanly; show corner-triangle override indicators with Radix Tooltips; reveal bulk bars only when `>= 1` row is selected.
    - Use Docked Inspectors (`>= 1100px`), Modals for destructive/publish confirmations, and `cmdk` Comboboxes when selecting from `> 10` items.
    - Support `/` to focus search, `Esc` to dismiss overlays, arrow-key traversal, and `>= 36px` desktop / `>= 44px` mobile touch targets.
-   - **Honest Solver Telemetry:** Reflect real FastAPI job states (`queued`, `ingesting`, `solving`, `rendering`, `done`, `failed`) and real elapsed time — never fake progress percentages.
+   - **Honest Solver Telemetry:** Reflect real FastAPI job states (`queued`, `ingesting`, `solving`, `rendering`, `done`, `failed`), real elapsed time vs. configured `time_limit_s` (`60–1200s`, default `600s`), and live backend `progress_detail` (`daytime_utilization_pct`, `online_current`, `online_floor`) — never fake progress percentages.

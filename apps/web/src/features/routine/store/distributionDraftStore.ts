@@ -73,6 +73,34 @@ export function createFall2026SampleRows(
   );
 }
 
+const SAMPLE_CONTENT_FIELDS = [
+  "batch",
+  "section",
+  "courseCode",
+  "courseTitle",
+  "credit",
+  "prerequisite",
+  "conductingDept",
+  "students",
+  "teacher",
+] as const satisfies readonly (keyof CourseDistributionOfferingRow)[];
+
+/**
+ * True once the draft holds committee work: an added, pasted, imported, or
+ * edited offering. An empty sheet or untouched sample rows must not be solved.
+ */
+export function hasCommitteeDraftRows(
+  rows: readonly CourseDistributionOfferingRow[],
+): boolean {
+  const samples = new Map(createFall2026SampleRows(14).map((r) => [r.id, r]));
+  return rows.some((row) => {
+    const sample = samples.get(row.id);
+    return (
+      !sample || SAMPLE_CONTENT_FIELDS.some((key) => row[key] !== sample[key])
+    );
+  });
+}
+
 export function mapPublishedRoutinesToDistribution(
   routineRows: readonly RoutineRow[],
   weeksInTerm = 14,

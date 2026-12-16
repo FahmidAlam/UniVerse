@@ -2,7 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:universe/core/theme/app_colors.dart';
 
-/// Explicit room classifications mapping to Routine Committee Rules R10, R11, and R14.
+/// Explicit room classifications mapping to Routine committee rules RM-01, RM-03, and RM-04.
 enum RoomClassification {
   generalClassroom,
   cseComputerLab,
@@ -13,13 +13,13 @@ enum RoomClassification {
   String get displayName {
     switch (this) {
       case RoomClassification.generalClassroom:
-        return 'General Classroom [R14]';
+        return 'General Classroom';
       case RoomClassification.cseComputerLab:
         return 'CSE Computer Lab';
       case RoomClassification.eclLab:
-        return 'ECL Lab (EEE Dept — Rule R10)';
+        return 'ECL Lab (EEE-Shared)';
       case RoomClassification.physicsLab:
-        return 'Physics Lab (Rule R11)';
+        return 'Physics Lab';
       case RoomClassification.lectureGallery:
         return 'Lecture Gallery';
     }
@@ -28,13 +28,13 @@ enum RoomClassification {
   String get shortName {
     switch (this) {
       case RoomClassification.generalClassroom:
-        return 'General [R14]';
+        return 'General';
       case RoomClassification.cseComputerLab:
         return 'CSE Lab';
       case RoomClassification.eclLab:
-        return 'ECL Lab [R10]';
+        return 'ECL Lab';
       case RoomClassification.physicsLab:
-        return 'Physics Lab [R11]';
+        return 'Physics Lab';
       case RoomClassification.lectureGallery:
         return 'Gallery';
     }
@@ -88,18 +88,20 @@ class CatalogCourse {
     this.isActive = true,
   });
 
-  /// Rule R12: Sessional credits <= 1.5 -> 2 lab slots/wk; credits > 1.5 -> 3 slots/wk.
-  /// Rule R13: CSE theory credits <= 2.0 -> 2 slots/wk in 1 day block; credits > 2.0 -> 3 slots/wk (or standard 2-3).
+  /// Credit fallback, matching `credit_default_weekly_sessions` in the engine.
+  /// CRS-01 sessional: 1.0 cr -> 1/wk, 1.5 cr -> 2/wk, 2.0 cr -> 3/wk.
+  /// CRS-02 theory: 2 classes/wk, as one 2-slot block for CSE courses of 2.0 cr or less.
   int get defaultWeeklyMeetings {
     if (courseType == 'sessional') {
+      if (credits <= 1.0) return 1;
       return credits <= 1.5 ? 2 : 3;
     }
-    return credits <= 2.0 ? 2 : 3;
+    return 2;
   }
 
   int get weeklyMeetings => weeklyMeetingsOverride ?? defaultWeeklyMeetings;
 
-  /// Rule R13: 1–2 Cr CSE theory completed in 1 day, 2 consecutive slots, same room.
+  /// CRS-02: 1–2 Cr CSE theory completed in 1 day, 2 consecutive slots, same room.
   bool get isR13SingleDayBlock =>
       courseType == 'theory' && category == 'CSE' && credits <= 2.0;
 
@@ -108,14 +110,13 @@ class CatalogCourse {
 
   String get r12OrR13BadgeLabel {
     if (courseType == 'sessional') {
-      return credits <= 1.5
-          ? 'R12 · 2 Lab Slots/Wk'
-          : 'R12 · 3 Lab Slots/Wk (2 Consec Pref)';
+      final slots = defaultWeeklyMeetings;
+      return 'CRS-01 · $slots Lab Slot${slots == 1 ? '' : 's'}/Wk';
     }
     if (isR13SingleDayBlock) {
-      return 'R13 · 1-Day 2-Slot Block';
+      return 'CRS-02 · 1-Day 2-Slot Block';
     }
-    return 'Standard 3x/Wk';
+    return 'Standard 2x/Wk';
   }
 
   Color get ruleBadgeColor {
@@ -273,7 +274,7 @@ class BatchCourseOffering {
   }
 }
 
-/// Cohort Batch with Section structure and Committee Rules R1 and R2 verification.
+/// Cohort Batch with Section structure and committee rules SEC-01 and SEC-02 verification.
 class CohortBatch {
   final String id;
   final String batchName; // e.g., 'Batch 58'
@@ -281,7 +282,7 @@ class CohortBatch {
   final List<String> sections; // e.g., ['A', 'B', 'C']
   final List<String> combinedSections; // e.g., ['B+C']
   final Map<String, List<String>> sectionWeekends; // e.g., {'A': ['Thu', 'Fri'], 'B': ['Thu', 'Fri'], 'C': ['Sun', 'Mon']}
-  final Map<String, int> sectionWeeklyDaysOffCount; // for Rule R2 parity check
+  final Map<String, int> sectionWeeklyDaysOffCount; // for SEC-02 parity check
   final List<BatchCourseOffering> offerings;
 
   const CohortBatch({
@@ -319,10 +320,10 @@ class CohortBatch {
     return maxD - minD;
   }
 
-  /// Rule R2: Max 1 day difference between sections in the same batch.
+  /// SEC-02: Max 1 day difference between sections in the same batch.
   bool get satisfiesR2Parity => daysOffVariance <= 1;
 
-  /// Rule R1: Verifies the section has 2 consecutive days off in the weekly cycle.
+  /// SEC-01: Verifies the section has 2 consecutive days off in the weekly cycle.
   bool satisfiesR1ConsecutiveWeekend(String section) {
     final days = sectionWeekends[section];
     if (days == null || days.length < 2) return true; // Unset / default baseline

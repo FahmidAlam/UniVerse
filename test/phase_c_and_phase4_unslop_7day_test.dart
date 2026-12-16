@@ -24,6 +24,7 @@ import 'package:universe/shared/widgets/u_animated_swap.dart';
 import 'package:universe/shared/widgets/u_combobox.dart';
 import 'package:universe/shared/widgets/u_staggered_list_row.dart';
 import 'package:universe/shared/widgets/u_weekly_load_bar_card.dart';
+import 'package:universe/core/models/admin_catalog_models.dart';
 import 'package:universe/shared/widgets/weekly_schedule_view.dart';
 
 Widget _wrap(Widget child, {Size size = const Size(1280, 900)}) {
@@ -196,6 +197,7 @@ void main() {
 
       // Friday day list should inject the dedicated Jummah prayer break
       expect(find.textContaining('Jummah Prayer Break'), findsOneWidget);
+      expect(find.textContaining('12:50'), findsNothing);
     });
   });
 
@@ -402,8 +404,8 @@ void main() {
 
       expect(find.text('FACULTY SCHEDULING STUDIO'), findsOneWidget);
       expect(find.text('Code: JRR'), findsOneWidget);
-      expect(find.textContaining('R6 / R7 · Faculty Weekly Teaching Math'), findsOneWidget);
-      expect(find.text('R8 · PREFERRED TEACHING DAYS (7-DAY CYCLE)'), findsOneWidget);
+      expect(find.textContaining('FAC-03 / FAC-04 · Faculty Weekly Teaching Math'), findsOneWidget);
+      expect(find.text('FAC-05 · PREFERRED TEACHING DAYS (7-DAY CYCLE)'), findsOneWidget);
       expect(find.text('SECURITY & DEVICE STATUS'), findsOneWidget);
     });
 
@@ -652,6 +654,29 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('Jummah gap is recognised for 75- and 60-minute terms, and only on Friday',
+        () {
+      const spans = RoutineBreakDivider.spansFridayJummah;
+      expect(spans('Friday', 12 * 60 + 10, 14 * 60 + 10), isTrue);
+      expect(spans('Friday', 13 * 60, 14 * 60), isTrue);
+      expect(spans('Friday', 12 * 60, 13 * 60), isFalse);
+      expect(spans('Thursday', 12 * 60 + 10, 14 * 60 + 10), isFalse);
+    });
+
+    test('CatalogCourse credit fallback matches the engine (CRS-01 / CRS-02)', () {
+      int weekly(double credits, String type) => CatalogCourse(
+            id: 'c',
+            code: 'CSE-0000',
+            title: 't',
+            credits: credits,
+            courseType: type,
+          ).defaultWeeklyMeetings;
+      expect(weekly(1.0, 'sessional'), 1);
+      expect(weekly(1.5, 'sessional'), 2);
+      expect(weekly(2.0, 'sessional'), 3);
+      expect(weekly(3.0, 'theory'), 2);
     });
 
     testWidgets('RoutineScreen Friday Day List displays Jummah divider & hides student default pill',

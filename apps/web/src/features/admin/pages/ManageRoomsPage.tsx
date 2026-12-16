@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/AsyncStates";
 import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
+import { RuleBadge } from "@/components/ui/RuleBadge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
@@ -59,6 +60,10 @@ import {
   type RoomPoolRole,
   type TimetableRoomRecord,
 } from "@/features/admin/services/roomsService";
+import {
+  fetchTimetableSettings,
+  resolveEffectiveFridayJummahPeriod,
+} from "@/features/admin/services/settingsService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { cn } from "@/lib/utils";
 
@@ -171,6 +176,16 @@ export function ManageRoomsPage() {
     retry: false,
   });
   const isExtendedLive = extendedLiveQuery.data ?? false;
+
+  // Slot pickers mark the configured Jummah period, not a fixed one.
+  const settingsQuery = useQuery({
+    queryKey: ["admin-timetable-settings", isDevPreview],
+    queryFn: () => fetchTimetableSettings(isDevPreview),
+    retry: false,
+  });
+  const jummahPeriod = settingsQuery.data
+    ? resolveEffectiveFridayJummahPeriod(settingsQuery.data)
+    : undefined;
   const [showBookedSlotsPicker, setShowBookedSlotsPicker] = useState(false);
 
   const selectedRoom = useMemo(
@@ -1008,12 +1023,15 @@ export function ManageRoomsPage() {
             {isExtendedLive ? (
               <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="room-pool-role"
-                    className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
-                  >
-                    Room Pool Role (R10 / R11 / R14)
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      htmlFor="room-pool-role"
+                      className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                    >
+                      Room Pool Role
+                    </label>
+                    <RuleBadge rule="RM-01" />
+                  </div>
                   <Controller
                     name="room_pool_role"
                     control={control}
@@ -1048,12 +1066,15 @@ export function ManageRoomsPage() {
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="room-calendar-pool"
-                    className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
-                  >
-                    Semester Calendar Pool Designation
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      htmlFor="room-calendar-pool"
+                      className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                    >
+                      Semester Calendar Pool Designation
+                    </label>
+                    <RuleBadge rule="RM-07" />
+                  </div>
                   <Controller
                     name="calendar_pool"
                     control={control}
@@ -1086,8 +1107,9 @@ export function ManageRoomsPage() {
                 <div className="flex flex-col gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                      <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
                         Unavailable Days (Whole-Day Closed)
+                        <RuleBadge rule="RM-05" />
                       </div>
                       <div className="text-[11.5px] text-[var(--ink-muted)]">
                         Mark days when this room/lab cannot be scheduled (e.g. Fri–Sat for weekday-only rooms).
@@ -1140,8 +1162,9 @@ export function ManageRoomsPage() {
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-muted)]",
                     )}
                   >
-                    <span>
+                    <span className="flex flex-wrap items-center gap-2">
                       Room / Lab Booked Slots — Hard Exclusion ({watchedBookedSlots.length})
+                      <RuleBadge rule="RM-05" />
                     </span>
                     <input
                       type="checkbox"
@@ -1157,8 +1180,10 @@ export function ManageRoomsPage() {
                   </label>
                   {(showBookedSlotsPicker || watchedBookedSlots.length > 0) && (
                     <DaySlotMatrixPicker
+                      jummahPeriod={jummahPeriod}
                       testId="room-booked-slots"
                       label="Booked / Unavailable Slots (Hard Block)"
+                      ruleId="RM-05"
                       description="Click specific day+period cells reserved by other departments (e.g. Mon P2, Thu P4). Excluded from CP-SAT capacity and room assignment."
                       disabledDays={watchedUnavailableDays}
                       value={watchedBookedSlots}
@@ -1172,13 +1197,21 @@ export function ManageRoomsPage() {
 
                 <div className="space-y-2">
                   <DaySlotMatrixPicker
+                    jummahPeriod={jummahPeriod}
                     testId="room-shared-lab-windows"
                     label={
                       watchedPoolRole === "ecl_lab"
-                        ? "ECL Lab Approved EEE Windows (R10)"
+                        ? "ECL Lab Approved EEE Windows"
                         : watchedPoolRole === "physics_lab"
-                          ? "Physics Lab Approved Windows (R11)"
+                          ? "Physics Lab Approved Windows"
                           : `${ROOM_POOL_ROLE_LABELS[watchedPoolRole]} Availability Windows (Optional)`
+                    }
+                    ruleId={
+                      watchedPoolRole === "ecl_lab"
+                        ? "RM-03"
+                        : watchedPoolRole === "physics_lab"
+                          ? "RM-04"
+                          : "RM-05"
                     }
                     description={
                       watchedPoolRole === "ecl_lab" ||

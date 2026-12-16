@@ -667,7 +667,8 @@ export function ReviewDiffPublishStage({
               Candidate 2D Routine Matrix (7-Day Preview)
             </h2>
             <p className="text-[12.5px] text-[var(--ink-secondary)]">
-              Inspect scheduled 75-minute placements across Section, Faculty, and Room lenses with Friday P4 Jummah Lock.
+              Inspect scheduled placements across Section, Faculty, and Room
+              lenses. The Friday Jummah period is marked when one is configured.
             </p>
           </div>
         </div>

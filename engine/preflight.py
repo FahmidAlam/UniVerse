@@ -12,6 +12,7 @@ from typing import Any
 
 import domain
 import room_policy
+import rule_registry
 
 
 def _norm_str(value: Any, default: str = "") -> str:
@@ -29,7 +30,6 @@ def _make_check(
     *,
     check_id: str,
     rule_id: str,
-    category: str,
     status: str,  # 'passed' | 'warning' | 'blocker'
     title: str,
     description: str,
@@ -39,8 +39,8 @@ def _make_check(
 ) -> dict[str, Any]:
     item: dict[str, Any] = {
         "id": check_id,
-        "rule_id": rule_id,
-        "category": category,
+        **rule_registry.rule_reference(rule_id),
+        "category": rule_registry.get_rule(rule_id).short_label,
         "status": status,
         "severity": "critical" if status == "blocker" else ("warning" if status == "warning" else "info"),
         "title": title,
@@ -146,8 +146,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if invalid_section_weekends:
         record(_make_check(
             check_id="r1-section-weekends",
-            rule_id="R1",
-            category="Section Calendar (R1/R2)",
+            rule_id="SEC-01",
             status="blocker",
             title="Invalid Non-Consecutive Section Weekend Override",
             description="Every section weekend override must declare exactly 2 consecutive weekdays.",
@@ -156,13 +155,12 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     else:
         record(_make_check(
             check_id="r1-section-weekends",
-            rule_id="R1",
-            category="Section Calendar (R1/R2)",
+            rule_id="SEC-01",
             status="passed",
             title="Consecutive 2-Day Section Weekends Verified",
             description=(
                 f"Default weekend {' + '.join(policy.default_section_weekend)} with "
-                f"{override_count} valid section override(s) and max ±{policy.batch_max_off_day_spread} batch spread (R2)."
+                f"{override_count} valid section override(s) and max ±{policy.batch_max_off_day_spread} batch spread."
             ),
             affected_entities=[f"Default: {'/'.join(policy.default_section_weekend)}"],
         ))
@@ -216,8 +214,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if guest_missing_strict:
         record(_make_check(
             check_id="r5-guest-availability",
-            rule_id="R5",
-            category="Guest Availability (R5)",
+            rule_id="FAC-02",
             status="blocker",
             title="Guest Faculty Missing Declared Available Slots",
             description="Guest/external faculty have zero implicit availability under strict whitelist mode; declare explicit available_slots or switch to Open Until Declared.",
@@ -226,8 +223,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     elif guest_pending_open:
         record(_make_check(
             check_id="r5-guest-availability",
-            rule_id="R5",
-            category="Guest Availability (R5)",
+            rule_id="FAC-02",
             status="warning",
             title="Pending Guest Faculty Open Until Declared",
             description=f"{len(guest_pending_open)} guest/external instructor(s) have no slots declared yet and are temporarily open until their availability is filled in.",
@@ -237,8 +233,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         guest_count = sum(1 for f in checked_faculty if f.employment_type == "guest")
         record(_make_check(
             check_id="r5-guest-availability",
-            rule_id="R5",
-            category="Guest Availability (R5)",
+            rule_id="FAC-02",
             status="passed",
             title="Guest Faculty Availability Windows Verified",
             description=f"{guest_count} active assigned guest instructor(s) carry explicit available_slots whitelists.",
@@ -251,8 +246,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if strict_pref_empty:
         record(_make_check(
             check_id="r8-strict-preferred-empty",
-            rule_id="R8",
-            category="Faculty Preferred Windows (R8)",
+            rule_id="FAC-05",
             status="warning",
             title="Strict Preferred Window Mode Has No Slots Selected",
             description="Switch to Soft Preference or select exclusive slots so the strict window is explicitly defined.",
@@ -276,25 +270,23 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if r7_offenders:
         record(_make_check(
             check_id="r7-permanent-offdays",
-            rule_id="R7",
-            category="Permanent Faculty Off-Days (R7/D3)",
+            rule_id="FAC-04",
             status="blocker",
             title="Permanent Faculty Off-Day Authorization Required",
             description=(
                 "Permanent faculty require exactly 2 off-days unless allow_three_off_days is explicitly authorized for 3 off-days"
-                + (" (strict explicit R7 mode active)." if not policy.auto_resolve_undeclared_off_days else ".")
+                + (" (Hybrid Resolution is off)." if not policy.auto_resolve_undeclared_off_days else ".")
             ),
             affected_entities=r7_offenders,
         ))
     elif r7_hybrid_candidates:
         record(_make_check(
             check_id="r7-permanent-offdays",
-            rule_id="R7",
-            category="Permanent Faculty Off-Days (R7/D3)",
+            rule_id="FAC-04",
             status="warning",
-            title="Hybrid R7: Undeclared/Partial Permanent Off-Days Will Auto-Resolve",
+            title="Undeclared or Partial Permanent Off-Days Will Auto-Resolve",
             description=(
-                f"Hybrid R7: {len(r7_hybrid_candidates)} permanent faculty have undeclared/partial off-days "
+                f"{len(r7_hybrid_candidates)} permanent faculty have undeclared/partial off-days "
                 "that CP-SAT will auto-resolve to 2 off-days."
             ),
             affected_entities=r7_hybrid_candidates,
@@ -303,11 +295,10 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         perm_count = sum(1 for f in checked_faculty if f.employment_type == "permanent")
         record(_make_check(
             check_id="r7-permanent-offdays",
-            rule_id="R7",
-            category="Permanent Faculty Off-Days (R7/D3)",
+            rule_id="FAC-04",
             status="passed",
             title="Permanent Faculty Off-Day Bounds Satisfied",
-            description=f"All {perm_count} active permanent faculty satisfy R7/D3 2-vs-3 off-day authorization.",
+            description=f"All {perm_count} active permanent faculty satisfy the 2-day (or authorized 3-day) off-day rule.",
         ))
 
     # R4 external block overlap advisory
@@ -319,8 +310,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if r4_overlaps:
         record(_make_check(
             check_id="r4-external-overlap",
-            rule_id="R4",
-            category="CSE External Blocks (R4)",
+            rule_id="FAC-01",
             status="warning",
             title="External Block Declared on Faculty Off-Day",
             description="Some CSE external_blocked_slots fall on days already marked as weekly off-days.",
@@ -332,8 +322,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     sust_count = sum(1 for f in active_faculty if f.is_sust_adjunct)
     record(_make_check(
         check_id="r6-r9-adjunct-bands",
-        rule_id="R6",
-        category="Adjunct & SUST Compactness (R6/R9)",
+        rule_id="FAC-03",
         status="passed",
         title="Adjunct Workload Bands, Contractual & SUST Tagging Recorded",
         description=(
@@ -354,8 +343,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if ecl_missing:
         record(_make_check(
             check_id="r10-ecl-windows",
-            rule_id="R10",
-            category="Shared ECL Labs (R10)",
+            rule_id="RM-03",
             status="blocker",
             title="ECL Lab Rooms Missing Approved EEE Slot Windows",
             description="Every active ECL lab room must declare explicit available_slots released by EEE.",
@@ -364,8 +352,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     else:
         record(_make_check(
             check_id="r10-ecl-windows",
-            rule_id="R10",
-            category="Shared ECL Labs (R10)",
+            rule_id="RM-03",
             status="passed",
             title="ECL Lab Availability Windows Verified",
             description=f"{len(ecl_rooms)} active ECL lab(s) checked for declared EEE windows.",
@@ -393,8 +380,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if physics_missing_slots:
         record(_make_check(
             check_id="r11-physics-lab-windows",
-            rule_id="R11",
-            category="Physics Lab Exclusivity (R11)",
+            rule_id="RM-04",
             status="blocker",
             title="Physics Lab Room Missing Available Windows",
             description="Active physics_lab rooms require declared available_slots before scheduling.",
@@ -403,8 +389,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     elif declared_physics_codes and not physics_rooms:
         record(_make_check(
             check_id="r11-physics-lab-room",
-            rule_id="R11",
-            category="Physics Lab Exclusivity (R11)",
+            rule_id="RM-04",
             status="blocker",
             title="Physics Lab Course Codes Have No Active Physics Lab Room",
             description="Declare at least one active room with role physics_lab for bound Physics lab courses.",
@@ -413,8 +398,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     else:
         record(_make_check(
             check_id="r11-physics-lab",
-            rule_id="R11",
-            category="Physics Lab Exclusivity (R11)",
+            rule_id="RM-04",
             status="passed",
             title="Physics Lab Course Binding Ready",
             description=f"{len(declared_physics_codes)} Physics lab course code(s) matched against {len(physics_rooms)} active Physics lab room(s).",
@@ -424,8 +408,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     # ── R12 / R13: D5 Sessional break permission & credit-session mismatches ─
     record(_make_check(
         check_id="r12-d5-break-crossing",
-        rule_id="R12",
-        category="Sessional Break Policy (R12/D5)",
+        rule_id="CRS-01",
         status="passed",
         title=(
             "2-Credit Sessional Break Crossing: ENABLED"
@@ -435,7 +418,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         description=(
             "Explicit admin authorization enabled: 2-credit sessionals may span the midday break."
             if policy.allow_sessional_across_break
-            else "Committee default enforced (D5): sessional lab pairs will not span the midday break."
+            else "Committee default enforced: sessional lab pairs will not span the midday break."
         ),
     ))
 
@@ -478,11 +461,10 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if credit_mismatches:
         record(_make_check(
             check_id="r12-r13-credit-sessions",
-            rule_id="R13",
-            category="Credit & Meeting Patterns (R12/R13)",
+            rule_id="CRS-02",
             status="warning",
             title="Course Weekly Sessions Differ From Credit Policy",
-            description="Review courses whose default_weekly_sessions differs from R12/R13 (1cr lab->1, 1.5cr lab->2, 2cr lab->3; 3cr theory->2, 2cr theory->1 in 1-slot mode or 2 consecutive when enabled/exempted).",
+            description="Review courses whose default_weekly_sessions differs from the credit policy (1cr lab->1, 1.5cr lab->2, 2cr lab->3; 3cr theory->2, 2cr theory->1 in 1-slot mode or 2 consecutive when enabled/exempted).",
             affected_entities=credit_mismatches,
         ))
 
@@ -495,8 +477,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
             missing_parts.append("active faculty")
         record(_make_check(
             check_id="r14-baseline-pools",
-            rule_id="R14",
-            category="Resource Pools (R14)",
+            rule_id="RM-01",
             status="blocker",
             title="Empty Active Resource Pool",
             description=f"Missing {' and '.join(missing_parts)} required for timetable generation.",
@@ -510,11 +491,10 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         if non_digit_general:
             record(_make_check(
                 check_id="r14-nondigit-rooms",
-                rule_id="R14",
-                category="Resource Pools (R14)",
+                rule_id="RM-05",
                 status="warning",
                 title="Non-Digit General Room Names Detected",
-                description="Legacy solver ignores non-gallery general rooms without digits unless assigned an explicit role.",
+                description="These rooms have no number in their name and are scheduled like any other classroom. Confirm they should host classes.",
                 affected_entities=non_digit_general,
             ))
         else:
@@ -531,8 +511,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
                 pool_counts[role] = pool_counts.get(role, 0) + 1
             record(_make_check(
                 check_id="r14-baseline-pools",
-                rule_id="R14",
-                category="Resource Pools (R14)",
+                rule_id="RM-01",
                 status="passed",
                 title="Unified Room & Faculty Pools Ready",
                 description=(
@@ -550,8 +529,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         if period_errors:
             record(_make_check(
                 check_id="r15-period-grid",
-                rule_id="R15",
-                category="Daily Period Grid (R15)",
+                rule_id="CAL-01",
                 status="blocker",
                 title="Invalid or Overlapping Daily Period Grid",
                 description=" ".join(period_errors),
@@ -559,8 +537,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         else:
             record(_make_check(
                 check_id="r15-period-grid",
-                rule_id="R15",
-                category="Daily Period Grid (R15)",
+                rule_id="CAL-01",
                 status="passed",
                 title=f"{policy.daily_slot_count}-Slot Daily Grid Verified",
                 description=(
@@ -572,8 +549,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     if policy.friday_jummah_period is None and not policy.friday_no_p4:
         record(_make_check(
             check_id="r15-friday-jummah",
-            rule_id="R15",
-            category="Friday Jummah Guard",
+            rule_id="CAL-03",
             status="warning",
             title="Friday Jummah Hard Block Disabled",
             description="Committee baseline expects the Friday Jummah prayer slot to remain blocked.",
@@ -607,8 +583,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         if pending_rows:
             record(_make_check(
                 check_id="cd1-pending-teachers",
-                rule_id="CD1",
-                category="Course Distribution (CD1)",
+                rule_id="ING-01",
                 status="blocker",
                 title="Pending or Blank Instructor Assignments",
                 description=f"{len(pending_rows)} distribution row(s) still require an assigned instructor.",
@@ -619,8 +594,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         if uncached_rows:
             record(_make_check(
                 check_id="cd1-uncached-formulas",
-                rule_id="CD1",
-                category="Course Distribution (CD1)",
+                rule_id="ING-01",
                 status="blocker",
                 title="Un-Cached Spreadsheet Formula Cells (Cols J/L)",
                 description="Apply explicit numeric corrections in Stage 1 for cells with formulas lacking cached values.",
@@ -631,8 +605,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         if not pending_rows and not uncached_rows:
             record(_make_check(
                 check_id="cd1-distribution-complete",
-                rule_id="CD1",
-                category="Course Distribution (CD1)",
+                rule_id="ING-01",
                 status="passed",
                 title="Course Distribution Instructors & Formulas Verified",
                 description=f"All {len(raw_offerings)} distribution row(s) have assigned instructors and cached counts.",
@@ -660,4 +633,5 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
             "allow_sessional_across_break": policy.allow_sessional_across_break,
         },
         "rule_coverage": sorted({c["rule_id"] for c in checks}),
+        "legacy_rule_coverage": sorted({c["legacy_rule"] for c in checks}),
     }

@@ -5,7 +5,7 @@ description: Review and implement accessible, inclusive, and performant UniVerse
 
 # UniVerse Flutter Mobile Accessibility & UI Performance Specification
 
-> **Platform Scope:** Governs **Flutter Mobile (`lib/`, Android & iOS Student/Teacher)** under Obsidian Orbit (`#0B0C0E` + `#FF7A00`). For standalone React Web (`apps/web/`), load `react-web-academic-design-system` + `react-web-motion-and-craft`. Legacy Flutter Web (`web/`, `lib/features/admin/`) is frozen.
+> **Platform Scope:** Governs **Flutter Mobile (`lib/`, Android & iOS Student/Teacher)** under Obsidian Orbit (`#0B0C0E` + `#FF7A00`). For standalone React Web (`apps/web/`), load `react-web-academic-design-system` + `react-web-motion-and-craft`. Legacy Flutter Web (`web/`, `lib/features/admin/`) is **pruned**.
 
 ## 1. Accessibility Baseline & Obsidian Orbit Contrast Standards
 
@@ -31,12 +31,12 @@ description: Review and implement accessible, inclusive, and performant UniVerse
   - Wrap multi-column layouts and custom form grids in `FocusTraversalGroup` with `ReadingOrderTraversalPolicy` or `OrderedTraversalPolicy`.
   - Ensure all primary interactive cards (e.g., Class Cards, Room Tiles) are reachable via `Tab` / `Shift+Tab` and activatable via `Enter` or `Space`.
 - **Touch Target Padding:**
-  - All interactive tap targets must maintain a minimum touch area of **48x48 dp** on mobile (`Compact <768px`) and **40x40 dp** on web/desktop (`Medium` / `Expanded`). Use `InkWell` or `IconButton` with explicit constraints.
+  - All interactive tap targets must maintain a minimum touch area of **48x48 dp** on mobile phones (`Compact <768px`) and **40x40 dp** on tablet/wide viewports (`Medium` / `Expanded`). Use `InkWell` or `IconButton` with explicit constraints.
 
-## 3. Dense Timetable & Admin Grid Accessibility
+## 3. Dense Timetable Grid Accessibility
 
 - **2D Matrix Focus Traversal:**
-  - Dense timetable grids (`Weekly Matrix` and `/admin/scheduling` Workbench) must support predictable directional focus navigation (Arrow Keys or Tab order across days and period slots).
+  - Dense timetable grids (`WeeklyScheduleView` on Student & Teacher Routine screens) must support predictable directional focus navigation (Arrow Keys or Tab order across days and period slots).
 - **Slot Announcement Patterns:**
   - Empty or unscheduled timetable cells must NOT be announced as vague blank elements. Wrap empty slot cells in `Semantics(label: "Monday Period 2, 09:30 AM to 10:45 AM: Unscheduled slot", button: true)`.
   - Scheduled class slots must announce full context: `"Monday Period 1, 08:00 AM: CSE-401 Lecture, Room 302, Prof. MSR"`.
@@ -51,16 +51,16 @@ description: Review and implement accessible, inclusive, and performant UniVerse
 - **Non-Flashing Feedback:**
   - Avoid rapid blinking or pulsing UI elements (>= 3Hz) for live indicators. Connectivity and engine status indicators must use steady color + text badge updates.
 
-## 5. Flutter Performance & Web Rendering Principles
+## 5. Flutter Mobile Performance & Rendering Principles
 
 - **Repaint Isolation & Narrow Scope State:**
-  - Wrap heavy or frequently updated subtrees (`WeeklyMatrixGrid`, `ConvergenceAnimationWidget`, live countdown timers, administrative table rows) in `RepaintBoundary` widgets to prevent full-screen canvas repaints.
-  - Keep state listeners scoped locally (using `ValueNotifier`, `Selector`, or narrow `Consumer` widgets) to rebuild only the targeted cell or badge.
+  - Wrap heavy or frequently updated subtrees (`WeeklyScheduleView`, `RoutineConvergenceShowcase`, live countdown timers, dense room/teacher cards) in `RepaintBoundary` widgets to prevent full-screen canvas repaints.
+  - Keep state listeners scoped locally (using `ValueNotifier`, `ListenableBuilder`, or targeted selectors) to rebuild only the targeted cell or badge.
 - **Lazy Building & Const Discipline:**
   - Enforce `ListView.builder`, `GridView.builder`, or `SliverList` for lists exceeding 8 items. Never instantiate long child lists eagerly inside `SingleChildScrollView`.
   - Enforce `const` constructors on all static subtrees to optimize element tree caching.
 - **Debounced High-Frequency Work:**
-  - Debounce search input (`Find Teacher`, `Room Lookup`, `Scheduling Workbench Filters`) by **300ms** to eliminate unnecessary intermediate filtering or database queries without creating UI latency.
+  - Debounce search input (`Find Teacher`, `Room Lookup`, `Resources`) by **300ms** to eliminate unnecessary intermediate filtering or database queries without creating UI latency.
 - **Asset & Font Optimization:**
   - Ensure all network images feature memory caching (`memCacheWidth` / `memCacheHeight`), and vector icons use unified `IconData` or optimized SVG paths.
 
@@ -79,8 +79,8 @@ Before marking any UI task complete, developers and AI coding agents MUST execut
    - Execute `flutter analyze` — 0 warnings or errors allowed on touched files.
 2. **Widget & Semantic Unit Tests:**
    - Execute targeted semantic tests checking `tester.getSemantics(...)` labels, hints, and focus traversal.
-3. **Browser & Keyboard Traversal Verification:**
-   - Verify full keyboard-only navigation (`Tab`, `Shift+Tab`, `Enter`, `Space`, `Esc`) on Web builds.
+3. **Keyboard & Hardware Traversal Verification:**
+   - Verify full keyboard-only navigation (`Tab`, `Shift+Tab`, `Enter`, `Space`, `Esc`) on tablet/external-keyboard sessions and widget tests.
 4. **Assisted Technology & Screen Reader Checks:**
    - Test accessibility using VoiceOver (macOS/iOS), TalkBack (Android), or NVDA/ChromeVox.
 5. **Performance & Profiling Evidence:**
