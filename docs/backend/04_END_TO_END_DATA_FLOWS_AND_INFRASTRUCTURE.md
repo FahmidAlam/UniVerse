@@ -154,7 +154,7 @@ Triggers: `pull_request`, `push` to `branches: [main]`, `workflow_dispatch` (`pe
 
 - **Service Blueprint (`render.yaml`):** `universe-timetable-engine`, `runtime: python` (`PYTHON_VERSION=3.12.7`), `rootDir: engine`, `plan: free` (`512 MB` RAM), `startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1`, `healthCheckPath: /`.
 - **Memory & Concurrency Env Vars (`render.yaml`):** `SOLVER_NUM_WORKERS=1`, `SOLVER_WORKERS=1`, `SOLVER_MAX_MEMORY_MB=320`, `SOLVER_LINEARIZATION_LEVEL=0`, `MAX_CONCURRENT_SOLVES=1`.
-- **Hosted Auth:** Live Render runs `ENGINE_AUTH_MODE=enforced` (overriding the blueprint's `optional` fallback) with strict `ALLOWED_ORIGINS` pointed at Production Supabase (`yxqyrjyzxitrgkhgauli`). Local Staging (`oqwvxplteqtlrhktsplj`) engine E2E tests run local `uvicorn`.
+- **Hosted Auth:** Live Render runs `ENGINE_AUTH_MODE=enforced` (also set in `render.yaml`) with strict `ALLOWED_ORIGINS` pointed at Production Supabase (`yxqyrjyzxitrgkhgauli`). Local Staging (`oqwvxplteqtlrhktsplj`) engine E2E tests run local `uvicorn`.
 
 ### 2.3 Cloudflare Pages Dual-Environment Static Architecture (`apps/web/public/`)
 

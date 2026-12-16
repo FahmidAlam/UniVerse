@@ -62,7 +62,7 @@ All `/api/timetable/*` routes require `Authorization: Bearer <supabase_access_to
 ## 4. Runtime Configuration & Render 512 MB Tuning (`render.yaml`)
 
 - **Memory & Concurrency:** `SOLVER_NUM_WORKERS=1`, `SOLVER_WORKERS=1`, `SOLVER_MAX_MEMORY_MB=320`, `SOLVER_LINEARIZATION_LEVEL=0`, `MAX_CONCURRENT_SOLVES=1`, `--workers 1` in `uvicorn` start command.
-- **Auth & CORS:** `ENGINE_AUTH_MODE=enforced` (in live Render env; `optional` fallback in local dev/blueprint), `ALLOWED_ORIGINS` (comma-separated exact origins), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (or `SUPABASE_SECRET_KEY`), `SUPABASE_ANON_KEY` (or `SUPABASE_PUBLISHABLE_KEY`).
+- **Auth & CORS:** `ENGINE_AUTH_MODE=enforced` (in live Render env; `optional` fallback only when unset, e.g. local dev), `ALLOWED_ORIGINS` (comma-separated exact origins), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (or `SUPABASE_SECRET_KEY`), `SUPABASE_ANON_KEY` (or `SUPABASE_PUBLISHABLE_KEY`).
 - **Rate Limits & Durability:** `RATE_LIMIT_WINDOW_S=60`, `RATE_LIMIT_GENERATE_MAX=10`, `RATE_LIMIT_PARSE_MAX=30`, `SOLVER_HEARTBEAT_INTERVAL_S=15.0`, `STALE_JOB_TIMEOUT_S=45.0`, `JOB_STORE_TIMEOUT_S=15.0`.
 
 ---

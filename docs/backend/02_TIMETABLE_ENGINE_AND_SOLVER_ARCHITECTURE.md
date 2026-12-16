@@ -64,7 +64,7 @@ flowchart LR
 ### 2.1 Render 512 MB Tuning & Environment Variables (`render.yaml`)
 
 - **Memory & Concurrency:** `SOLVER_NUM_WORKERS=1`, `SOLVER_WORKERS=1`, `SOLVER_MAX_MEMORY_MB=320`, `SOLVER_LINEARIZATION_LEVEL=0`, `MAX_CONCURRENT_SOLVES=1`, `--workers 1` in `uvicorn`. For large models (`>= 200` sessions with `linearization_level == 0`), CP-SAT disables probing (`cp_model_probing_level = 0`) and caps presolve iterations (`1`).
-- **Auth & CORS:** `ENGINE_AUTH_MODE=enforced` (in hosted Render env; `optional` fallback in local dev/blueprint), `ALLOWED_ORIGINS` (exact origins, no trailing slashes), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_SECRET_KEY`, `SUPABASE_ANON_KEY` / `SUPABASE_PUBLISHABLE_KEY`.
+- **Auth & CORS:** `ENGINE_AUTH_MODE=enforced` (in hosted Render env; `optional` fallback only when unset, e.g. local dev), `ALLOWED_ORIGINS` (exact origins, no trailing slashes), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` / `SUPABASE_SECRET_KEY`, `SUPABASE_ANON_KEY` / `SUPABASE_PUBLISHABLE_KEY`.
 - **Durability & Rate Limits:** `SOLVER_HEARTBEAT_INTERVAL_S=15.0`, `STALE_JOB_TIMEOUT_S=45.0`, `JOB_STORE_TIMEOUT_S=15.0`, `RATE_LIMIT_WINDOW_S=60`, `RATE_LIMIT_GENERATE_MAX=10`, `RATE_LIMIT_PARSE_MAX=30`.
 - **Staging Note:** Because hosted Render (`https://universe-timetable-engine.onrender.com`) validates Production Supabase (`yxqyrjyzxitrgkhgauli`) JWTs, Staging (`oqwvxplteqtlrhktsplj`) E2E engine tests run local `uvicorn` pointed at Staging Supabase.
 
