@@ -1,91 +1,75 @@
-# UniVerse Timetable Engine
+# UniVerse Timetable Engine (`Engine v2.0.0`)
 
-FastAPI + OR-Tools CP-SAT + openpyxl.
-**Authoritative Roadmap:** [`../docs/implementation/UniVerse_Implementation_Master_Plan_v1_1.md`](../docs/implementation/UniVerse_Implementation_Master_Plan_v1_1.md)
+Python 3.12.7 · FastAPI · Google OR-Tools CP-SAT · `openpyxl` · `httpx`
 
-## Pipeline and Inputs
+**Authoritative References:**
+- **Detailed Backend Architecture:** [`../docs/backend/02_TIMETABLE_ENGINE_AND_SOLVER_ARCHITECTURE.md`](../docs/backend/02_TIMETABLE_ENGINE_AND_SOLVER_ARCHITECTURE.md)
+- **Committee Policy Baseline (`R1`–`R16`, `D1`–`D6`, `CD1`):** [`../docs/timetable-audit-2026-10-20/18-committee-decisions-and-policy-baseline-2026-11-04.md`](../docs/timetable-audit-2026-10-20/18-committee-decisions-and-policy-baseline-2026-11-04.md) & [`16-committee-traceability-2026-11-04.md`](../docs/timetable-audit-2026-10-20/16-committee-traceability-2026-11-04.md)
+- **Platform Master Plan:** [`../docs/implementation/UniVerse_Implementation_Master_Plan_v1_1.md`](../docs/implementation/UniVerse_Implementation_Master_Plan_v1_1.md)
 
-1. **Phase 2a Course Distribution Contract (`distribution.py`):**
-   - `SourceWorkbook` and `DistributionDraft.create(raw)` store the uploaded `.xlsx` bytes and SHA-256 digest immutably and extract cell values, formulas (`data_only=False`), and cached values (`data_only=True`) across columns `A`–`L` from row 6 onward on the `Course Distribution` sheet.
-   - `DistributionDraft.correct(...)` applies audited cell-level corrections (`CellCorrection`, `CorrectionRevision`) with optimistic concurrency (`expected_revision`, raising `StaleRevisionError` on stale writes) and preserves invalidated artifact markers (`invalidated_artifacts`).
-   - `distribution.normalize(draft, ...)` verifies that any uncorrected formula cell in columns `J` or `L` has a cached value, renders an in-memory effective workbook without mutating original source bytes, delegates to `ingest.ingest_bytes(...)`, and attaches `source_contract` metadata (`source_sha256`, `revision`, `invalidated_artifacts`).
-2. **Ingestion (`ingest.py`):**
-   - Reads `Course Distribution`, headers at row 5 and data from row 6.
-   - Groups cohort + course rows into offerings while preserving split/co-teacher arrays (`teachers`) and `B+C` joint sections. Blank faculty remains pending instead of being dropped.
-   - Meeting counts use a positive fixed override, otherwise `ceil(term class total / teaching weeks)`, then per-week hint, then two.
-3. **Solving, Validation & Rendering (`solver.py`, `room_policy.py`, `render.py`):**
-   - `main.py:_run_job` normalizes config, ingests grouped offerings, solves day/period placement in CP-SAT, assigns concrete rooms, validates, and renders `templates/CSE_Routine_TEMPLATE.xlsx`.
-   - Returns main and service rows separately; service rows reserve real faculty/rooms without drawing on the main CSE cohort grid.
+---
 
-For approved committee scheduling rules (`R1`–`R16` and `D1`–`D6`) targeted for Phase 4 CP-SAT integration, see [`../docs/timetable-audit-2026-10-20/18-committee-decisions-and-policy-baseline-2026-11-04.md`](../docs/timetable-audit-2026-10-20/18-committee-decisions-and-policy-baseline-2026-11-04.md) and [`../docs/timetable-audit-2026-10-20/16-committee-traceability-2026-11-04.md`](../docs/timetable-audit-2026-10-20/16-committee-traceability-2026-11-04.md).
+## 1. Module Architecture (`engine/*.py`)
 
-## Existing mandatory checks and preferences
-
-- Place every imported weekly meeting once; reserve all attached teachers and
-  source-backed atomic members of joint sections such as B+C.
-- Respect faculty whole-day exclusions and global day/period blocks. Overlapping
-  usable clock periods are rejected during configuration normalization.
-- Bound simultaneous lab/theory usage and EEE/ECL versus CSE lab usage by pool
-  counts. Concrete allocation checks known capacities and canonical room aliases.
-- An offering normally cannot meet twice in a day. Engine config allows explicit
-  exemptions/global relaxation; relaxed repeats can still be penalized.
-- Default hard adjacency pairs sibling theory and sessional courses using the
-  legacy odd/even code rule. This is not two meetings of one sessional course.
-  Engine `lab_adjacency` can be hard/soft/off; normal DB UI does not expose every
-  engine option.
-- Objective terms favor fewer active section days and avoid the final period;
-  optional same-day repeats and soft adjacency have penalties. A `spread` weight
-  may be stored by the UI but is not currently a load-balancing objective.
-- Validation checks counts, identities, clashes, day/slot restrictions, lab
-  category, eligibility, known capacity and room allocation. Unknown nonblank
-  faculty is fatal; pending faculty is counted separately and is not inherently
-  fatal. Error examples are capped at 50 while counts remain exact.
-
-A feasible time placement does not guarantee successful greedy room assignment.
-Failures produce TBA diagnostics and invalid validation. Per-slot faculty/room
-availability, section weekends/fairness/gaps, employment-category workloads,
-SUST travel preferences, exclusive Physics course-code routing, and the new
-credit/block rules remain missing or partial. See the
-[16-rule matrix](../docs/timetable-audit-2026-10-20/16-committee-traceability-2026-11-04.md).
-Do not describe every result as guaranteed conflict-free or academically approved.
-
-## Renderer and publication boundaries
-
-Conflict reporting must follow confirmed D6. Current `_infeasible_message()` calls nonaccepted solver statuses “No feasible timetable” and suggests relaxing adjacency; that is an implementation gap. Future outcomes must separate proven infeasibility, timeout/budget, unknown, invalid/incomplete input, allocation failure and network/service failure. Do not automatically enable break crossing or weaken a mandatory rule. Authorized traceable configuration changes require validation/generation again.
-
-`render.py` uses `templates/CSE_Routine_TEMPLATE.xlsx` with explicit period
-columns (`col`) and `break_col` (default G). Columns must be unique and may not
-overlap Batch/Section or the break. Cohort capacity is checked against template
-furniture, not fixed at 55 rows. Pending teachers print as TBA with a Sunday
-legend. The template still needs validation for each approved grid revision.
-
-Flutter generation/upload uses a client gate then `publish_routine`; migration
-014 globally replaces current rows atomically. It is not a department merge or
-full historical snapshot store. The RPC checks admin/nonempty input, not an
-independent recomputation of supplied validation. Manual CRUD remains a separate
-write path, and workbook-upload validation is narrower than generator validation.
-
-## API
-
-| Method/path | Contract |
+| Module | Responsibility |
 |---|---|
-| `GET /` | Health/version JSON |
-| `POST /api/timetable/generate` | Multipart required `file`, optional JSON-string `config`, `time_limit_s` default 60; returns job_id |
-| `GET /api/timetable/status/{job_id}` | queued/ingesting/solving/rendering/done/failed, progress, metadata/error |
-| `GET /api/timetable/result/{job_id}` | rows, service_rows, stats, validation, report, has_workbook |
-| `GET /api/timetable/download/{job_id}` | Rendered XLSX bytes |
+| `main.py` | FastAPI v2.0.0 ASGI service, strict `ALLOWED_ORIGINS` CORS, unhandled-500 CORS header preservation, startup orphan-job sweep (`_lifespan`), auth/rate/concurrency guards, and async `_run_job` pipeline worker. |
+| `auth.py` | Supabase GoTrue JWT + `public.profiles.role == 'admin'` verification (`ENGINE_AUTH_MODE=optional|enforced`), 60s verification cache, exact-origin `ALLOWED_ORIGINS` parser, and 2027 opaque `sb_secret_...`/`sb_publishable_...` key compatibility. |
+| `security_guards.py` | Zero-trust OOXML `.xlsx` upload preflight (`validate_xlsx_upload`: `<= 15 MiB` compressed, `<= 100 MiB` uncompressed, `<= 2000` entries, `<= 100` sheets, ZIP-bomb ratio bound, macro/OLE2/ActiveX/encrypted/executable rejection), sliding-window `RateLimiter` (`429` + `Retry-After`), and `ConcurrencyGuard`. |
+| `job_store.py` | Durable PostgreSQL (`public.solver_jobs`) + Supabase Storage (`timetables/solver_jobs/{job_id}.xlsx`) job persistence with bounded in-memory fallback (`_MEMORY_JOBS`, max 12), lightweight status reads (`get_job_status`), heartbeat loop (`15s`), stale-job detection (`45s`), and `mark_orphaned_jobs_on_startup()`. |
+| `domain.py` | Schema-v1 `AcademicCatalog` dataclasses + typed Gate C policy models (`CommitteePolicySnapshot`, `PolicySnapshot`, `FacultyPolicyProfile`, `RoomPolicyProfile`, `CoursePolicyProfile`, `SlotWindow`, `SectionWeekendOverride`, `AdjunctDayBandPolicy`). |
+| `distribution.py` | Immutable SHA-256 `SourceWorkbook` & `DistributionDraft`, audited `CellCorrection` / `CorrectionRevision` overlays, formula vs. cached-value verification on columns `J`/`L`, and persisted-revision replay boundary. |
+| `ingest.py` | Row-5 `Course Distribution` parser, hidden/red-row/strikethrough & non-timetabled project/thesis exclusion, split-teacher collapsing, `B+C` joint-section & co-teacher preservation, credit/session precedence, and `schedule_external_cohorts` handling. |
+| `room_policy.py` | Canonical room alias resolver (`room_key` with cycle detection), unified 5-pool room roles (`general`, `gallery`, `cse_lab`, `ecl_lab`, `physics_lab`, plus `other`), dynamic 3-tier course room-pool classification (`[pool:...]` override, catalog metadata, dynamic heuristics), `theory_slot_mode`, and clock/slot-window overlap helpers. |
+| `preflight.py` | Gate C strictly non-mutating server preflight policy & catalog readiness validator (`validate_policy_readiness`) covering `R1`–`R15` & `CD1`. |
+| `policy_constraints.py` | Full `R1`–`R15` & `D1`–`D6` CP-SAT constraint builder, grid/break topology (`build_grid_topology`), presolve checks, Pigeonhole online lower bound (`compute_theoretical_min_online`), structured `D6` infeasibility diagnostics (`diagnose_infeasibility`), and independent post-solve compliance validator (`validate_policy_compliance`). |
+| `solver.py` | Config/eligibility normalizer, adaptive 2-phase CP-SAT online-minimization solver with live `progress_detail` telemetry, 5-pass greedy concrete room allocator (`_assign_rooms`), deterministic 0-hop/1-hop post-solve online pull-in (`_pull_online_sessions_into_free_daytime_rooms`), and `_validate`. |
+| `render.py` | Dynamic Excel routine renderer cloning `templates/CSE_Routine_TEMPLATE.xlsx` with 3-tier semester label resolution, dynamic period/break columns, uniform single-column Friday `BREAK`, rebuilt `Student Day Off` & `Teacher Day Off` sheets, and legacy scaffolding stripping. |
+| `parse_rendered.py` | Phase 3B strictly non-mutating OOXML XML-direct parser (Leading University 7-day sheets + tabular fallback) with 1:1 `ClockTime` parity and clock-aware Friday Jummah & clash validation. |
+| `legacy_mapping.py` | Read-only quarantine (`quarantine_unapproved`) for legacy rows lacking approved academic catalog mappings. |
 
-The old optional-JSON/fixtures generation contract is obsolete. The filename
-check accepts `.xls`, but openpyxl requires `.xlsx`. Jobs live in process memory,
-with a daemon thread per request, wildcard CORS, no authenticated ownership,
-no bounded admission/eviction and no restart recovery. This needs operational
-hardening before broader use; CORS is not authorization.
+---
 
-## Local run and verification
+## 2. Implemented Scheduling Rules & Solver Guarantees
 
-Use an already approved environment. The following are setup/reference commands,
-not instructions to install dependencies during a documentation-only audit.
-Deployment files request Python 3.12.7; validate the actual interpreter separately.
+- **Unified 5-Pool Rooms, Exclusive Labs & Tri-Semester Isolation:** Separates `general`, `gallery`, `cse_lab`, `ecl_lab` (`R10`), and `physics_lab` (`R11`) with per-room `available_slots`, `booked_slots`, `unavailable_days`, and `calendar_pool` (`all | bi_semester | tri_semester`). Optional `allow_theory_in_cse_labs` enforces strict sessional priority before allowing CSE theory spillover (soft penalty `12`).
+- **Section Calendar, Daily Load Bounds & Gap Integrity (`R1`–`R3`, `D1`):** 2 consecutive weekend days per atomic section (`R1`), batch off-day spread `<= 1` (`R2`), universal internal gap integrity (`R3`, counting blocked/Jummah slots honestly), hard min-2 daily classes via native CP-SAT domain hole `[0, min..cap]` when mathematically reachable, `2–5` target, `6` hard daily cap, and edge-anchored packing.
+- **Faculty Categories, Daily Caps & Hybrid Off-Days (`R4`–`R9`, `D3`, `D4`):** Supports `permanent`, `adjunct`, `contractual`, and `guest` faculty with `0–4` target / `5` hard daily cap, Hybrid `R7` off-day auto-resolution (`declared`, `partial_hybrid`, `solver_resolved`), `R6` adjunct distinct-course day bands, `R4` `external_blocked_slots`, `R5` `available_slots` + `guest_pending_availability_mode` (`strict_whitelist` vs. `open_until_declared`), `R8` `preferred_slots` (`soft`/`strict`) & `avoided_slots`, and `R9` `is_sust_adjunct` compactness.
+- **Credit Counts, Break-Crossing & Dynamic Friday Jummah (`R12`, `R13`, `R15`, `D2`, `D5`):** Lab credits `1.0cr -> 1/wk`, `1.5cr -> 2/wk`, `2.0cr -> 3/wk` (`R12`, opt-in `allow_sessional_across_break` default `false`); low-credit CSE theory controlled by `low_credit_cse_theory_consecutive` + per-course `theory_slot_mode` (`default | consecutive_pair | single_slot`) + committee Machine Learning (`ML`) consecutive-pair exception (`R13`); dynamic `friday_jummah_period` (`1..12` or off) + soft Friday load minimization (`friday_load_penalty_weight`, default `45`).
+- **100% Daytime Exhaustion & Last-Resort Online Minimization:** Labs never enter online periods; Pigeonhole lower bound + adaptive 2-phase lexicographic solve (Phase 1 pure-hard online minimization → Phase 2 warm-started quality polish) + deterministic 0-hop/1-hop post-solve online pull-in.
+- **Course Eligibility & Non-Numeric Cohorts:** Section-scoped eligibility (`preferred_sections`, `section_constraint_mode: none | preferred | required`), dynamic teacher assignment for pending (`TBA`) offerings, and `schedule_external_cohorts` toggle (busy-only vs. physical room scheduling).
+- **Structured `D6` Outcomes:** Never silently relaxes hard rules. Emits explicit `outcome` (`OPTIMAL`, `FEASIBLE`, `INFEASIBLE`, `TIME_LIMIT_EXHAUSTED`, `UNKNOWN`, `INPUT_ERROR`), `proven_infeasible`, structured `conflicts[]` with `suggested_route`, and `soft_metrics`.
+
+---
+
+## 3. HTTP API Contract (`engine/main.py`)
+
+All `/api/timetable/*` routes require `Authorization: Bearer <supabase_access_token>` (`profiles.role == 'admin'` when `ENGINE_AUTH_MODE=enforced`) and exact-origin CORS via `ALLOWED_ORIGINS`.
+
+| Method & Path | Guard / Auth | Contract Summary |
+|---|---|---|
+| `GET /` | Public | Health check: `{"service": "universe-timetable-engine", "version": "2.0.0", "ok": true, "auth_mode": "..."}`. |
+| `POST /api/timetable/parse-rendered-workbook` | Admin JWT + `PARSE_RATE_LIMITER` + `validate_xlsx_upload` | Sync OOXML parser for rendered `.xlsx` files (`file`, optional `config`, `subject_titles`, `validation_policy`). Returns `rows`, `service_rows`, `warnings`, `stats`, `validation`, `detected_format`, `sheet_names`, `detected_periods`, `detected_break`, `detected_semester`, `detected_jummah_period`. |
+| `POST /api/timetable/validate-policy-readiness` | Admin JWT + `PARSE_RATE_LIMITER` | Sync Gate C preflight validator (JSON body). Returns `ok`, `policy_hash`, `allow_sessional_across_break`, `checks`, `blockers`, `warnings`, `summary`, `rule_coverage`. |
+| `POST /api/timetable/generate` | Admin JWT + `GENERATE_RATE_LIMITER` + `validate_xlsx_upload` + `SOLVE_CONCURRENCY_GUARD` | Async solve job submission (`file`, optional `config`, `source_contract`, `time_limit_s` default `600.0` clamped `1.0..1800.0`, optional Gate D scope/revision/policy IDs & `semester_label`). Returns `{"job_id": "<12-hex>"}`. |
+| `GET /api/timetable/jobs` | Admin JWT | Lists recent durable jobs from `public.solver_jobs` (`revision_id`, `scheduling_scope_id`, `limit` `1..100`). |
+| `GET /api/timetable/status/{job_id}` | Admin JWT | Lightweight status (`state`, `progress`, live `progress_detail`, D6 `outcome`/`conflicts`, `workbook_storage_path`, plus `stats`/`validation`/`soft_metrics` on `done`). |
+| `GET /api/timetable/result/{job_id}` | Admin JWT | Full solved result (`rows`, `service_rows`, `stats`, `validation`, `soft_metrics`, `outcome`, `conflicts`, `report`, `source_contract`, `has_workbook`). Returns `409` while running. |
+| `GET /api/timetable/download/{job_id}` | Admin JWT | Streams rendered `.xlsx` binary (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`). |
+
+---
+
+## 4. Runtime Configuration & Render 512 MB Tuning (`render.yaml`)
+
+- **Memory & Concurrency:** `SOLVER_NUM_WORKERS=1`, `SOLVER_WORKERS=1`, `SOLVER_MAX_MEMORY_MB=320`, `SOLVER_LINEARIZATION_LEVEL=0`, `MAX_CONCURRENT_SOLVES=1`, `--workers 1` in `uvicorn` start command.
+- **Auth & CORS:** `ENGINE_AUTH_MODE=enforced` (in live Render env; `optional` fallback in local dev/blueprint), `ALLOWED_ORIGINS` (comma-separated exact origins), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (or `SUPABASE_SECRET_KEY`), `SUPABASE_ANON_KEY` (or `SUPABASE_PUBLISHABLE_KEY`).
+- **Rate Limits & Durability:** `RATE_LIMIT_WINDOW_S=60`, `RATE_LIMIT_GENERATE_MAX=10`, `RATE_LIMIT_PARSE_MAX=30`, `SOLVER_HEARTBEAT_INTERVAL_S=15.0`, `STALE_JOB_TIMEOUT_S=45.0`, `JOB_STORE_TIMEOUT_S=15.0`.
+
+---
+
+## 5. Local Run & Verification
+
+Deployment files target **Python 3.12.7** (`runtime.txt`, `.python-version`, `render.yaml`).
 
 ```powershell
 Set-Location engine
@@ -95,14 +79,5 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
-Android emulator local access uses `http://10.0.2.2:8000`; browser origins and
-physical devices need appropriate separately approved endpoints. Private
-workbooks/profiles are test inputs, not CI fixtures or authorization to publish.
-`tool/cross_semester_rehearsal.py` records source/reconstruction rehearsals;
-observed published meetings are not an approved academic distribution.
-`tools/seed_config.py` rewrites configuration/seed files; do not run for inspection.
-
-Fresh audit checks, 4 November: 210 engine tests passed, one optional full solve
-skipped; 115 Flutter tests passed. No browser build, hosted mutation, deployment
-or end-to-end push verification occurred. Render/Procfile declarations describe
-hosting commands, not verified account linkage, uptime or automatic deployment.
+- **Test Suite (`engine/tests/`):** 36 files (`conftest.py` + 35 `test_*.py` suites) covering domain/catalog parity, distribution contracts, ingest hygiene, 5-pool rooms, `R1`–`R16`/`D1`–`D6` solver rules, daily load bounds, Hybrid `R7`, durable jobs, Phase 3B rendered parser, dynamic Excel rendering, API auth/CORS, security guards, and Spring 2027 / committee PDF test matrices.
+- **Engine Utilities (`engine/tools/`):** `expand_template.py`, `seed_config.py`, `generate_spring_2027_seed.py`, and `make_engine_doc.py`. Never run `seed_config.py` or `generate_spring_2027_seed.py` during read-only inspection (they regenerate seed/config files from local workbooks).

@@ -1,13 +1,13 @@
-# UniVerse — Phase 4A-1 & Phase 5B SQL Promotion Runbook
+# UniVerse — Supabase SQL Promotion & Verification Runbook
 
-> **Governance:** ZERO Supabase CLI is used or required. Every SQL script in this runbook is executed directly in **Supabase Dashboard → SQL Editor**.
-> **Production Protection:** Production (`yxqyrjyzxitrgkhgauli`) is **GATED** behind explicit owner sign-off after Staging (`oqwvxplteqtlrhktsplj`) and the persistent Cloudflare Pages Review URL pass verification.
+> **Governance:** ZERO Supabase CLI is used or required. Every SQL script in this runbook is executed directly by the owner in **Supabase Dashboard → SQL Editor**.
+> **Environment Order:** Always promote and verify on **Staging (`oqwvxplteqtlrhktsplj`)** first, run matching `BEGIN ... ROLLBACK` verification suites in `supabase/tests/`, and obtain explicit owner sign-off before promoting to **Production (`yxqyrjyzxitrgkhgauli`)**.
 
 ---
 
-## 1. Pre-Flight Backup & Row-Count Check (Target Project)
+## 1. Pre-Flight Inspection Snapshot (Run on Target Project First)
 
-Before running any migration in **Supabase Dashboard → SQL Editor**, capture a baseline row-count snapshot and confirm table counts:
+Run [`supabase/diagnostics.sql`](../../supabase/diagnostics.sql) (or the compact summary query below) in **Supabase Dashboard → SQL Editor** to confirm current table count (full repository schema = **`42` `public.*` tables** across **27 migrations**):
 
 ```sql
 select jsonb_pretty(jsonb_build_object(
@@ -31,61 +31,71 @@ select jsonb_pretty(jsonb_build_object(
 
 ---
 
-## 2. Staging Execution (`oqwvxplteqtlrhktsplj`)
+## 2. Canonical Migration Promotion Sequence (`supabase/migrations/`)
 
-`oqwvxplteqtlrhktsplj` already contains `20261022140809_academic_catalog.sql` and `20261106130000_course_distribution_contract.sql` (`37` tables).
+All migrations below are additive and idempotent-safe when applied in chronological order after the reconstructed 18-table baseline (`001`–`016`). Skip any wave already verified live on the target project via `diagnostics.sql`:
 
-1. **Apply Phase 5B RLS & Storage Hardening:**
-   - Open `oqwvxplteqtlrhktsplj` → **SQL Editor**.
-   - Paste and run [`supabase/migrations/20261122160000_phase_5b_rls_and_storage_hardening.sql`](../../supabase/migrations/20261122160000_phase_5b_rls_and_storage_hardening.sql).
-2. **Run Negative & Positive Verification Assertions:**
-   - Paste and run [`supabase/tests/phase_5b_rls_hardening_verification.sql`](../../supabase/tests/phase_5b_rls_hardening_verification.sql).
-   - Confirm `NOTICE: PASS: All Phase 5B negative & positive RLS/Storage assertions succeeded.` (wrapped in `BEGIN ... ROLLBACK`, leaving zero test rows).
-3. **Rollback Reference (if needed):**
-   - [`supabase/reconciliation/rollback_phase_5b_rls_and_storage.sql`](../../supabase/reconciliation/rollback_phase_5b_rls_and_storage.sql).
+### Wave A — Academic Catalog, Track 2 Distribution & Phase 5B Hardening *(Baseline 37 Tables — Promoted on Staging & Production)*
+1. `supabase/migrations/20261022140809_academic_catalog.sql`
+2. `supabase/migrations/20261106130000_course_distribution_contract.sql`
+3. `supabase/migrations/20261122160000_phase_5b_rls_and_storage_hardening.sql`
+   - **Verify (`ROLLBACK`-safe):** `supabase/tests/phase_5b_rls_hardening_verification.sql`
+   - **Rollback:** `supabase/reconciliation/rollback_phase_5b_rls_and_storage.sql`
 
----
+### Wave B — Stage 5A Gate C, Stage 5C Gate D & Security/Storage Parity *(37 → 41 Tables)*
+4. `supabase/migrations/20261127120000_stage_5a_gate_c_catalogs_and_policy.sql` (`catalog_courses`, `section_policies`, `policy_snapshots`, extended faculty/room columns, 3 Gate C RPCs)
+   - **Verify (`ROLLBACK`-safe):** `supabase/tests/stage_5a_gate_c_rls_verification.sql`
+   - **Rollback:** `supabase/reconciliation/rollback_20261127120000_stage_5a_gate_c.sql`
+5. `supabase/migrations/20261127180000_stage_5c_gate_d_durable_jobs_and_archiving_publish.sql` (`solver_jobs`, `routines.teacher_codes text[]`, `routine_versions.snapshot_rows`/`storage_path`/`restored_from_version_id`, 12-param archiving `publish_routine()`, 1-click `restore_routine_version()`)
+   - **Verify (`ROLLBACK`-safe):** `supabase/tests/stage_5c_gate_d_rls_verification.sql`
+   - **Rollback:** `supabase/reconciliation/rollback_20261127180000_stage_5c_gate_d.sql`
+6. `supabase/migrations/20261127220000_supabase_security_and_parity_hardening.sql` (`SET search_path = ''` on `guard_profile_role`/`calculate_is_late`/`match_documents`, `anon` revokes on 13 legacy tables, `TO authenticated` policy scoping, 4-bucket MIME/size parity)
+   - **Verify (`ROLLBACK`-safe):** `supabase/tests/supabase_security_and_parity_verification.sql`
+   - **Rollback:** `supabase/reconciliation/rollback_20261127220000_supabase_security_and_parity.sql`
 
-## 3. Production Execution (`yxqyrjyzxitrgkhgauli` — GATED)
-
-> **GATE:** Execute **ONLY** after:
-> 1. Staging (`oqwvxplteqtlrhktsplj`) passes Phase 5B verification + live Cloudflare Pages Review URL smoke checks.
-> 2. Render FastAPI `ENGINE_AUTH_MODE=enforced` is verified with both Flutter and React Web clients.
-> 3. Explicit Owner Sign-Off is obtained.
-
-Run in exact order in **Production (`yxqyrjyzxitrgkhgauli`) → SQL Editor**:
-
-1. **Step A — Academic Catalog (Track 2 Foundation):**
-   - Run [`supabase/migrations/20261022140809_academic_catalog.sql`](../../supabase/migrations/20261022140809_academic_catalog.sql).
-2. **Step B — Course Distribution Contract (Gates A–B):**
-   - Run [`supabase/migrations/20261106130000_course_distribution_contract.sql`](../../supabase/migrations/20261106130000_course_distribution_contract.sql).
-3. **Step C — Phase 5B RLS & Storage Hardening:**
-   - Run [`supabase/migrations/20261122160000_phase_5b_rls_and_storage_hardening.sql`](../../supabase/migrations/20261122160000_phase_5b_rls_and_storage_hardening.sql).
-4. **Step D — Post-Promotion Verification:**
-   - Run [`supabase/tests/phase_5b_rls_hardening_verification.sql`](../../supabase/tests/phase_5b_rls_hardening_verification.sql) (`ROLLBACK`-safe).
-   - Verify policy inventory and `search_path` hardening:
-     ```sql
-     select proname, prosecdef, proconfig
-     from pg_proc p
-     join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public'
-       and proname in ('my_role', 'is_admin', 'guard_profile_role', 'register_device_token');
-     ```
-   - Verify no `storage_auth_*` wildcard policies remain on `storage.objects`:
-     ```sql
-     select policyname, cmd
-     from pg_policies
-     where schemaname = 'storage' and tablename = 'objects'
-     order by policyname;
-     ```
+### Wave C — Committee Matrix, Eligibility & Dynamic Solver Extensions *(41 → 42 Tables)*
+7. `supabase/migrations/20261201000000_course_eligibility_section_rules.sql` (`preferred_sections text[]`, `section_constraint_mode`)
+   - **Rollback:** `supabase/reconciliation/rollback_20261201000000_course_eligibility_section_rules.sql`
+8. `supabase/migrations/20261202000000_dynamic_friday_jummah_period.sql` (`timetable_settings.friday_jummah_period`)
+   - **Rollback:** `supabase/reconciliation/rollback_20261202000000_dynamic_friday_jummah_period.sql`
+9. `supabase/migrations/20261205000000_course_distribution_board_snapshots.sql` (`public.timetable_distribution_boards` — *note: no rollback script file currently exists; tighten `read_all` RLS to admin-only `TO authenticated` in the next security hardening migration*)
+10. `supabase/migrations/20261206000000_schedule_external_cohorts_setting.sql` (`timetable_settings.schedule_external_cohorts` — *note: no rollback script file currently exists*)
+11. `supabase/migrations/20261212000000_allow_theory_in_cse_labs_setting.sql` (`timetable_settings.allow_theory_in_cse_labs`)
+    - **Rollback:** `supabase/reconciliation/rollback_20261212000000_allow_theory_in_cse_labs_setting.sql`
+12. `supabase/migrations/20261215000000_committee_test_config_enhancements.sql` (faculty `avoided_slots`, `preferred_slots_mode`, `pending_availability_mode`, `'contractual'`; room `booked_slots`, `unavailable_days`, `calendar_pool`; settings `low_credit_cse_theory_consecutive`, `guest_pending_availability_mode`; `catalog_courses.theory_slot_mode`)
+    - **Rollback:** `supabase/reconciliation/rollback_20261215000000_committee_test_config_enhancements.sql`
 
 ---
 
-## 4. Explicit Wave 2 (Phase 4A-2) Scope Boundary
+## 3. Post-Promotion Sanity Checks (SQL Editor)
 
-The following items are **NOT** part of Phase 4A-1 / Phase 5 and remain scheduled for **Wave 2 (Phase 4A-2)**:
-- Persistent database tables/RPCs for Catalog Courses, Batches/Sections, and `PolicySnapshot` (**Gate C**).
-- R1–R16 committee solver math extensions in `engine/solver.py` and Excel rendering changes in `engine/render.py`.
-- Durable database-backed solver job storage replacing in-memory `JOBS` in `engine/main.py` (**Gate D**).
-- Multi-teacher / co-teacher `public.routines` storage (`teacher_codes`) and snapshot-recoverable `publish_routine()` (**Gate D**).
-- Additive FastAPI `.xlsx` parse/validation endpoint for `?tab=upload` (**Phase 3B**).
+1. Confirm all `42` `public.*` tables have `rowsecurity = true`:
+   ```sql
+   select tablename, rowsecurity
+   from pg_tables
+   where schemaname = 'public' and rowsecurity = false;
+   ```
+   *(Expected: `0` rows.)*
+2. Confirm zero `storage_auth_*` wildcard policies remain on `storage.objects`:
+   ```sql
+   select policyname, cmd
+   from pg_policies
+   where schemaname = 'storage' and tablename = 'objects'
+   order by policyname;
+   ```
+3. Confirm all `18` `public.*` functions declare `search_path=""`:
+   ```sql
+   select proname, prosecdef, proconfig
+   from pg_proc p
+   join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public'
+   order by proname;
+   ```
+
+---
+
+## 4. Optional Staging/Local Clean Seed Pipeline (`supabase/seed/`)
+
+**Staging / Local ONLY** (never run against Production without explicit owner approval):
+1. `supabase/seed/reset_and_seed_spring_2027.sql` (non-destructively deactivates stale catalog rows and upserts rooms, faculty, `catalog_courses`, and `timetable_settings`).
+2. `supabase/seed/seed_spring_2027_eligibility_and_matrix.sql` (loads section-scoped eligibility rules, distribution board snapshot, and `section_policies`).

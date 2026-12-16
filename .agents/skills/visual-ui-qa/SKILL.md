@@ -10,7 +10,7 @@ description: Conduct evidence-based visual and usability reviews of UniVerse scr
 - **Evidence-First Protocol:** Reviews MUST be grounded in actual rendered UI evidence — Playwright/Chrome DevTools DOM & screenshot inspection for **React Web (`apps/web/`)**, and widget/golden tests for **Flutter Mobile (`lib/`)**. Never claim visual compliance without inspecting real rendered output across `1440px`, `1024px`, and `390px` viewports (plus `@media print` Landscape A4 on web day sheets).
 - **Client-Specific Aesthetic Grounding (Never Cross-Contaminate):**
   - **React Web (`apps/web/`):** Pair with `react-web-academic-design-system` (**UniVerse Academic Ledger** — X-Grade Carbon Obsidian Dark + Crisp Daylight Light + X-Azure in `tokens.css`; active reference gallery: `docs/screenshots/web_theme_v3_x_obsidian_and_print/`).
-  - **Flutter Mobile (`lib/`, Android & iOS):** Pair with `universe-visual-design-system` (**Obsidian Orbit** — `#0B0C0E`–`#1F2229` dark surfaces, `Color(0x12FFFFFF)` top-lit highlight, `#FF7A00` accent; active golden baselines: `docs/screenshots/phase_3/` and `docs/screenshots/phase_7/`). Legacy Flutter Web (`web/`, `lib/features/admin/`) is frozen.
+  - **Flutter Mobile (`lib/`, Android & iOS):** Pair with `universe-visual-design-system` (**Obsidian Orbit** — `#0B0C0E`–`#1F2229` dark surfaces, `Color(0x12FFFFFF)` top-lit highlight, `#FF7A00` accent; active visual baselines: `docs/screenshots/phase_3/` and historical `docs/screenshots/phase_7/`). Legacy Flutter Web (`web/`, `lib/features/admin/`) is **pruned**.
 
 ## 2. Responsive Viewport & Layout Tier Inspection
 
@@ -24,7 +24,7 @@ QA verification MUST evaluate **content-aware canvas width (`LayoutBuilder`)** a
   - Verify compact rail navigation (`220px`) + single-column bounded workspace (600–860px canvas).
   - Interactive targets MUST meet minimum **40x40 dp** bounds.
 - **Expanded Desktop Tier (`>=1100px` Usable Width):**
-  - Verify persistent left sidebar (`250px`) + multi-column workspace (including 58/42 pre-auth web auth split screen).
+  - Verify persistent left sidebar (`250px` Flutter tablet/wide or `240px <-> 68px` React Web desktop rail) + multi-column workspace (including 58/42 pre-auth split screen).
 - **Timetable Matrix Threshold (>=860px Canvas Width):**
   - Verify `RoutineScreen` defaults to the **Weekly Matrix** ONLY when usable content canvas width is >=860px, correctly defaulting or offering **Day List** on narrower canvas widths.
 
@@ -68,7 +68,7 @@ Every visual QA review output MUST include:
 1. **Scope & Environment:** Evaluated route, viewport width(s), browser/device, role, and test fixtures used.
 2. **Positive Evidence:** Strong architectural or visual elements worth preserving.
 3. **Severity-Ranked Findings:** Location, observed defect, user impact, and recommended technical fix.
-4. **Verified Code / Test Executions:** Results of `flutter analyze --no-pub`, `flutter test`, and visual regression checks.
+4. **Verified Code / Test Executions:** Results of `npm --prefix apps/web run typecheck`, `test`, `build`, `test:e2e` (for React Web) and/or `flutter analyze`, `flutter test --exclude-tags visual_capture` (for Flutter Mobile), plus visual regression checks.
 5. **Acceptance Sign-Off:** Confirmation of WCAG AA compliance, responsive tier adaptation, and state presenter verification.
 
 ## Phase 3.5 mandatory rejection checks

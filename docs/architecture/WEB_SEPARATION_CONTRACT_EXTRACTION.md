@@ -1,5 +1,7 @@
 # UniVerse Web/Mobile Separation — Technical Contract Extraction (Admin-Only React Web v1)
 
+> **Historical Snapshot Notice:** Pre-separation baseline extracted in November 2026 (`feature/admin-web-extension`) before React Web v1, FastAPI JWT/CORS hardening, durable `solver_jobs`, archiving `publish_routine()`, and Flutter Web pruning were implemented. Preserved verbatim for historical traceability — for current live contracts, see [`docs/backend/README.md`](../backend/README.md) (`01`–`05`) and [`WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md`](WEB_ARCHITECTURE_DESIGN_BLUEPRINT.md).
+
 > **Scope & Provenance:** Strictly read-only ground-truth extraction from the `universe_v1` repository working tree (`feature/admin-web-extension`). All secret values, JWTs, API keys, and OAuth client tokens are redacted. Absent files, endpoints, or configs are explicitly marked `NOT FOUND IN REPO`.
 
 ---

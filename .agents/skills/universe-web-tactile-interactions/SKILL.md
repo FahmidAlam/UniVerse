@@ -8,7 +8,7 @@ description: End-to-end dynamic skill for cohesive cross-app micro-interactions,
 ## 1. Activation & Non-Conflicting Boundary
 Load this skill whenever building or modifying:
 - Shared motion & UI primitives (`apps/web/src/shared/motion/tokens.ts`, `apps/web/src/components/ui/`)
-- Theme switching (`apps/web/src/shared/theme/ThemeProvider.tsx`, `apps/web/src/shared/components/ThemeSwitcher.tsx`)
+- Theme switching (`apps/web/src/shared/theme/ThemeProvider.tsx`, `apps/web/src/shared/theme/ThemeSwitcher.tsx`)
 - Navigation shell & global quick-search (`apps/web/src/features/admin/AdminShell.tsx`)
 - Profile page (`apps/web/src/features/admin/pages/AdminProfilePage.tsx`)
 - Bounded numeric settings & active solver feedback (`TimetableSettingsPage.tsx`, `GenerateRoutineTab.tsx`)
@@ -20,7 +20,7 @@ Load this skill whenever building or modifying:
    - Standard animations use **`transform`**, **`opacity`**, and **`clip-path`** (WAAPI View Transitions) ONLY. **Zero `filter: blur(...)` animations** anywhere.
    - **Desktop Sidebar Reflow Exception (`>= 1100px`):** `grid-template-columns: var(--sb-w) minmax(0, 1fr)` (`240px <-> 68px`, `220ms EASE_DRAWER`, click-only, persisted to `localStorage["universe-sidebar-collapsed"]`, `contain: layout style` on main column) so 2D scheduling matrices reclaim real workspace width. Mobile/tablet drawers (`< 1100px`) MUST use pure GPU `transform: translateX(-100% -> 0)`.
 3. **Strict Navigation Semantics (W3C WAI-ARIA APG):**
-   - **In-Page Tab Panels (`AnimatedTabs` with `role="tablist"`, `role="tab"`, `aria-selected`, `ArrowLeft`/`ArrowRight`/`Home`/`End`):** Use ONLY for local in-page panel switches (Landing Convergence & Specimen lenses, Dashboard `By Day | By Batch | By Room`, Users `Directory | Whitelists`, Broadcast `Compose | History`).
+   - **In-Page Tab Panels (`AnimatedTabs` with `role="tablist"`, `role="tab"`, `aria-selected`, `ArrowLeft`/`ArrowRight`/`Home`/`End`):** Use ONLY for local in-page panel switches (Landing Convergence & Specimen lenses, Dashboard `By Day | By Batch | By Section | By Room | By Teacher` & `ScheduleComparisonCard` `Teacher | Section | Room`, Users `Directory | Whitelists`, Broadcast `Compose | History`).
    - **Route / URL Navigation (`<nav aria-label="...">` + React Router `<NavLink>` / `<Link>` with `aria-current="page"`):** Use for Sidebar links, Landing Masthead anchors, and URL-routed operational tabs (`/admin/routine?tab=...`) so native right-click, middle-click, Ctrl/Cmd+click, and browser history work untouched while sharing the exact same crisp `layoutId` active underline/pill.
 4. **Admin Quietness:** Zero decorative idle loops, zero bounce (`easeOutBack`), zero `MetallicButton`, and `0ms` row stagger on dense CRUD tables inside `/admin/*`.
 
@@ -34,6 +34,7 @@ export const SPRING_PRESS  = { type: "spring", stiffness: 500, damping: 32, mass
 export const SPRING_SWAP   = { type: "spring", stiffness: 460, damping: 34, mass: 0.55 } as const;
 export const SPRING_LAYOUT = { type: "spring", stiffness: 380, damping: 34, mass: 0.6 } as const;
 export const SPRING_PANEL  = { type: "spring", stiffness: 420, damping: 40, mass: 0.5 } as const;
+export const SPRING_SNAP   = { type: "spring", stiffness: 500, damping: 40, mass: 0.5 } as const;
 ```
 
 ## 4. Personalized Cross-App Primitives & Features
@@ -53,13 +54,14 @@ export const SPRING_PANEL  = { type: "spring", stiffness: 420, damping: 40, mass
    - `HoldToConfirmButton`: Press-and-hold (`800ms` default) SVG circular progress ring around a Phosphor icon via `requestAnimationFrame` (`strokeDashoffset`, zero layout reflow) for high-stakes actions like atomic `Publish to Active Routine`. Releasing early cancels cleanly with a hint; pressing `Enter` or `Space` (or clicking under `prefers-reduced-motion: reduce`) confirms cleanly without trapping keyboard users, announcing state via `aria-live="polite"`.
    - `ActionSwapCascade` on hover/focus copy triggers (email copy on `/admin/profile`, course codes, teacher acronyms, archive filenames) and `Matrix <-> Compact List` view toggles.
    - Expressive `.icon-action-*` CSS micro-keyframes (`action-send`, `action-copy`, `action-download`, `action-archive`, `action-bell`, `action-settings`) triggered via `.group:hover .icon-action-*` / `.group:focus-visible .icon-action-*` and disabled under `@media (prefers-reduced-motion: reduce)`.
-4. **Tactile `RulerSlider`, `RollingNumber`, `BentoGauge` & `celebrateMilestone` (`inputs_forms.md` + `cards.md` adapted):**
-   - Clean Theme v3 `RulerSlider` (`role="slider"`, tick snapping, momentum disabled under reduced motion, `lib/touch.ts` pointer/selection hygiene) **strictly paired with a synchronized direct `<input type="number">`** so fast desktop keyboard entry is never slowed down. Authorized placements: `GenerateRoutineTab` solver `time_limit_s` (`30–300s`) and `TimetableSettingsPage` bounded slot caps (`max_daily_theory`, `max_daily_total`, `max_weekly_slots`).
+4. **Tactile `RulerSlider`, `DaySlotMatrixPicker`, `RollingNumber`, `BentoGauge` & `celebrateMilestone`:**
+   - Clean Theme v3 `RulerSlider` (`role="slider"`, tick snapping, momentum disabled under reduced motion, `shared/lib/touch.ts` pointer/selection hygiene) **strictly paired with a synchronized direct `<input type="number">`** (or preset buttons) so fast desktop keyboard entry is never slowed down. Authorized placements: `GenerateRoutineTab` solver `time_limit_s` (`60–1200s`, step `30`, default `UI_DEFAULT_SOLVE_TIME_LIMIT_S = 600` with Quick/Balanced/Deep/Extended/Max presets) and bounded numeric weights/caps in `TimetableSettingsPage` / `PolicyStudioStage`.
+   - **`DaySlotMatrixPicker`** (`apps/web/src/features/admin/components/DaySlotMatrixPicker.tsx`): Interactive 7-day × 6/7-period matrix with row/column bulk toggles, disabled day-off cells, Friday Jummah (`JUM`) hard lock, optional `HH:MM–HH:MM` custom time-range entries, and a **Quick Fill** bar (`parseQuickFillSlotTokens` supporting `1,2,4,6,7`, `1.2.3.4`, `P1-P4`). Used across `ManageRoomsPage` (`booked_slots`, `available_slots`) and `ManageFacultyPage` (`external_blocked_slots`, `available_slots`, `preferred_slots`, `avoided_slots`).
    - `RollingNumber` (`@number-flow/react` wrapper with `tabular-nums`, `respectMotionPreference={true}`, and clean `<span>` fallback in jsdom / `prefers-reduced-motion: reduce`) and `BentoGauge` (48-tick radial dial, non-blur luminous underlay, `+6°` hover rev, `RollingNumber` readout).
-   - `celebrateMilestone` (`canvas-confetti` wrapper): strictly gated by `prefers-reduced-motion: reduce` (`disableForReducedMotion: true`), non-DOM guards, and Theme v3 curated particle colors; triggered only on genuine wins (landing playground conflict-free resolution, CP-SAT `20/20` validation pass, routine Publish success).
-5. **Compact Live Solver Indicator (`loaders.md` `IntersectingRings` adapted):**
+   - `celebrateMilestone` (`canvas-confetti` wrapper): strictly gated by `prefers-reduced-motion: reduce` (`disableForReducedMotion: true`), non-DOM guards, and Theme v3 curated particle colors; triggered only on genuine wins (landing playground conflict-free resolution, CP-SAT validation pass, routine Publish success).
+5. **Compact Live Solver Indicator (`IntersectingRings` + `SolverExecutionConduit`):**
    - Rewritten cleanly in `motion/react` (zero `framer-motion`) at a restrained **`28px–32px`** scale colored with `var(--accent-brand)` + `var(--border-strong)`.
-   - Authorized **strictly inside `GenerateRoutineTab`'s active solver status card** while a real FastAPI CP-SAT job is `ingesting` / `solving` / `rendering` alongside honest elapsed time (static ring under `prefers-reduced-motion`). Never use as a generic page loader.
+   - Authorized **strictly inside active solver status cards (`GenerateRoutineTab` / `SolverExecutionConduit`)** while a real FastAPI CP-SAT job is `queued` / `ingesting` / `solving` / `rendering`, paired with elapsed vs. budget pill, 4-stage pipeline, reconnect/`429` status, and live backend `progress_detail` (`daytime_utilization_pct`, `online_current`, `online_floor`). Static ring under `prefers-reduced-motion`. Never use as a generic page loader.
 6. **Global Quick-Jump Search (`/` Shortcut — from `verdara-dashboard-guide.md`):**
    - Pressing `/` outside text inputs in `/admin/*` focuses active page search or opens a clean Radix/`cmdk` workspace quick-jump dialog for routes, rooms, and faculty (`Esc` dismisses and restores focus).
 7. **Touch, Popover, Split-Pane & Forced-Colors Craft (`inputs_forms.md` + `dashboard.md` + `verdara-dashboard-guide.md`):**
