@@ -91,7 +91,10 @@ import {
   inspectValidationCounters,
 } from "@/features/routine/services/validationGate";
 import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
-import { useDistributionDraftStore } from "@/features/routine/store/distributionDraftStore";
+import {
+  hasCommitteeDraftRows,
+  useDistributionDraftStore,
+} from "@/features/routine/store/distributionDraftStore";
 import {
   readSessionJobId,
   useRoutineOperationsStore,
@@ -312,9 +315,10 @@ export function GenerateRoutineTab({
     ],
   );
 
-  const hasCustomDraftRows =
-    draftRows.length > 0 &&
-    !draftRows.every((r) => r.id.startsWith("sample-"));
+  const hasCustomDraftRows = useMemo(
+    () => hasCommitteeDraftRows(draftRows),
+    [draftRows],
+  );
   const usingSavedCourseMatrix = savedMatrixRows.length > 0;
   const effectiveSheetRows = useMemo(
     () =>

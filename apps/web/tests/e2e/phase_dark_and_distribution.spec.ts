@@ -300,17 +300,15 @@ test.describe("UniVerse Academic Ledger v2 — 4-Layer Dual Theme, Dynamic Break
       waitUntil: "networkidle",
     });
     await expect(page.getByTestId("distribution-local-draft-banner")).toBeVisible();
-    await page.getByTestId("dist-generate-cta").click();
-    await expect(page.getByTestId("generate-from-sheet-summary")).toBeVisible();
-    // Untouched sample rows must never reach the solver.
-    await expect(page.getByTestId("run-cpsat-solver-btn")).toBeDisabled();
+    // Untouched sample rows must never reach the solver: blocked here, with a reason.
+    await expect(page.getByTestId("dist-generate-cta")).toBeDisabled();
+    await expect(page.getByTestId("dist-generate-hint")).toContainText("sample rows");
 
     // A committee-edited draft can be solved.
-    await page.goto("/admin/routine?tab=distribution&preview=admin", {
-      waitUntil: "networkidle",
-    });
     await page.getByTestId("dist-add-offering-btn").click();
+    await expect(page.getByTestId("dist-generate-hint")).toHaveCount(0);
     await page.getByTestId("dist-generate-cta").click();
+    await expect(page.getByTestId("generate-from-sheet-summary")).toBeVisible();
     await page.getByTestId("run-cpsat-solver-btn").click();
     await expect(page.getByText("CP-SAT routine generation completed")).toBeVisible();
     expect(capturedMultipartGenerate).toBe(true);
