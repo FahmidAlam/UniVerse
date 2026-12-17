@@ -19,6 +19,8 @@ import { DashboardCommandHero } from "@/features/admin/components/DashboardComma
 import { GovernanceLedgerCard } from "@/features/admin/components/GovernanceLedgerCard";
 import { RoomCoverageRing } from "@/features/admin/components/RoomCoverageRing";
 import { RuleBadge } from "@/components/ui/RuleBadge";
+import { RoomCapacityCard } from "@/features/admin/components/RoomCapacityCard";
+import { RoomUseCard } from "@/features/admin/components/RoomUseCard";
 import { RoutineDistributionExplorer } from "@/features/admin/components/RoutineDistributionExplorer";
 import { ScheduleComparisonCard } from "@/features/admin/components/ScheduleComparisonCard";
 import { ThresholdMeter } from "@/features/admin/components/ThresholdMeter";
@@ -28,15 +30,13 @@ import {
 } from "@/features/admin/services/adminDashboardService";
 import { deriveSchedulingHealth } from "@/features/admin/services/dashboardMetrics";
 import { useAuth } from "@/features/auth/AuthProvider";
-import { probeLiveSchedulingCapabilities } from "@/features/scheduling/services/schedulingCapabilities";
-import type { SchedulingGateState } from "@/features/scheduling/types";
 import { EngineHealthBadge } from "@/shared/components/EngineHealthBadge";
 import { isCoarsePointer } from "@/shared/lib/touch";
 
 export interface AdminDashboardViewProps {
   data?: AdminDashboardCounts;
-  liveGates?: SchedulingGateState | null;
   engineBadge?: ReactNode;
+  roomCapacity?: ReactNode;
   isLoading: boolean;
   isFetching: boolean;
   isError: boolean;
@@ -46,8 +46,8 @@ export interface AdminDashboardViewProps {
 
 export function AdminDashboardView({
   data,
-  liveGates,
   engineBadge,
+  roomCapacity,
   isLoading,
   isFetching,
   isError,
@@ -126,12 +126,12 @@ export function AdminDashboardView({
     );
   }
 
-  const hasEmptyEligibility = data.timetableCourseEligibility === 0;
+  const hasNoAssignments = data.courseAssignments === 0;
   const missingParts: string[] = [];
   if (data.timetableRooms === 0) missingParts.push("0 room pools");
   if (data.timetableFaculty === 0) missingParts.push("0 faculty profiles");
-  if (data.timetableCourseEligibility === 0) {
-    missingParts.push("0 course eligibility links");
+  if (data.courseAssignments === 0) {
+    missingParts.push("0 course assignments");
   }
   const hasMissingBaseline = missingParts.length > 0;
   const tbaCount = data.tbaRoomEntriesCount ?? 0;
@@ -164,7 +164,7 @@ export function AdminDashboardView({
       },
       r7AdvisoryCount: r7Count,
       timetableFacultyCount: data.timetableFaculty,
-      timetableCourseEligibilityCount: data.timetableCourseEligibility,
+      courseAssignmentCount: data.courseAssignments,
     });
 
   return (
@@ -203,7 +203,7 @@ export function AdminDashboardView({
       {hasMissingBaseline && (
         <div
           role="alert"
-          data-testid="empty-eligibility-warning"
+          data-testid="missing-baseline-warning"
           data-tone="conflict"
           className="state-tone-surface flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-card)] border border-[var(--border-subtle)] border-l-[3px] border-l-[var(--sem-conflict-bar)] bg-[var(--sem-conflict-bg)] px-4 py-3 text-[var(--sem-conflict-ink)]"
         >
@@ -215,8 +215,8 @@ export function AdminDashboardView({
             />
             <div>
               <strong className="font-semibold">
-                {hasEmptyEligibility
-                  ? "0 configured eligibility records — routine generation requires baseline setup"
+                {hasNoAssignments
+                  ? "No course assignments yet, so a routine cannot be made"
                   : "Departmental configuration incomplete"}
               </strong>
               <p className="mt-0.5 text-[12.5px]">
@@ -226,12 +226,12 @@ export function AdminDashboardView({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {hasEmptyEligibility && (
+            {hasNoAssignments && (
               <Link
-                to="/admin/timetable/course-eligibility"
+                to="/admin/timetable/course-assignments"
                 className="btn-secondary group !h-[34px] !px-3 !text-[12px] no-underline"
               >
-                <span>Configure Eligibility</span>
+                <span>Open Course Assignments</span>
                 <ArrowRight
                   size={13}
                   aria-hidden="true"
@@ -331,7 +331,7 @@ export function AdminDashboardView({
             </h2>
             <p className="mt-1 text-[13px] text-[var(--ink-secondary)]">
               Seed campus rooms and faculty off-day policies first, then review
-              course eligibility prior to running schedule generation.
+              course assignments before making the routine.
             </p>
           </div>
           <Link
@@ -348,7 +348,7 @@ export function AdminDashboardView({
         {/* Left Primary Column (7 cols) */}
         <div className="flex min-w-0 flex-col gap-5 min-[1120px]:col-span-7">
           <RoutineDistributionExplorer data={data} />
-          <ConfiguredInputsPipeline data={data} liveGates={liveGates} />
+          <ConfiguredInputsPipeline data={data} />
         </div>
 
         {/* Right Secondary Column (5 cols) */}
@@ -383,7 +383,7 @@ export function AdminDashboardView({
                     </>
                   }
                   tone={presentCategoriesCount === 4 ? "lab" : "brand"}
-                  helperText="Presence across rooms, faculty, eligibility & active routine"
+                  helperText="Presence across rooms, faculty, course assignments & active routine"
                 />
 
                 <ThresholdMeter
@@ -440,9 +440,13 @@ export function AdminDashboardView({
             </MagicCard>
           </section>
 
-          <GovernanceLedgerCard data={data} liveGates={liveGates} />
+          <GovernanceLedgerCard data={data} />
         </div>
       </div>
+
+      {roomCapacity}
+
+      <RoomUseCard use={data.roomUse ?? null} />
 
       {/* Full-Width Side-by-Side Visual Comparison Studio */}
       <ScheduleComparisonCard data={data} />
@@ -456,13 +460,6 @@ export function AdminDashboardPage() {
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: ["admin-dashboard-counts", isDevPreview],
     queryFn: () => fetchAdminDashboardCounts(isDevPreview),
-    retry: false,
-  });
-
-  const liveGatesQuery = useQuery({
-    queryKey: ["scheduling-live-gates", isDevPreview],
-    queryFn: () => probeLiveSchedulingCapabilities(isDevPreview),
-    staleTime: 60_000,
     retry: false,
   });
 
@@ -482,8 +479,8 @@ export function AdminDashboardPage() {
   return (
     <AdminDashboardView
       data={data}
-      liveGates={liveGatesQuery.data}
       engineBadge={<EngineHealthBadge />}
+      roomCapacity={<RoomCapacityCard isDevPreview={isDevPreview} />}
       isLoading={isLoading}
       isFetching={isFetching}
       isError={isError}

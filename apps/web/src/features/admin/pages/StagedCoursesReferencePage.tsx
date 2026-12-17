@@ -6,8 +6,8 @@ import {
   MagnifyingGlass,
   PencilSimple,
   Plus,
-  Sparkle,
   Trash,
+  X,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
@@ -25,6 +25,7 @@ import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Badge } from "@/components/ui/Badge";
 import { RuleBadge } from "@/components/ui/RuleBadge";
 import { Button } from "@/components/ui/Button";
+import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
   DataLedgerTable,
@@ -35,25 +36,62 @@ import {
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
+import { useNewFromUrl, useOpenFromUrl } from "@/core/hooks/useOpenFromUrl";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
+import { normalizeCourseCode } from "@/core/utils/courseCode";
+import {
+  describeWeeklyClasses,
+  MAX_CLASSES_PER_WEEK,
+  weeklyClassesOf,
+} from "@/core/utils/classesPerWeek";
+import { isSpecialBatch } from "@/core/utils/specialCourses";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
+import {
+  placedAt,
+  SpecialCoursePlacement,
+} from "@/features/admin/components/SpecialCoursePlacement";
+import { fetchTimetableSettings } from "@/features/admin/services/settingsService";
 import {
   bulkSetCatalogCoursesActive,
   createCatalogCourse,
   deleteCatalogCourses,
   fetchCatalogCourses,
-  seedCoursesFromActiveRoutine,
   updateCatalogCourse,
   type CatalogCourseRecord,
-  type CourseTheorySlotMode,
+  type CourseLabLayout,
 } from "@/features/admin/services/coursesService";
 import { INSTITUTIONAL_DEPARTMENTS } from "@/features/admin/services/facultyService";
+import { fetchRooms } from "@/features/admin/services/roomsService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { fetchRoutines } from "@/features/routine/services/routineService";
-import { recommendedWeeklySessionsForCourse } from "@/features/routine/services/workbookCourseScanner";
+import { isLabCourseCode } from "@/features/routine/services/distributionXlsxBuilder";
 import { cn } from "@/lib/utils";
+import {
+  COMMITTEE_RULES_LOCKED_REASON,
+  useCommitteeRulesSchema,
+} from "@/services/committeeRulesSchema";
 
-type CourseFilter = "all" | "theory" | "lab" | "service" | "physics_lab" | "inactive";
+type CourseFilter =
+  | "all"
+  | "theory"
+  | "lab"
+  | "service"
+  | "physics_lab"
+  | "special"
+  | "inactive";
+
+const codeOf = (c: CatalogCourseRecord) => c.code;
+
+const LAB_LAYOUTS: ReadonlyArray<{ value: CourseLabLayout; label: string }> = [
+  { value: "inherit", label: "Follow Policy" },
+  { value: "one_beside_one_other_day", label: "1 Beside + 1 Other Day" },
+  { value: "off", label: "No Rule" },
+];
+
+const THEORY_MODES = [
+  { value: "default", label: "Off" },
+  { value: "consecutive_pair", label: "2 in a Row" },
+] as const;
 
 const courseFormSchema = z.object({
   code: z.string().trim().min(2, "Course code is required.").max(30),
@@ -78,10 +116,13 @@ const courseFormSchema = z.object({
     .refine(
       (v) =>
         v === "" ||
-        (/^\d+$/.test(v) && Number.parseInt(v, 10) >= 1 && Number.parseInt(v, 10) <= 14),
-      "Weekly sessions must be 1–14 or blank.",
+        (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= MAX_CLASSES_PER_WEEK),
+      `Classes per week must be 1–${MAX_CLASSES_PER_WEEK}, or blank.`,
     ),
-  theory_slot_mode: z.enum(["default", "consecutive_pair", "single_slot"]),
+  theory_slot_mode: z.enum(["default", "consecutive_pair"]),
+  fixed_rooms: z.array(z.string()).max(20),
+  lab_layout: z.enum(["inherit", "off", "one_beside_one_other_day"]),
+  is_special: z.boolean(),
   is_active: z.boolean(),
   notes: z.string().trim().max(400).optional(),
 });
@@ -100,6 +141,9 @@ function toFormValues(course: CatalogCourseRecord | null): CourseFormValues {
       is_physics_lab: false,
       default_weekly_sessions: "",
       theory_slot_mode: "default",
+      fixed_rooms: [],
+      lab_layout: "inherit",
+      is_special: false,
       is_active: true,
       notes: "",
     };
@@ -115,8 +159,15 @@ function toFormValues(course: CatalogCourseRecord | null): CourseFormValues {
     default_weekly_sessions:
       course.default_weekly_sessions !== null
         ? String(course.default_weekly_sessions)
-        : "",
-    theory_slot_mode: course.theory_slot_mode ?? "default",
+        : // An older way to say one class a week.
+          course.theory_slot_mode === "single_slot"
+          ? "1"
+          : "",
+    theory_slot_mode:
+      course.theory_slot_mode === "consecutive_pair" ? "consecutive_pair" : "default",
+    fixed_rooms: [...(course.fixed_rooms ?? [])],
+    lab_layout: course.lab_layout ?? "inherit",
+    is_special: Boolean(course.is_special),
     is_active: course.is_active,
     notes: course.notes ?? "",
   };
@@ -147,6 +198,24 @@ export function ManageCoursesPage() {
     retry: false,
   });
 
+  const settingsQuery = useQuery({
+    queryKey: ["admin-timetable-settings", isDevPreview],
+    queryFn: () => fetchTimetableSettings(isDevPreview),
+    retry: false,
+  });
+
+  const rulesLive = useCommitteeRulesSchema(isDevPreview) ?? false;
+  const roomsQuery = useQuery({
+    queryKey: ["admin-timetable-rooms", isDevPreview],
+    queryFn: () => fetchRooms(isDevPreview),
+    enabled: selectedId !== null,
+    retry: false,
+  });
+  const activeRoomNames = useMemo(
+    () => (roomsQuery.data ?? []).filter((r) => r.is_active).map((r) => r.name),
+    [roomsQuery.data],
+  );
+
   const isLiveCatalog = catalogQuery.data?.live ?? false;
   const courses = useMemo(
     () => catalogQuery.data?.courses ?? [],
@@ -172,23 +241,36 @@ export function ManageCoursesPage() {
     watch,
     handleSubmit,
     reset,
+    setValue,
     formState: { errors, isDirty },
   } = form;
 
   const watchedClassType = watch("class_type");
   const watchedCredit = watch("credit");
-  const watchedCode = watch("code");
-  const watchedTitle = watch("title");
-  const watchedDeptCode = watch("dept_code");
+  const watchedSessions = watch("default_weekly_sessions");
   const watchedTheoryMode = watch("theory_slot_mode");
-  const autoWeeklySessions = recommendedWeeklySessionsForCourse({
-    credit: Number.parseFloat(watchedCredit),
-    classType: watchedClassType,
-    code: watchedCode,
-    title: watchedTitle,
-    deptCode: watchedDeptCode,
-    theorySlotMode: watchedTheoryMode,
-  });
+  const watchedSpecial = watch("is_special");
+  const classesTable = settingsQuery.data?.classes_per_week;
+  const weeklyText = describeWeeklyClasses(
+    weeklyClassesOf(
+      {
+        credit: Number.parseFloat(watchedCredit) || null,
+        class_type: watchedClassType,
+        default_weekly_sessions: Number.parseInt(watchedSessions, 10) || null,
+        theory_slot_mode: watchedTheoryMode,
+      },
+      classesTable,
+    ),
+  );
+  const placedByCode = useMemo(() => {
+    const found = new Map<string, string[]>();
+    for (const r of routinesQuery.data ?? []) {
+      if (!isSpecialBatch(r.batch)) continue;
+      const code = normalizeCourseCode(r.subject_code);
+      found.set(code, [...(found.get(code) ?? []), placedAt(r)]);
+    }
+    return found;
+  }, [routinesQuery.data]);
 
   const openInspector = (target: string | "new" | null) => {
     if (isDirty && target !== selectedId) {
@@ -203,6 +285,29 @@ export function ManageCoursesPage() {
       reset(toFormValues(rec));
     }
   };
+
+  useOpenFromUrl(courses, codeOf, (c) => openInspector(c.id));
+  useNewFromUrl(
+    catalogQuery.isSuccess && isLiveCatalog,
+    courses,
+    codeOf,
+    (c) => openInspector(c.id),
+    (params) => {
+      const code = normalizeCourseCode(params.get("new"));
+      const title = params.get("title")?.trim() ?? "";
+      const credit = params.get("credit")?.trim() ?? "";
+      const isLab = isLabCourseCode(code, title, Number.parseFloat(credit) || null);
+      const fill = { shouldDirty: true } as const;
+      setSelectedId("new");
+      reset(toFormValues(null));
+      setValue("code", code, fill);
+      setValue("title", title, fill);
+      setValue("credit", credit, fill);
+      setValue("dept_code", params.get("dept")?.trim() || code.split("-")[0] || "CSE", fill);
+      setValue("class_type", isLab ? "lab" : "theory", fill);
+      setValue("is_special", params.get("special") === "1", fill);
+    },
+  );
 
   useWorkspaceShortcuts({
     searchInputRef,
@@ -233,8 +338,11 @@ export function ManageCoursesPage() {
           : null,
         theory_slot_mode:
           values.class_type === "theory"
-            ? (values.theory_slot_mode as CourseTheorySlotMode)
+            ? values.theory_slot_mode
             : ("default" as const),
+        is_special: values.is_special,
+        fixed_rooms: values.fixed_rooms,
+        lab_layout: values.lab_layout,
         is_active: values.is_active,
         notes: values.notes ?? null,
       };
@@ -270,32 +378,6 @@ export function ManageCoursesPage() {
     onError: (err) => {
       toast.error("Could not save course", {
         description: err instanceof Error ? err.message : "Database write failed.",
-      });
-    },
-  });
-
-  const seedMutation = useMutation({
-    mutationFn: async () => {
-      const routines = routinesQuery.data ?? (await fetchRoutines(isDevPreview));
-      return seedCoursesFromActiveRoutine(routines, courses, isDevPreview);
-    },
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["admin-catalog-courses"] });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-engine-baseline-config"],
-      });
-      void queryClient.invalidateQueries({ queryKey: ["admin-dynamic-courses"] });
-      if (res.insertedCount === 0) {
-        toast.info("All active routine courses are already in the catalog", {
-          description: `${res.skippedCount} existing course(s) preserved.`,
-        });
-      } else {
-        toast.success(`Imported ${res.insertedCount} course(s) from active routine`);
-      }
-    },
-    onError: (err) => {
-      toast.error("Could not seed courses from active routine", {
-        description: err instanceof Error ? err.message : "Import failed.",
       });
     },
   });
@@ -349,6 +431,7 @@ export function ManageCoursesPage() {
       lab: courses.filter((c) => c.class_type === "lab").length,
       service: courses.filter((c) => c.is_service).length,
       physics_lab: courses.filter((c) => c.is_physics_lab).length,
+      special: courses.filter((c) => c.is_special).length,
       inactive: courses.filter((c) => !c.is_active).length,
     }),
     [courses],
@@ -361,6 +444,7 @@ export function ManageCoursesPage() {
       if (filter === "lab" && c.class_type !== "lab") return false;
       if (filter === "service" && !c.is_service) return false;
       if (filter === "physics_lab" && !c.is_physics_lab) return false;
+      if (filter === "special" && !c.is_special) return false;
       if (filter === "inactive" && c.is_active) return false;
       if (!q) return true;
       return (
@@ -399,6 +483,11 @@ export function ManageCoursesPage() {
               Physics Lab Bound
             </span>
           )}
+          {(c.fixed_rooms ?? []).length > 0 && (
+            <span className="font-mono-tabular block text-[11px] font-medium text-[var(--ink-secondary)]">
+              Only in {(c.fixed_rooms ?? []).join(", ")}
+            </span>
+          )}
         </div>
       ),
     },
@@ -433,16 +522,11 @@ export function ManageCoursesPage() {
               Service
             </Badge>
           )}
+          {c.is_special && <Badge mono>Special</Badge>}
           {c.class_type === "theory" &&
             c.theory_slot_mode === "consecutive_pair" && (
               <Badge tone="joint" mono>
-                2-Slot Block
-              </Badge>
-            )}
-          {c.class_type === "theory" &&
-            c.theory_slot_mode === "single_slot" && (
-              <Badge tone="neutral" mono>
-                1-Slot/Class
+                2 in a Row
               </Badge>
             )}
         </div>
@@ -450,21 +534,34 @@ export function ManageCoursesPage() {
     },
     {
       id: "default_weekly_sessions",
-      header: "Sessions/Wk",
+      header: "Classes/Wk",
       align: "right",
-      accessor: (c) => c.default_weekly_sessions ?? 0,
-      cell: (c) => (
-        <span className="font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
-          {c.default_weekly_sessions ?? "Auto"}
-        </span>
-      ),
+      accessor: (c) => (c.is_special ? 0 : weeklyClassesOf(c, classesTable).count),
+      cell: (c) => {
+        if (c.is_special) return <span className="text-[var(--ink-muted)]">–</span>;
+        const weekly = weeklyClassesOf(c, classesTable);
+        return (
+          <span
+            title={describeWeeklyClasses(weekly)}
+            className="font-mono-tabular whitespace-nowrap text-[12px] text-[var(--ink-secondary)]"
+          >
+            {weekly.count}
+            {weekly.from === "course" && " · set here"}
+            {weekly.from === "missing" && " · not in Settings"}
+          </span>
+        );
+      },
     },
     {
       id: "is_active",
       header: "Status",
       accessor: (c) => (c.is_active ? "Active" : "Inactive"),
       cell: (c) =>
-        c.is_active ? (
+        c.is_active && c.is_special ? (
+          <span className="font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
+            {placedByCode.get(normalizeCourseCode(c.code))?.join("; ") ?? "Not placed"}
+          </span>
+        ) : c.is_active ? (
           <span className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
             —
           </span>
@@ -742,22 +839,10 @@ export function ManageCoursesPage() {
     <div className="flex flex-col gap-5" data-testid="live-catalog-courses-page">
       <AdminPageHeader
         title="Courses Catalog"
-        subtitle="Manage institutional course credits, theory and lab formats, service tags, and weekly session defaults."
+        subtitle="Code, title, credit, type and room rules of every course. Every other page reads them from here."
         count={courses.length}
         countLabel="courses"
         actions={
-          <>
-            <Button
-              variant="secondary"
-              size="md"
-              data-testid="seed-courses-from-routine-btn"
-              loading={seedMutation.isPending}
-              loadingText="Importing..."
-              onClick={() => seedMutation.mutate()}
-            >
-              <Sparkle size={15} aria-hidden="true" />
-              <span>Seed from Active Routine</span>
-            </Button>
             <Button
               variant="primary"
               size="md"
@@ -767,7 +852,6 @@ export function ManageCoursesPage() {
               <Plus size={15} aria-hidden="true" />
               <span>Add Course</span>
             </Button>
-          </>
         }
       />
 
@@ -802,6 +886,7 @@ export function ManageCoursesPage() {
               { value: "lab", label: `Lab (${filterCounts.lab})` },
               { value: "service", label: `Service (${filterCounts.service})` },
               { value: "physics_lab", label: `Physics Lab (${filterCounts.physics_lab})` },
+              { value: "special", label: `Special (${filterCounts.special})` },
               { value: "inactive", label: `Inactive (${filterCounts.inactive})` },
             ]}
           />
@@ -824,9 +909,9 @@ export function ManageCoursesPage() {
             <LedgerEmptyState
               icon={<BookOpen size={20} aria-hidden="true" />}
               title="No courses in canonical catalog yet"
-              description="Add courses directly or seed unique courses from the currently published routine."
-              actionLabel="Seed from Active Routine"
-              onAction={() => seedMutation.mutate()}
+              description="Add a course here, or import a distribution file in Course Assignments and add the courses it lists."
+              actionLabel="Add Course"
+              onAction={() => openInspector("new")}
             />
           ) : filteredLive.length === 0 ? (
             <LedgerFilterEmpty
@@ -977,21 +1062,32 @@ export function ManageCoursesPage() {
                   htmlFor="course-sessions"
                   className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
-                  Weekly Sessions
+                  Classes per Week <RuleBadge rule="CRS-08" />
                 </label>
                 <input
                   id="course-sessions"
                   type="number"
                   min="1"
-                  max="14"
-                  placeholder={
-                    autoWeeklySessions !== null
-                      ? `Auto (${autoWeeklySessions}/wk)`
-                      : "Auto"
-                  }
+                  max={MAX_CLASSES_PER_WEEK}
+                  placeholder="From Settings"
+                  disabled={watchedSpecial || watchedTheoryMode === "consecutive_pair"}
                   {...register("default_weekly_sessions")}
-                  className="font-mono-tabular h-[40px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] focus:border-[var(--accent-brand)]"
+                  className="font-mono-tabular h-[40px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] focus:border-[var(--accent-brand)] disabled:opacity-60"
                 />
+                {errors.default_weekly_sessions ? (
+                  <p className="text-[12px] text-[var(--sem-conflict-ink)]">
+                    {errors.default_weekly_sessions.message}
+                  </p>
+                ) : (
+                  !watchedSpecial && (
+                    <p
+                      data-testid="course-weekly-classes"
+                      className="text-[11.5px] text-[var(--ink-muted)]"
+                    >
+                      {weeklyText}
+                    </p>
+                  )
+                )}
               </div>
             </div>
 
@@ -1031,6 +1127,34 @@ export function ManageCoursesPage() {
 
             <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5">
               <label
+                htmlFor="course-is-special"
+                className="flex cursor-pointer items-center justify-between gap-3 py-3 text-[13px]"
+              >
+                <div>
+                  <div className="font-medium text-[var(--ink-primary)]">
+                    Special Course <RuleBadge rule="CRS-09" />
+                  </div>
+                  <div className="text-[11.5px] text-[var(--ink-muted)]">
+                    {rulesLive
+                      ? "Such as ACM. It has no batch, the solver never places it, and it counts in nothing until you place it yourself."
+                      : COMMITTEE_RULES_LOCKED_REASON}
+                  </div>
+                </div>
+                <Controller
+                  name="is_special"
+                  control={control}
+                  render={({ field }) => (
+                    <Switch
+                      id="course-is-special"
+                      checked={field.value}
+                      disabled={!rulesLive}
+                      onCheckedChange={field.onChange}
+                    />
+                  )}
+                />
+              </label>
+
+              <label
                 htmlFor="course-is-service"
                 className="flex cursor-pointer items-center justify-between gap-3 py-3 text-[13px]"
               >
@@ -1055,56 +1179,139 @@ export function ManageCoursesPage() {
                 />
               </label>
 
-              {watchedClassType === "theory" && (
+              {watchedClassType === "theory" && !watchedSpecial && (
                 <div className="flex flex-col gap-2 py-3">
                   <div>
                     <div className="text-[13px] font-medium text-[var(--ink-primary)]">
-                      Theory Consecutive-Slot Pattern{" "}
+                      Two Classes in a Row{" "}
                       <RuleBadge rule="CRS-02" />
                     </div>
                     <div className="text-[11.5px] text-[var(--ink-muted)]">
-                      Override the term default for this course (e.g., mark a
-                      2-credit course like ML as 2 consecutive slots in the same
-                      room while other 2-credit courses run 1 slot per class).
+                      Both classes of the week back to back in one room, such as Machine
+                      Learning. Off means they meet on different days.
                     </div>
                   </div>
                   <Controller
                     name="theory_slot_mode"
                     control={control}
                     render={({ field }) => (
-                      <div
-                        role="group"
-                        aria-label="Theory consecutive-slot pattern"
-                        className="grid grid-cols-1 gap-1 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-0.5 sm:grid-cols-3"
-                      >
-                        {(
-                          [
-                            { id: "default", label: "Term Default" },
-                            { id: "consecutive_pair", label: "2 Consecutive Slots" },
-                            { id: "single_slot", label: "1 Slot / Class" },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            data-testid={`course-theory-mode-${opt.id}`}
-                            aria-pressed={field.value === opt.id}
-                            onClick={() => field.onChange(opt.id)}
-                            className={cn(
-                              "h-[30px] rounded-[4px] px-2 text-[11.5px] font-medium transition-colors",
-                              field.value === opt.id
-                                ? "bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
-                            )}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
+                      <ChoiceGroup
+                        ariaLabel="Two classes in a row"
+                        testId="course-theory-mode"
+                        value={field.value}
+                        choices={THEORY_MODES}
+                        onChange={(next) => {
+                          field.onChange(next);
+                          // Two in a row is two a week, so a separate number would contradict it.
+                          if (next === "consecutive_pair") {
+                            setValue("default_weekly_sessions", "", { shouldDirty: true });
+                          }
+                        }}
+                      />
                     )}
                   />
                 </div>
               )}
+
+              {watchedClassType === "theory" &&
+                watchedTheoryMode === "consecutive_pair" && (
+                  <div className="flex flex-col gap-2 py-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                        Its Lab Classes <RuleBadge rule="CRS-07" />
+                      </div>
+                      <div className="text-[11.5px] text-[var(--ink-muted)]">
+                        {rulesLive
+                          ? "One lab class right beside this double class, and the other on another day."
+                          : COMMITTEE_RULES_LOCKED_REASON}
+                      </div>
+                    </div>
+                    <Controller
+                      name="lab_layout"
+                      control={control}
+                      render={({ field }) => (
+                        <ChoiceGroup
+                          ariaLabel="Placement of the lab classes"
+                          testId="course-lab-layout"
+                          value={field.value}
+                          choices={LAB_LAYOUTS}
+                          onChange={field.onChange}
+                          disabled={!rulesLive}
+                        />
+                      )}
+                    />
+                  </div>
+                )}
+
+              <div className="flex flex-col gap-2 py-3">
+                <div>
+                  <label
+                    htmlFor="course-fixed-room"
+                    className="text-[13px] font-medium text-[var(--ink-primary)]"
+                  >
+                    Fixed Rooms <RuleBadge rule="RM-09" />
+                  </label>
+                  <div className="text-[11.5px] text-[var(--ink-muted)]">
+                    {rulesLive
+                      ? "Optional. This course then uses only these rooms. Leave empty for the normal room rules."
+                      : COMMITTEE_RULES_LOCKED_REASON}
+                  </div>
+                </div>
+                <Controller
+                  name="fixed_rooms"
+                  control={control}
+                  render={({ field }) => (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {field.value.map((room) => (
+                        <span
+                          key={room}
+                          className="font-mono-tabular inline-flex h-[30px] items-center gap-1.5 rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-elevated)] pl-2.5 pr-1 text-[12px]"
+                        >
+                          {room}
+                          {roomsQuery.isSuccess && !activeRoomNames.includes(room) && (
+                            <span className="text-[var(--sem-conflict-ink)]">
+                              not active
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`Remove ${room}`}
+                            disabled={!rulesLive}
+                            onClick={() =>
+                              field.onChange(field.value.filter((r) => r !== room))
+                            }
+                            className="flex h-5 w-5 items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--sem-conflict-ink)]"
+                          >
+                            <X size={11} aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                      <select
+                        id="course-fixed-room"
+                        value=""
+                        disabled={!rulesLive || roomsQuery.isLoading}
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            field.onChange([...field.value, e.target.value]);
+                          }
+                        }}
+                        className="font-mono-tabular h-[34px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] focus:border-[var(--accent-brand)] disabled:opacity-60"
+                      >
+                        <option value="">
+                          {roomsQuery.isError ? "Rooms could not be loaded" : "Add a room"}
+                        </option>
+                        {activeRoomNames
+                          .filter((name) => !field.value.includes(name))
+                          .map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+                />
+              </div>
 
               {watchedClassType === "lab" && (
                 <label
@@ -1173,6 +1380,14 @@ export function ManageCoursesPage() {
                 className="rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-2.5 text-[12.5px] focus:border-[var(--accent-brand)]"
               />
             </div>
+
+            {selectedCourse?.is_special && rulesLive && (
+              <SpecialCoursePlacement
+                key={selectedCourse.id}
+                course={selectedCourse}
+                isDevPreview={isDevPreview}
+              />
+            )}
 
             <StickyDirtyBar
               docked

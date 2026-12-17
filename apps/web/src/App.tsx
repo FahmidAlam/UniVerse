@@ -10,13 +10,11 @@ import {
 } from "react-router-dom";
 import { Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/Tooltip";
-import { CAPABILITY_REGISTRY } from "@/core/capabilities";
 import { AdminShell } from "@/features/admin/AdminShell";
 import { AdminDashboardPage } from "@/features/admin/pages/AdminDashboardPage";
 import { AdminProfilePage } from "@/features/admin/pages/AdminProfilePage";
-import { AdminRouteStubPage } from "@/features/admin/pages/AdminRouteStubPage";
 import { CampusBroadcastPage } from "@/features/admin/pages/CampusBroadcastPage";
-import { ManageCourseEligibilityPage } from "@/features/admin/pages/ManageCourseEligibilityPage";
+import { ManageCourseAssignmentsPage } from "@/features/admin/pages/ManageCourseAssignmentsPage";
 import { ManageFacultyPage } from "@/features/admin/pages/ManageFacultyPage";
 import { ManageResourcesPage } from "@/features/admin/pages/ManageResourcesPage";
 import { ManageRoomsPage } from "@/features/admin/pages/ManageRoomsPage";
@@ -26,7 +24,7 @@ import { StagedCoursesReferencePage } from "@/features/admin/pages/StagedCourses
 import { TimetableSettingsPage } from "@/features/admin/pages/TimetableSettingsPage";
 import { AdminRoutinePage } from "@/features/routine/pages/AdminRoutinePage";
 import { TimetableGridPage } from "@/features/routine/pages/TimetableGridPage";
-import { SchedulingWorkbenchPage } from "@/features/scheduling/pages/SchedulingWorkbenchPage";
+import { CommitteeRulesPage } from "@/features/scheduling/pages/CommitteeRulesPage";
 import { AuthProvider, useAuth } from "@/features/auth/AuthProvider";
 import { PublicAuthLayout } from "@/features/auth/PublicAuthLayout";
 import { AccessRequiredPage } from "@/features/auth/pages/AccessRequiredPage";
@@ -104,26 +102,19 @@ function PublicRouteGuard() {
   return <PublicAuthLayout />;
 }
 
-const LIVE_CAPABILITY_PATHS = new Set([
-  "/admin/dashboard",
-  "/admin/routine",
-  "/admin/timetable/grid",
-  "/admin/scheduling",
-  "/admin/timetable/courses",
-  "/admin/timetable/batches",
-  "/admin/timetable/rooms",
-  "/admin/timetable/faculty",
-  "/admin/timetable/course-eligibility",
-  "/admin/timetable/settings",
-  "/admin/users",
-  "/admin/broadcast",
-  "/admin/resources",
-  "/admin/profile",
-]);
+/** Where the former Workbench stages went. `policy` is the Committee Rules page itself. */
+const FORMER_STAGES: Record<string, string> = {
+  distribution: "/admin/timetable/course-assignments",
+  readiness: "/admin/routine?tab=generate",
+  generate: "/admin/routine?tab=generate",
+  review: "/admin/routine?tab=manage",
+};
 
-const STUB_CAPABILITIES = CAPABILITY_REGISTRY.filter(
-  (cap) => !LIVE_CAPABILITY_PATHS.has(cap.path),
-);
+export function CommitteeRulesRoute() {
+  const stage = new URLSearchParams(useLocation().search).get("stage");
+  const moved = stage ? FORMER_STAGES[stage] : undefined;
+  return moved ? <Navigate to={moved} replace /> : <CommitteeRulesPage />;
+}
 
 function ThemedToaster() {
   const { resolvedTheme } = useTheme();
@@ -192,7 +183,7 @@ export function App() {
                     />
                     <Route
                       path="scheduling"
-                      element={<SchedulingWorkbenchPage />}
+                      element={<CommitteeRulesRoute />}
                     />
                     <Route
                       path="timetable/courses"
@@ -211,17 +202,8 @@ export function App() {
                       element={<ManageFacultyPage />}
                     />
                     <Route
-                      path="timetable/course-eligibility"
-                      element={<ManageCourseEligibilityPage />}
-                    />
-                    <Route
-                      path="timetable/eligibility"
-                      element={
-                        <Navigate
-                          to="/admin/timetable/course-eligibility"
-                          replace
-                        />
-                      }
+                      path="timetable/course-assignments"
+                      element={<ManageCourseAssignmentsPage />}
                     />
                     <Route
                       path="timetable/settings"
@@ -243,16 +225,6 @@ export function App() {
                       element={<ManageResourcesPage />}
                     />
                     <Route path="profile" element={<AdminProfilePage />} />
-                    {STUB_CAPABILITIES.map((cap) => {
-                      const subPath = cap.path.replace(/^\/admin\//, "");
-                      return (
-                        <Route
-                          key={cap.id}
-                          path={subPath}
-                          element={<AdminRouteStubPage capabilityId={cap.id} />}
-                        />
-                      );
-                    })}
                   </Route>
                 </Route>
 

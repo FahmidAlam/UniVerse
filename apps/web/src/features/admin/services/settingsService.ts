@@ -1,13 +1,19 @@
 import { ClockTime } from "@/core/utils/clockTime";
 import {
+  DEFAULT_CLASSES_PER_WEEK,
+  readClassesPerWeek,
+  type ClassesPerWeekTable,
+} from "@/core/utils/classesPerWeek";
+import {
   resolveBreakColumnLayout,
   resolveMiddayBreak,
 } from "@/core/utils/breakPolicy";
+import { slotMoves } from "@/core/utils/slotTimes";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 export const SETTINGS_SELECT_COLUMNS =
-  "id, semester_label, working_days, periods, weeks_in_term, fixed_sessions_per_week, friday_no_p4, blocked_periods, online_periods, allow_online_periods, excluded_periods, semester_map, service_scope, weights";
+  "id, semester_label, working_days, periods, friday_no_p4, blocked_periods, online_periods, allow_online_periods, excluded_periods, semester_map, service_scope, weights";
 export const SETTINGS_JUMMAH_SELECT_COLUMNS = `${SETTINGS_SELECT_COLUMNS}, friday_jummah_period`;
 export const SETTINGS_EXTENDED_SELECT_COLUMNS = `${SETTINGS_JUMMAH_SELECT_COLUMNS}, schedule_external_cohorts`;
 export const SETTINGS_FULL_SELECT_COLUMNS = `${SETTINGS_EXTENDED_SELECT_COLUMNS}, allow_theory_in_cse_labs`;
@@ -82,8 +88,6 @@ export interface TimetableSettingsRecord {
   semester_label: string | null;
   working_days: string[];
   periods: PeriodDefinition[];
-  weeks_in_term: number;
-  fixed_sessions_per_week: number | null;
   friday_no_p4: boolean;
   friday_jummah_period?: number | null;
   blocked_periods: Record<string, number[]>;
@@ -94,7 +98,10 @@ export interface TimetableSettingsRecord {
   service_scope: "resource_only" | "ignore";
   schedule_external_cohorts: boolean;
   allow_theory_in_cse_labs: boolean;
-  low_credit_cse_theory_consecutive: boolean;
+  /** Classes a week by credit (CRS-08). One course can differ, on the Courses page. */
+  classes_per_week: ClassesPerWeekTable;
+  /** Off: every room fits every section. */
+  match_room_sizes: boolean;
   guest_pending_availability_mode: GuestPendingAvailabilityMode;
   weights: SolverWeights;
 }
@@ -138,8 +145,6 @@ export function getDefaultSettings(): TimetableSettingsRecord {
     semester_label: "Spring 2026",
     working_days: [...ACADEMIC_WEEK_DAYS],
     periods: getDefaultPeriods7(),
-    weeks_in_term: 14,
-    fixed_sessions_per_week: 2,
     friday_no_p4: true,
     friday_jummah_period: 4,
     blocked_periods: { Friday: [4] },
@@ -150,7 +155,8 @@ export function getDefaultSettings(): TimetableSettingsRecord {
     service_scope: "resource_only",
     schedule_external_cohorts: false,
     allow_theory_in_cse_labs: false,
-    low_credit_cse_theory_consecutive: true,
+    classes_per_week: structuredClone(DEFAULT_CLASSES_PER_WEEK),
+    match_room_sizes: false,
     guest_pending_availability_mode: "strict_whitelist",
     weights: { ...WEIGHT_DEFAULTS },
   };
@@ -523,14 +529,6 @@ function normalizeFetchedSettings(
       typeof raw.semester_label === "string" ? raw.semester_label : null,
     working_days: workingDays,
     periods: resolvedPeriods,
-    weeks_in_term:
-      typeof raw.weeks_in_term === "number" ? raw.weeks_in_term : 14,
-    fixed_sessions_per_week:
-      raw.fixed_sessions_per_week === null
-        ? null
-        : typeof raw.fixed_sessions_per_week === "number"
-          ? raw.fixed_sessions_per_week
-          : 2,
     friday_no_p4: fridayNoP4,
     friday_jummah_period: fridayJummahPeriod,
     blocked_periods: syncedBlocked,
@@ -541,10 +539,8 @@ function normalizeFetchedSettings(
     service_scope: raw.service_scope === "ignore" ? "ignore" : "resource_only",
     schedule_external_cohorts: Boolean(raw.schedule_external_cohorts),
     allow_theory_in_cse_labs: Boolean(raw.allow_theory_in_cse_labs),
-    low_credit_cse_theory_consecutive:
-      typeof raw.low_credit_cse_theory_consecutive === "boolean"
-        ? raw.low_credit_cse_theory_consecutive
-        : true,
+    classes_per_week: readClassesPerWeek(raw.classes_per_week),
+    match_room_sizes: raw.match_room_sizes === true,
     guest_pending_availability_mode:
       raw.guest_pending_availability_mode === "open_until_declared"
         ? "open_until_declared"
@@ -634,24 +630,6 @@ export function toSettingsUpsertPayload(
     throw new Error(periodError);
   }
 
-  if (
-    !Number.isInteger(settings.weeks_in_term) ||
-    settings.weeks_in_term < 1 ||
-    settings.weeks_in_term > 52
-  ) {
-    throw new Error("Teaching weeks in term must be an integer between 1 and 52.");
-  }
-
-  const fixed = settings.fixed_sessions_per_week;
-  if (
-    fixed !== null &&
-    (!Number.isInteger(fixed) || fixed < 0 || fixed > 7)
-  ) {
-    throw new Error(
-      "Fixed sessions per week must be empty (derived) or between 0 and 7.",
-    );
-  }
-
   const effectiveJummah = resolveEffectiveFridayJummahPeriod(settings);
   const syncedBlocked = syncFridayJummahBlock(
     effectiveJummah,
@@ -665,8 +643,6 @@ export function toSettingsUpsertPayload(
       : null,
     working_days: [...settings.working_days],
     periods: normalizedPeriods,
-    weeks_in_term: settings.weeks_in_term,
-    fixed_sessions_per_week: fixed,
     friday_no_p4: effectiveJummah === 4,
     friday_jummah_period: effectiveJummah,
     blocked_periods: syncedBlocked,
@@ -681,8 +657,8 @@ export function toSettingsUpsertPayload(
     service_scope: settings.service_scope === "ignore" ? "ignore" : "resource_only",
     schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
     allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
-    low_credit_cse_theory_consecutive:
-      settings.low_credit_cse_theory_consecutive !== false,
+    classes_per_week: readClassesPerWeek(settings.classes_per_week),
+    match_room_sizes: Boolean(settings.match_room_sizes),
     guest_pending_availability_mode:
       settings.guest_pending_availability_mode === "open_until_declared"
         ? "open_until_declared"
@@ -730,16 +706,6 @@ export function isMissingAllowTheoryInCseLabsColumnError(err: {
   return isMissingOptionalSettingsColumnError(err, "allow_theory_in_cse_labs");
 }
 
-export function isMissingLowCreditConsecutiveColumnError(err: {
-  code?: string | null;
-  message?: string | null;
-} | null | undefined): boolean {
-  return isMissingOptionalSettingsColumnError(
-    err,
-    "low_credit_cse_theory_consecutive",
-  );
-}
-
 export function isMissingGuestPendingModeColumnError(err: {
   code?: string | null;
   message?: string | null;
@@ -754,14 +720,16 @@ type OptionalSettingsCol =
   | "friday_jummah_period"
   | "schedule_external_cohorts"
   | "allow_theory_in_cse_labs"
-  | "low_credit_cse_theory_consecutive"
+  | "classes_per_week"
+  | "match_room_sizes"
   | "guest_pending_availability_mode";
 
 const OPTIONAL_SETTINGS_COLS: readonly OptionalSettingsCol[] = [
   "friday_jummah_period",
   "schedule_external_cohorts",
   "allow_theory_in_cse_labs",
-  "low_credit_cse_theory_consecutive",
+  "classes_per_week",
+  "match_room_sizes",
   "guest_pending_availability_mode",
 ];
 
@@ -868,5 +836,45 @@ export async function saveTimetableSettings(
       throw new Error(res.error.message);
     }
     activeOptional = nextOptional;
+  }
+}
+
+/**
+ * Saves the slot times and moves the published classes with them, in one step
+ * (`change_slot_times`). Returns how many classes moved.
+ */
+export async function changeSlotTimes(
+  before: readonly PeriodDefinition[],
+  next: TimetableSettingsRecord,
+  isDevPreview: boolean,
+): Promise<number> {
+  const { periods } = toSettingsUpsertPayload(next);
+  const moves = slotMoves(before, periods).map(({ idx: _idx, ...move }) => move);
+  if (isDevPreview || !isSupabaseConfigured || !supabase) return 0;
+  const { data, error } = await supabase.rpc("change_slot_times", {
+    p_periods: periods,
+    p_moves: moves,
+  });
+  if (error) throw new Error(error.message);
+  return Number((data as { classes?: unknown } | null)?.classes ?? 0);
+}
+
+/** The semester number of each batch. Edited on the Batches page. */
+export async function saveSemesterMap(
+  semesterMap: Record<string, number>,
+  isDevPreview: boolean,
+): Promise<void> {
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    devPreviewSettingsStore = { ...devPreviewSettingsStore, semester_map: { ...semesterMap } };
+    return;
+  }
+  const { data, error } = await supabase
+    .from("timetable_settings")
+    .update({ semester_map: semesterMap })
+    .eq("id", 1)
+    .select("id");
+  if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error("Save the Timetable Settings once, then try again.");
   }
 }

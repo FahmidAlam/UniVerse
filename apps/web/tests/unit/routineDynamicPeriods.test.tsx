@@ -159,7 +159,7 @@ describe("rendered routine dynamic periods", () => {
     const paletteText = document.body.textContent ?? "";
     expect(paletteText).toContain("Courses");
     expect(paletteText).toContain("Batches & Sections");
-    expect(paletteText).toContain("Workbench");
+    expect(paletteText).toContain("Committee Rules");
     expect(paletteText).not.toMatch(/\b(?:STAGED|GATED)\b/);
   });
 

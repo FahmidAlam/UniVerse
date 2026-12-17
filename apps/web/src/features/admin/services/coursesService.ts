@@ -4,7 +4,11 @@ import {
   parseTheorySlotMode,
   type CourseTheorySlotMode,
 } from "@/features/routine/services/workbookCourseScanner";
-import type { RoutineRow } from "@/features/routine/types";
+import { MAX_CLASSES_PER_WEEK } from "@/core/utils/classesPerWeek";
+import {
+  isCommitteeRulesSchemaLive,
+  withCommitteeColumns,
+} from "@/services/committeeRulesSchema";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 export type { CourseTheorySlotMode };
@@ -16,6 +20,9 @@ export const CATALOG_COURSES_FULL_SELECT_COLUMNS =
   `${CATALOG_COURSES_SELECT_COLUMNS}, theory_slot_mode`;
 
 export type CourseClassType = "theory" | "lab";
+
+/** Where the lab of a double-class theory goes (CRS-07). */
+export type CourseLabLayout = "inherit" | "off" | "one_beside_one_other_day";
 
 export interface CatalogCourseRecord {
   id: string;
@@ -29,6 +36,11 @@ export interface CatalogCourseRecord {
   is_physics_lab: boolean;
   default_weekly_sessions: number | null;
   theory_slot_mode?: CourseTheorySlotMode;
+  /** Only these rooms may host the course (RM-09). Empty: normal room rules. */
+  fixed_rooms?: string[];
+  lab_layout?: CourseLabLayout;
+  /** Placed by hand, never by the solver (CRS-09). Such as ACM practice. */
+  is_special?: boolean;
   is_active: boolean;
   notes: string | null;
   created_at: string;
@@ -45,6 +57,11 @@ export interface CatalogCourseWriteInput {
   is_physics_lab: boolean;
   default_weekly_sessions: number | null;
   theory_slot_mode?: CourseTheorySlotMode;
+  /** Only these rooms may host the course (RM-09). Empty: normal room rules. */
+  fixed_rooms?: string[];
+  lab_layout?: CourseLabLayout;
+  /** Placed by hand, never by the solver (CRS-09). Such as ACM practice. */
+  is_special?: boolean;
   is_active: boolean;
   notes?: string | null;
 }
@@ -59,6 +76,11 @@ export interface CatalogCourseWritePayload {
   is_physics_lab: boolean;
   default_weekly_sessions: number | null;
   theory_slot_mode?: CourseTheorySlotMode;
+  /** Only these rooms may host the course (RM-09). Empty: normal room rules. */
+  fixed_rooms?: string[];
+  lab_layout?: CourseLabLayout;
+  /** Placed by hand, never by the solver (CRS-09). Such as ACM practice. */
+  is_special?: boolean;
   is_active: boolean;
   notes: string | null;
 }
@@ -90,16 +112,21 @@ export const catalogCourseWriteSchema = z.object({
   default_weekly_sessions: z
     .number()
     .int()
-    .min(1, "Weekly sessions must be 1–14.")
-    .max(14, "Weekly sessions must be 1–14.")
+    .min(1, `Classes per week must be 1–${MAX_CLASSES_PER_WEEK}.`)
+    .max(MAX_CLASSES_PER_WEEK, `Classes per week must be 1–${MAX_CLASSES_PER_WEEK}.`)
     .nullable(),
   theory_slot_mode: z.enum(["default", "consecutive_pair", "single_slot"]).optional(),
+  fixed_rooms: z.array(z.string().trim().min(1)).max(20).optional(),
+  lab_layout: z.enum(["inherit", "off", "one_beside_one_other_day"]).optional(),
+  is_special: z.boolean().optional(),
   is_active: z.boolean(),
   notes: z.string().trim().max(400).nullable().optional(),
 });
 
+/** `withCommitteeFields` adds the columns that older databases do not have yet. */
 export function toCatalogCourseWritePayload(
   input: CatalogCourseWriteInput,
+  withCommitteeFields = false,
 ): CatalogCourseWritePayload {
   const effectiveTheoryMode: CourseTheorySlotMode =
     input.class_type === "theory" &&
@@ -129,6 +156,19 @@ export function toCatalogCourseWritePayload(
     is_physics_lab: parsed.is_physics_lab,
     default_weekly_sessions: parsed.default_weekly_sessions,
     theory_slot_mode: effectiveTheoryMode,
+    // A caller that does not know these fields must not clear them.
+    ...(withCommitteeFields && parsed.fixed_rooms !== undefined
+      ? { fixed_rooms: Array.from(new Set(parsed.fixed_rooms)) }
+      : {}),
+    ...(withCommitteeFields && parsed.lab_layout !== undefined
+      ? {
+          lab_layout:
+            parsed.class_type === "theory" ? parsed.lab_layout : "inherit",
+        }
+      : {}),
+    ...(withCommitteeFields && parsed.is_special !== undefined
+      ? { is_special: parsed.is_special }
+      : {}),
     is_active: parsed.is_active,
     notes: parsed.notes ?? null,
   };
@@ -142,6 +182,13 @@ function isMissingColumnError(err: { code?: string; message?: string } | null): 
 }
 
 let cachedCourseTheoryModeSupported: boolean | null = null;
+
+const fullColumns = (rulesLive: boolean) =>
+  withCommitteeColumns(
+    CATALOG_COURSES_FULL_SELECT_COLUMNS,
+    "catalog_courses",
+    rulesLive,
+  );
 
 function isMissingTableError(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
@@ -181,6 +228,14 @@ function normalizeCourseRow(raw: Record<string, unknown>): CatalogCourseRecord {
         ? raw.default_weekly_sessions
         : null,
     theory_slot_mode,
+    fixed_rooms: Array.isArray(raw.fixed_rooms)
+      ? raw.fixed_rooms.map((r) => String(r).trim()).filter(Boolean)
+      : [],
+    lab_layout:
+      raw.lab_layout === "off" || raw.lab_layout === "one_beside_one_other_day"
+        ? raw.lab_layout
+        : "inherit",
+    is_special: raw.is_special === true,
     is_active: raw.is_active !== false,
     notes,
     created_at: String(raw.created_at ?? new Date().toISOString()),
@@ -238,7 +293,7 @@ export async function fetchCatalogCourses(
   if (cachedCourseTheoryModeSupported !== false) {
     const fullRes = await supabase
       .from("catalog_courses")
-      .select(CATALOG_COURSES_FULL_SELECT_COLUMNS)
+      .select(fullColumns(await isCommitteeRulesSchemaLive()))
       .order("code");
 
     if (!fullRes.error) {
@@ -283,7 +338,8 @@ export async function createCatalogCourse(
   input: CatalogCourseWriteInput,
   isDevPreview: boolean,
 ): Promise<CatalogCourseRecord> {
-  const payload = toCatalogCourseWritePayload(input);
+  const rulesLive = await isCommitteeRulesSchemaLive(isDevPreview);
+  const payload = toCatalogCourseWritePayload(input, rulesLive);
 
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
     if (devPreviewCoursesStore.some((c) => c.code === payload.code)) {
@@ -305,7 +361,7 @@ export async function createCatalogCourse(
     const { data, error } = await supabase
       .from("catalog_courses")
       .insert(payload)
-      .select(CATALOG_COURSES_FULL_SELECT_COLUMNS)
+      .select(fullColumns(rulesLive))
       .single();
 
     if (!error) {
@@ -341,7 +397,8 @@ export async function updateCatalogCourse(
   input: CatalogCourseWriteInput,
   isDevPreview: boolean,
 ): Promise<CatalogCourseRecord> {
-  const payload = toCatalogCourseWritePayload(input);
+  const rulesLive = await isCommitteeRulesSchemaLive(isDevPreview);
+  const payload = toCatalogCourseWritePayload(input, rulesLive);
 
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
     const idx = devPreviewCoursesStore.findIndex((c) => c.id === id);
@@ -360,7 +417,7 @@ export async function updateCatalogCourse(
       .from("catalog_courses")
       .update(payload)
       .eq("id", id)
-      .select(CATALOG_COURSES_FULL_SELECT_COLUMNS)
+      .select(fullColumns(rulesLive))
       .single();
 
     if (!error) {
@@ -390,50 +447,6 @@ export async function updateCatalogCourse(
   }
 
   return normalizeCourseRow(data as unknown as Record<string, unknown>);
-}
-
-/**
- * Idempotent save by normalized course code: updates the matching record if
- * present (including recovery if a concurrent insert hits `23505` on the
- * functional unique index `catalog_courses_code_uniq`), otherwise creates it.
- */
-export async function upsertCatalogCourseByCode(
-  input: CatalogCourseWriteInput,
-  isDevPreview: boolean,
-  knownExistingId?: string | null,
-): Promise<CatalogCourseRecord> {
-  const payload = toCatalogCourseWritePayload(input);
-  if (knownExistingId) {
-    return updateCatalogCourse(knownExistingId, payload, isDevPreview);
-  }
-
-  const normalizedTarget = payload.code.trim().toUpperCase();
-  if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const existing = devPreviewCoursesStore.find(
-      (c) => c.code.trim().toUpperCase() === normalizedTarget,
-    );
-    if (existing) {
-      return updateCatalogCourse(existing.id, payload, true);
-    }
-    return createCatalogCourse(payload, true);
-  }
-
-  try {
-    return await createCatalogCourse(payload, false);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.toLowerCase().includes("already exists")) {
-      throw err;
-    }
-    const existingRes = await fetchCatalogCourses(false);
-    const match = existingRes.courses.find(
-      (c) => c.code.trim().toUpperCase() === normalizedTarget,
-    );
-    if (!match) {
-      throw err;
-    }
-    return updateCatalogCourse(match.id, payload, false);
-  }
 }
 
 export async function bulkSetCatalogCoursesActive(
@@ -481,117 +494,4 @@ export async function deleteCatalogCourses(
   if (error) {
     throw new Error(error.message);
   }
-}
-
-export function buildCoursesHarvestFromRoutines(
-  routines: readonly RoutineRow[],
-  existingCourses: readonly CatalogCourseRecord[],
-): { toInsert: CatalogCourseWritePayload[]; skippedCount: number } {
-  const existingCodes = new Set(
-    existingCourses.map((c) => c.code.trim().toUpperCase()),
-  );
-  const seen = new Map<string, CatalogCourseWritePayload>();
-  let skippedCount = 0;
-
-  for (const row of routines) {
-    if (row.is_active === false) continue;
-    const code = row.subject_code.trim().toUpperCase();
-    if (!code) continue;
-    if (existingCodes.has(code)) {
-      skippedCount += 1;
-      continue;
-    }
-    if (seen.has(code)) continue;
-
-    const deptMatch = code.match(/^([A-Z]+)/);
-    const deptCode = deptMatch?.[1] || (row.is_service ? "GEN" : "CSE");
-    const lastDigitMatch = code.match(/(\d)$/);
-    const evenDigit = lastDigitMatch
-      ? Number.parseInt(lastDigitMatch[1]!, 10) % 2 === 0
-      : false;
-    const isLab =
-      Boolean(row.is_lab) ||
-      row.subject.toLowerCase().includes("lab") ||
-      row.subject.toLowerCase().includes("sessional") ||
-      evenDigit;
-    const isPhysicsLab =
-      isLab &&
-      (code.startsWith("PHY") ||
-        row.subject.toLowerCase().includes("physics"));
-
-    seen.set(
-      code,
-      toCatalogCourseWritePayload({
-        code,
-        title: row.subject.trim() || code,
-        dept_code: deptCode,
-        credit: isLab ? 1.5 : 3.0,
-        class_type: isLab ? "lab" : "theory",
-        is_service: Boolean(row.is_service),
-        is_physics_lab: isPhysicsLab,
-        default_weekly_sessions: null,
-        is_active: true,
-        notes: "Seeded from active published routine",
-      }),
-    );
-  }
-
-  return { toInsert: Array.from(seen.values()), skippedCount };
-}
-
-export async function seedCoursesFromActiveRoutine(
-  routines: readonly RoutineRow[],
-  existingCourses: readonly CatalogCourseRecord[],
-  isDevPreview: boolean,
-): Promise<{ insertedCount: number; skippedCount: number }> {
-  const { toInsert, skippedCount } = buildCoursesHarvestFromRoutines(
-    routines,
-    existingCourses,
-  );
-  if (toInsert.length === 0) {
-    return { insertedCount: 0, skippedCount };
-  }
-
-  if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    let insertedCount = 0;
-    for (const item of toInsert) {
-      const exists = devPreviewCoursesStore.some(
-        (c) => c.code.trim().toUpperCase() === item.code.trim().toUpperCase(),
-      );
-      if (exists) continue;
-      await createCatalogCourse(item, true);
-      insertedCount += 1;
-    }
-    return { insertedCount, skippedCount: skippedCount + (toInsert.length - insertedCount) };
-  }
-
-  // Re-check live catalog codes before inserting so rapid double-clicks are
-  // strictly idempotent against the functional unique index `catalog_courses_code_uniq`.
-  const liveRes = await fetchCatalogCourses(false);
-  const liveCodes = new Set(liveRes.courses.map((c) => c.code.trim().toUpperCase()));
-  const freshItems = toInsert.filter(
-    (item) => !liveCodes.has(item.code.trim().toUpperCase()),
-  );
-  if (freshItems.length === 0) {
-    return { insertedCount: 0, skippedCount: skippedCount + toInsert.length };
-  }
-
-  let insertedCount = 0;
-  for (const item of freshItems) {
-    try {
-      await createCatalogCourse(item, false);
-      insertedCount += 1;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.toLowerCase().includes("already exists")) {
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  return {
-    insertedCount,
-    skippedCount: skippedCount + (toInsert.length - insertedCount),
-  };
 }

@@ -26,10 +26,6 @@ def _solve(xlsx_bytes: bytes, cfg_override: dict, time_limit_s: float = 10.0) ->
     draft = distribution.DistributionDraft.create(xlsx_bytes)
     ds = distribution.normalize(
         draft,
-        weeks_in_term=cfg["weeks_in_term"],
-        fixed_sessions_per_week=cfg.get("fixed_sessions_per_week"),
-        committee_policy=cfg.get("committee_policy"),
-        courses_catalog=cfg.get("courses_catalog") or None,
     )
     return solver.solve(ds, cfg, time_limit_s=time_limit_s, return_outcomes=True)
 
@@ -43,7 +39,6 @@ def test_phy_1272_conducted_by_eee_in_physics_lab_has_zero_lab_room_violations()
             title="Physics Lab",
             dept="EEE",
             teacher="PH1",
-            classes=28,
             credit=1.5,
         ),
         make_row(
@@ -53,7 +48,6 @@ def test_phy_1272_conducted_by_eee_in_physics_lab_has_zero_lab_room_violations()
             title="Electrical Circuits Lab",
             dept="EEE",
             teacher="EE1",
-            classes=28,
             credit=1.5,
         ),
     ])
@@ -91,10 +85,10 @@ def test_ged_theory_vs_sessional_and_phase1_general_lab_pool_prevents_tba():
     # 3 concurrent-capable labs (2 CSE + 1 GED sessional) competing for ONLY 1 general lab room
     # alongside 2 ECL rooms & 1 Physics room. Phase 1 must bound CSE+generic <= 1 so TBA == 0!
     xlsx = build_workbook([
-        make_row(batch="66", section="A", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="T1", classes=28, credit=1.5),
-        make_row(batch="66", section="B", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="T2", classes=28, credit=1.5),
-        make_row(batch="66", section="C", code="GED-2122", title="Computer Programming Sessional", dept="GED", teacher="T3", classes=28, credit=1.5),
-        make_row(batch="66", section="D", code="GED-1116", title="Introduction to Management", dept="BuA", teacher="T4", classes=28, credit=3.0),
+        make_row(batch="66", section="A", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="T1", credit=1.5),
+        make_row(batch="66", section="B", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="T2", credit=1.5),
+        make_row(batch="66", section="C", code="GED-2122", title="Computer Programming Sessional", dept="GED", teacher="T3", credit=1.5),
+        make_row(batch="66", section="D", code="GED-1116", title="Introduction to Management", dept="BuA", teacher="T4", credit=3.0),
     ])
     cfg = {
         "days": ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
@@ -112,7 +106,6 @@ def test_ged_theory_vs_sessional_and_phase1_general_lab_pool_prevents_tba():
             "T3": {"off_days": []},
             "T4": {"off_days": []},
         },
-        "weeks_in_term": 14,
     }
     res = _solve(xlsx, cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -125,12 +118,12 @@ def test_ged_theory_vs_sessional_and_phase1_general_lab_pool_prevents_tba():
 def test_legacy_baseline_mode_enforces_hybrid_r7_at_least_two_off_days():
     # Legacy Baseline Mode (no policy_snapshot, no explicit employment_type) with undeclared off_days
     xlsx = build_workbook([
-        make_row(batch="66", section="A", code="CSE-1101", title="C1", dept="CSE", teacher="FBM", classes=28, credit=3.0),
-        make_row(batch="66", section="B", code="CSE-1103", title="C2", dept="CSE", teacher="FBM", classes=28, credit=3.0),
-        make_row(batch="66", section="C", code="CSE-1105", title="C3", dept="CSE", teacher="FBM", classes=28, credit=3.0),
-        make_row(batch="66", section="D", code="CSE-1107", title="C4", dept="CSE", teacher="FBM", classes=28, credit=3.0),
-        make_row(batch="66", section="E", code="CSE-1109", title="C5", dept="CSE", teacher="FBM", classes=28, credit=3.0),
-        make_row(batch="66", section="F", code="CSE-1111", title="C6", dept="CSE", teacher="FBM", classes=28, credit=3.0),
+        make_row(batch="66", section="A", code="CSE-1101", title="C1", dept="CSE", teacher="FBM", credit=3.0),
+        make_row(batch="66", section="B", code="CSE-1103", title="C2", dept="CSE", teacher="FBM", credit=3.0),
+        make_row(batch="66", section="C", code="CSE-1105", title="C3", dept="CSE", teacher="FBM", credit=3.0),
+        make_row(batch="66", section="D", code="CSE-1107", title="C4", dept="CSE", teacher="FBM", credit=3.0),
+        make_row(batch="66", section="E", code="CSE-1109", title="C5", dept="CSE", teacher="FBM", credit=3.0),
+        make_row(batch="66", section="F", code="CSE-1111", title="C6", dept="CSE", teacher="FBM", credit=3.0),
     ])
     cfg = {
         "days": ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
@@ -142,7 +135,6 @@ def test_legacy_baseline_mode_enforces_hybrid_r7_at_least_two_off_days():
         "teachers": {
             "FBM": {"full_name": "Faculty FBM", "off_days": [], "is_active": True},
         },
-        "weeks_in_term": 14,
     }
     res = _solve(xlsx, cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -168,11 +160,11 @@ def test_fall_2026_five_ged_cases_dynamic_classification_and_cse_lab_routing():
     assert room_policy.classify_lab_kind("GED-2222", None) == "cse"
 
     xlsx = build_workbook([
-        make_row(batch="66", section="A", code="GED-3213", title="Research Methodology", dept="", teacher="T1", classes=28, credit=3.0),
-        make_row(batch="66", section="A", code="GED-1116", title="Introduction to Management", dept="GED", teacher="T2", classes=28, credit=3.0),
-        make_row(batch="66", section="A", code="GED-1262", title="Computer Aided Engineering Drawing", dept="GED", teacher="T3", classes=28, credit=1.0),
-        make_row(batch="66", section="A", code="GED-1122", title="Basic Computer Application", dept="", teacher="T4", classes=28, credit=1.5),
-        make_row(batch="66", section="A", code="GED-2222", title="Computer Programming Sessional", dept="", teacher="T5", classes=28, credit=1.5),
+        make_row(batch="66", section="A", code="GED-3213", title="Research Methodology", dept="", teacher="T1", credit=3.0),
+        make_row(batch="66", section="A", code="GED-1116", title="Introduction to Management", dept="GED", teacher="T2", credit=3.0),
+        make_row(batch="66", section="A", code="GED-1262", title="Computer Aided Engineering Drawing", dept="GED", teacher="T3", credit=1.0),
+        make_row(batch="66", section="A", code="GED-1122", title="Basic Computer Application", dept="", teacher="T4", credit=1.5),
+        make_row(batch="66", section="A", code="GED-2222", title="Computer Programming Sessional", dept="", teacher="T5", credit=1.5),
     ])
     cfg = {
         "days": ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
@@ -184,7 +176,6 @@ def test_fall_2026_five_ged_cases_dynamic_classification_and_cse_lab_routing():
             {"name": "PHYSICS_LAB", "capacity": 45, "is_lab": True, "room_pool_role": "physics_lab", "is_active": True},
         ],
         "teachers": {f"T{i}": {"off_days": []} for i in range(1, 6)},
-        "weeks_in_term": 14,
     }
     res = _solve(xlsx, cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -199,13 +190,13 @@ def test_fall_2026_five_ged_cases_dynamic_classification_and_cse_lab_routing():
         assert len(by_code[code]) == 2
         assert all(r["room"] == "RAB-301" and r["is_lab"] is False for r in by_code[code])
     for code in ("GED-1262", "GED-1122", "GED-2222"):
-        assert len(by_code[code]) == 2
+        assert len(by_code[code]) == (1 if code == "GED-1262" else 2)
         assert all(r["room"] == "ACL-1" and r["is_lab"] is True for r in by_code[code])
 
 
 def test_explicit_catalog_override_flips_course_between_all_four_room_pools():
     xlsx = build_workbook([
-        make_row(batch="66", section="A", code="GED-1122", title="Basic Computer Application", dept="", teacher="T1", classes=28, credit=1.5),
+        make_row(batch="66", section="A", code="GED-1122", title="Basic Computer Application", dept="", teacher="T1", credit=1.5),
     ])
     base_rooms = [
         {"name": "RAB-301", "capacity": 60, "is_lab": False, "is_active": True},
@@ -238,7 +229,6 @@ def test_explicit_catalog_override_flips_course_between_all_four_room_pools():
                     "notes": f"[pool:{pool}]",
                 }
             ],
-            "weeks_in_term": 14,
         }
         res = _solve(xlsx, cfg)
         assert res["outcome"] in ("OPTIMAL", "FEASIBLE")

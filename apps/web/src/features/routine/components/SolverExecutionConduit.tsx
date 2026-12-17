@@ -57,6 +57,8 @@ export interface SolverExecutionConduitProps {
   elapsedText: string;
   progress?: number;
   progressDetail?: SolverProgressDetail | null;
+  resumeCount?: number;
+  survivesRestart?: boolean;
   timeLimitS?: number;
   isRateLimitedBackoff?: boolean;
   reconnectingInfo?: {
@@ -81,6 +83,8 @@ export function SolverExecutionConduit({
   elapsedText,
   progress = 0,
   progressDetail = null,
+  resumeCount = 0,
+  survivesRestart = false,
   timeLimitS,
   isRateLimitedBackoff = false,
   reconnectingInfo = null,
@@ -122,6 +126,15 @@ export function SolverExecutionConduit({
         ? `${Math.floor(timeLimitS / 60)}m${timeLimitS % 60 > 0 ? ` ${timeLimitS % 60}s` : ""}`
         : `${timeLimitS}s`
       : null;
+
+  const savedSteps = [
+    typeof progressDetail?.days_total === "number"
+      ? `Day ${progressDetail.days_done ?? 0} of ${progressDetail.days_total} finished`
+      : "",
+    resumeCount > 0 ? `resumed ${resumeCount === 1 ? "once" : `${resumeCount} times`}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const pctDisplay = Math.max(0, Math.min(100, Math.round(progress * 100)));
 
@@ -215,7 +228,7 @@ export function SolverExecutionConduit({
           />
           <span>
             Reconnecting to solver engine (attempt {reconnectingInfo.attempt}/
-            {reconnectingInfo.maxAttempts})… Your job stays saved in Postgres while the connection recovers.
+            {reconnectingInfo.maxAttempts})… The engine keeps working while the connection recovers.
           </span>
         </div>
       )}
@@ -346,6 +359,14 @@ export function SolverExecutionConduit({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {savedSteps && (
+                <span
+                  data-testid="solver-saved-steps"
+                  className="font-mono-tabular text-[11.5px] text-[var(--ink-secondary)]"
+                >
+                  {savedSteps}
+                </span>
+              )}
               {typeof progressDetail?.daytime_utilization_pct === "number" && (
                 <Badge
                   tone={
@@ -385,7 +406,11 @@ export function SolverExecutionConduit({
           </div>
 
           <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-            {progressDetail?.online_current == null
+            {typeof progressDetail?.days_total === "number"
+              ? survivesRestart
+                ? "Each finished day is saved. If the connection or the engine stops, it continues from there."
+                : "The engine keeps working if your connection drops. Keep this tab open."
+              : progressDetail?.online_current == null
               ? "Presolving constraints & searching for initial clash-free placement (may take 1–3 min on single-core cloud workers). Job progress stays durable in Postgres."
               : "Phase 1 prioritizes 100% daytime CSE classroom & lab exhaustion before Phase 2 polishes 2–5 daily bounds and left/right packing. Exits early as soon as optimal is proven."}
           </p>

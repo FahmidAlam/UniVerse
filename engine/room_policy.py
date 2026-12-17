@@ -80,6 +80,8 @@ def classify_room_pool_role(
     """Unified room-pool classifier across all 5 room types (+ 'other').
 
     Returns one of: 'general', 'gallery', 'cse_lab', 'ecl_lab', 'physics_lab', 'other'.
+    'other' rooms are set aside for other departments' classes (SEC-06) and
+    never host one of ours.
     """
     if isinstance(room, dict):
         role = str(room.get("room_pool_role") or "").strip().lower()
@@ -117,7 +119,7 @@ def is_cse_lab_room(room: dict[str, Any] | str, aliases: dict | None = None) -> 
 
 def is_general_room(room: dict[str, Any] | str, aliases: dict | None = None) -> bool:
     """True if the room belongs to the normal/general classroom pool."""
-    return classify_room_pool_role(room, aliases) in {"general", "other"}
+    return classify_room_pool_role(room, aliases) == "general"
 
 
 def is_physics_lab_room(room: dict[str, Any] | str, aliases: dict | None = None) -> bool:

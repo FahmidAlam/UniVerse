@@ -10,7 +10,7 @@
 ### 0.1 Execution State Summary
 1. **Phases 1–5 + Committee Matrix Enhancements (Implemented in Repository):**
    - Standalone React Web (`apps/web/`, Theme v3 `UniVerse Academic Ledger`) live on Cloudflare Pages Production (`https://universe-admin-exi.pages.dev`) & Staging (`https://universe-bfi.pages.dev`).
-   - Immutable Course Distribution Contract (Phase 2a), persistent Distribution Board & section-scoped eligibility (Phase 2b), shared server-authoritative validation & Phase 3B OOXML parser (Phase 3), full `R1`–`R16`/`D1`–`D6` CP-SAT solver + 5-pool rooms + tri-semester isolation + daily bounds + dynamic Friday Jummah + 2-phase online minimization (Phase 4), and 5-Stage Committee Scheduling Workbench with Gates A–D, durable `solver_jobs`, archiving `publish_routine()`, and Archive v2b 1-click rollback (Phase 5) are **implemented and test-verified**.
+   - Immutable Course Distribution Contract (Phase 2a), Course Assignments (Phase 2b), shared server-authoritative validation & Phase 3B OOXML parser (Phase 3), full `R1`–`R16`/`D1`–`D6` CP-SAT solver + 5-pool rooms + tri-semester isolation + daily bounds + dynamic Friday Jummah + 2-phase online minimization (Phase 4), and 5-Stage Committee Scheduling Workbench with Gates A–D, durable `solver_jobs`, archiving `publish_routine()`, and Archive v2b 1-click rollback (Phase 5) are **implemented and test-verified**.
    - Legacy Flutter Web (`web/`) and `lib/features/admin/` are **pruned** post-cutover.
 2. **Active Horizon (Phase 6 & Enhancements):**
    - Hosted SQL promotion alignment (Staging → Production via SQL Editor per [`PHASE_4A1_AND_5B_SQL_PROMOTION_RUNBOOK.md`](../deployment/PHASE_4A1_AND_5B_SQL_PROMOTION_RUNBOOK.md)), minor RLS/rollback parity cleanup (`timetable_distribution_boards`), and next-wave feature enhancements.
@@ -69,7 +69,7 @@ Before implementing any major new UI workflow, theme change, navigation overhaul
 ---
 
 ## 5. Phase 2b — Editable Course Distribution & Configuration Workspace *(Complete)*
-- Delivered persistent Course Distribution Board (`public.timetable_distribution_boards`, `ManageCourseEligibilityPage.tsx`), section-scoped eligibility (`preferred_sections`, `section_constraint_mode`), live `catalog_courses` & `section_policies` CRUD (`20261127120000`), interactive `DaySlotMatrixPicker` with Quick Fill across Rooms (`booked_slots`, `available_slots`, `unavailable_days`, `calendar_pool`) & Faculty (`external_blocked_slots`, `available_slots`, `preferred_slots`, `avoided_slots`), and dynamic `timetable_settings` (`friday_jummah_period`, `schedule_external_cohorts`, `allow_theory_in_cse_labs`, `low_credit_cse_theory_consecutive`, `guest_pending_availability_mode`).
+- Delivered persistent Course Distribution Board (`public.timetable_distribution_boards`, `ManageCourseAssignmentsPage.tsx`) as the one list of who teaches which section, live `catalog_courses` & `section_policies` CRUD (`20261127120000`), interactive `DaySlotMatrixPicker` with Quick Fill across Rooms (`booked_slots`, `available_slots`, `unavailable_days`, `calendar_pool`) & Faculty (`external_blocked_slots`, `available_slots`, `preferred_slots`, `avoided_slots`), and dynamic `timetable_settings` (`friday_jummah_period`, `schedule_external_cohorts`, `allow_theory_in_cse_labs`, `low_credit_cse_theory_consecutive`, `guest_pending_availability_mode`).
 
 ---
 

@@ -17,13 +17,11 @@ row-per-session behaviour:
     row as its own course was inflating the routine (18 offerings, 36 extra
     weekly classes, in the Summer-2025 file).
 
-2.  The number of weekly sessions is **derived**, never assumed:
-
-        required_sessions = ceil(total No. Of Classes / weeks_in_term)
-
-    Verified against the published Summer-2025 routine: 28 classes -> 2/week,
-    19 -> 2/week, and CSE-4116's 38 -> 3/week (Sun P1, Mon P1, Tue P4).
-    The old hard-coded "every course meets twice" under-scheduled that course.
+2.  The number of weekly classes comes from the **credit** through the
+    "Classes per week" table in Timetable Settings, and a course can have its
+    own number on the Courses page (CRS-08, see `policy_constraints`). The
+    workbook's "No. Of Classes", "Class Duration" and "Class/Week" columns are
+    never read: they hold Excel formulas with values the committee does not use.
 
 Nothing is ever dropped silently. A row that cannot become a scheduled
 offering is recorded in `excluded` with a typed reason and its row number.
@@ -35,12 +33,12 @@ remain available for conservative resource reservations and source review.
 from __future__ import annotations
 
 import io
-import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 
 import openpyxl
+from openpyxl.reader.excel import ExcelReader
 
 SHEET = "Course Distribution"
 HEADER_ROW = 5
@@ -85,12 +83,14 @@ def _parse_teacher_tokens(raw: object) -> list[str]:
             tokens.append(cleaned)
     return tokens
 
-#: Fallback when the workbook carries no usable session count for an offering.
+#: Weekly classes by credit (CRS-01, CRS-02). Timetable Settings can replace it.
+DEFAULT_CLASSES_PER_WEEK: dict[str, dict[str, int]] = {
+    "theory": {"3": 2, "2": 1},
+    "lab": {"2": 3, "1.5": 2, "1": 1},
+}
+MAX_CLASSES_PER_WEEK = 6
+#: Used, with a warning, for a credit that the table does not have.
 DEFAULT_SESSIONS_PER_WEEK = 2
-#: A single offering meeting more often than this is almost certainly a data
-#: error rather than a real academic requirement; we still schedule it, but say so.
-MAX_PLAUSIBLE_SESSIONS = 6
-
 # Typed exclusion reasons. Anything not scheduled must carry one of these.
 EXCLUDE_NO_CODE = "no_course_code"
 EXCLUDE_NO_BATCH = "no_batch"
@@ -99,10 +99,13 @@ EXCLUDE_RED_MARKED = "red_marked_row"
 EXCLUDE_NON_TIMETABLED_PROJECT = "non_timetabled_project"
 # Historical report compatibility only; new imports retain these rows pending.
 EXCLUDE_NO_TEACHER = "no_teacher"
+#: A Special course (ACM practice and the like). It is placed by hand, never by the solver.
+EXCLUDE_SPECIAL = "special_course"
 
 EXCLUSION_DETAIL = {
     EXCLUDE_NO_CODE: "Row has no course code.",
-    EXCLUDE_NO_BATCH: "Row has no batch — not a timetabled cohort offering.",
+    EXCLUDE_NO_BATCH: "Row has no batch, so it is treated as a Special course and placed by hand from the Courses page.",
+    EXCLUDE_SPECIAL: "Special course: placed by hand from the Courses page, never by the solver.",
     EXCLUDE_NO_SECTION: "Row has no section — not a scheduled cohort offering.",
     EXCLUDE_RED_MARKED: (
         "Row is red-marked, struck through, or explicitly flagged as excluded "
@@ -315,7 +318,6 @@ class Offering:
     #: "No. Of Students" — capacity input for room sizing. Parsed and carried;
     #: room assignment does not consult it yet.
     students: int | None
-    classes_total: int | None
     required_sessions: int
     sessions_basis: str
     #: Sheet order. `teachers[0]` is the one printed in the routine cell; the
@@ -430,91 +432,80 @@ def _col(hmap: dict[str, int], *prefixes: str) -> int | None:
     return None
 
 
-def credit_default_weekly_sessions(
-    credit: float | None,
-    is_lab: bool = False,
-) -> int | None:
-    """Fallback weekly class count derived from credit when sheet counts are absent."""
-    if credit is None:
-        return None
-    cr = float(credit)
-    if is_lab:
-        if abs(cr - 1.0) < 1e-6:
-            return 1
-        if abs(cr - 1.5) < 1e-6:
-            return 2
-        if abs(cr - 2.0) < 1e-6:
-            return 3
-        return None
-    if abs(cr - 3.0) < 1e-6:
-        return 2
-    return None
+def credit_key(credit: float) -> str:
+    """Table key of a credit value: 3.0 -> "3", 1.5 -> "1.5"."""
+    return f"{float(credit):g}"
 
 
-def derive_required_sessions(classes_total: int | None,
-                             per_week_hint: int | None,
-                             weeks_in_term: int,
-                             fixed: int | None = None,
-                             *,
-                             credit: float | None = None,
-                             is_lab: bool = False) -> tuple[int, str]:
-    """Weekly meetings an offering needs, and the evidence used.
+def parse_classes_per_week(raw: object) -> dict[str, dict[str, int]]:
+    """The "Classes per week" table from Timetable Settings, or the default table."""
+    if raw in (None, "", {}):
+        return {kind: dict(row) for kind, row in DEFAULT_CLASSES_PER_WEEK.items()}
+    if not isinstance(raw, dict) or not set(raw) <= {"theory", "lab"}:
+        raise ValueError('"Classes per week" must have a "theory" and a "lab" list')
+    table: dict[str, dict[str, int]] = {"theory": {}, "lab": {}}
+    for kind, row in raw.items():
+        if not isinstance(row, dict):
+            raise ValueError(f'"Classes per week" for {kind} must list credits')
+        for credit, count in row.items():
+            credit_value = _as_float(credit)
+            if credit_value is None or credit_value <= 0:
+                raise ValueError(f'"Classes per week": {credit!r} is not a credit value')
+            if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_CLASSES_PER_WEEK:
+                raise ValueError(
+                    f'"Classes per week" for {credit}-credit {kind} must be 1 to {MAX_CLASSES_PER_WEEK}'
+                )
+            table[kind][credit_key(credit_value)] = count
+    return table
 
-    `fixed` (from `fixed_sessions_per_week` in Timetable Settings) overrides
-    everything and gives every offering the same number of weekly meetings.
-    It is configuration rather than a literal so the department can set the
-    rule it wants and change it back without a code edit, but be aware of
-    what it costs: a course whose term total needs more meetings than this
-    will not be fully taught. `ingest_workbook` warns for each one.
 
-    Otherwise `No. Of Classes` (whole-term total) is authoritative, because
-    it is the only column that actually varies per course. `Class/Week` is a
-    constant 2 in every row of the Summer-2025 file even for courses that
-    demonstrably meet three times a week, so it is only a fallback.
+def weekly_classes(
+    credit: float | None, is_lab: bool, table: dict[str, dict[str, int]] | None = None
+) -> tuple[int, str]:
+    """Classes a week for a course, and where the number comes from."""
+    row = (table or DEFAULT_CLASSES_PER_WEEK)["lab" if is_lab else "theory"]
+    count = None if credit is None else row.get(credit_key(credit))
+    return (DEFAULT_SESSIONS_PER_WEEK, "default") if count is None else (count, "credit_table")
+
+
+class _OneSheetReader(ExcelReader):
+    """Reads one worksheet and skips the others. Their names stay unread on purpose."""
+
+    def read_worksheets(self):
+        find_sheets = self.parser.find_sheets
+        self.parser.find_sheets = lambda: (pair for pair in find_sheets() if pair[0].name == SHEET)
+        # Print areas and names point at sheets by position, which no longer matches.
+        self.parser.assign_names = lambda: None
+        super().read_worksheets()
+
+
+def load_distribution(data: bytes, *, data_only: bool):
+    """Open a workbook with only its Course Distribution sheet.
+
+    Distribution files carry a dozen large sheets nobody reads here. On the free
+    server, opening all of them takes longer than a web request may last.
     """
-    if fixed and fixed > 0:
-        return fixed, "fixed"
-    if classes_total and classes_total > 0 and weeks_in_term > 0:
-        return max(1, math.ceil(classes_total / weeks_in_term)), "classes_total"
-    if per_week_hint and per_week_hint > 0:
-        return per_week_hint, "class_per_week"
-    credit_default = credit_default_weekly_sessions(credit, is_lab)
-    if credit_default is not None:
-        return credit_default, "default"
-    return DEFAULT_SESSIONS_PER_WEEK, "default"
+    reader = _OneSheetReader(io.BytesIO(data), read_only=False, keep_vba=False, data_only=data_only, keep_links=False)
+    reader.read()
+    if SHEET not in reader.wb.sheetnames:
+        # Opened normally so the message can list the sheets the file does have.
+        return openpyxl.load_workbook(io.BytesIO(data), data_only=data_only)
+    return reader.wb
 
 
-def ingest_bytes(data: bytes, weeks_in_term: int = 14,
-                 fixed_sessions_per_week: int | None = None,
-                 committee_policy=None,
-                 courses_catalog: dict | None = None,
+def ingest_bytes(data: bytes, *, classes_per_week: dict | None = None,
                  schedule_external_cohorts: bool = False) -> dict:
-    return ingest_workbook(
-        openpyxl.load_workbook(io.BytesIO(data), data_only=True),
-        weeks_in_term=weeks_in_term,
-        fixed_sessions_per_week=fixed_sessions_per_week,
-        committee_policy=committee_policy,
-        courses_catalog=courses_catalog,
-        schedule_external_cohorts=schedule_external_cohorts)
-
-
-def ingest_path(path: str, weeks_in_term: int = 14,
-                fixed_sessions_per_week: int | None = None,
-                committee_policy=None,
-                courses_catalog: dict | None = None,
-                schedule_external_cohorts: bool = False) -> dict:
-    return ingest_workbook(openpyxl.load_workbook(path, data_only=True),
-                           weeks_in_term=weeks_in_term,
-                           fixed_sessions_per_week=fixed_sessions_per_week,
-                           committee_policy=committee_policy,
-                           courses_catalog=courses_catalog,
+    return ingest_workbook(load_distribution(data, data_only=True),
+                           classes_per_week=classes_per_week,
                            schedule_external_cohorts=schedule_external_cohorts)
 
 
-def ingest_workbook(wb, weeks_in_term: int = 14,
-                    fixed_sessions_per_week: int | None = None,
-                    committee_policy=None,
-                    courses_catalog: dict | None = None,
+def ingest_path(path: str, **options) -> dict:
+    with open(path, "rb") as handle:
+        return ingest_bytes(handle.read(), **options)
+
+
+def ingest_workbook(wb, *, classes_per_week: dict | None = None,
                     schedule_external_cohorts: bool = False) -> dict:
     if SHEET not in wb.sheetnames:
         raise ValueError(f'Workbook has no "{SHEET}" sheet. Got: {wb.sheetnames}')
@@ -529,9 +520,6 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
     cDept = _col(h, "conducting")
     cStud = _col(h, "no. of student", "no of student")
     cTea = _col(h, "teacher")
-    cNoC = _col(h, "no. of class", "no of class")
-    cDur = _col(h, "class duration")
-    cWk = _col(h, "class/week", "class /week", "class per week")
     cService = _col(h, "is service", "is_service")
     cExclude = _col(h, "exclude", "ignore", "skip", "row status", "status")
     missing = [n for n, c in {"Batch": cB, "Section": cS, "Course Code": cCode,
@@ -566,10 +554,12 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
             c_exclude=cExclude,
         )
         if not code and not batch:
-            if is_red_excluded and (raw_title or raw_teacher_val):
+            if raw_title or (is_red_excluded and raw_teacher_val):
                 sec_raw = ws.cell(row=r, column=cS).value
                 sec_str = str(sec_raw).strip() if sec_raw is not None else None
-                excluded.append(_exclusion(r, None, None, sec_str or None, EXCLUDE_RED_MARKED))
+                excluded.append(_exclusion(
+                    r, None, None, sec_str or None,
+                    EXCLUDE_RED_MARKED if is_red_excluded else EXCLUDE_NO_CODE))
             continue  # blank spacer row, not a real omission
         code = normalize_course_code(code) if code else None
         if is_red_excluded:
@@ -586,18 +576,15 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
 
         section = ws.cell(row=r, column=cS).value
         section = re.sub(r"\s*\+\s*", "+", str(section).strip()) if section is not None else ""
-        service = (not batch.isdigit() and batch.casefold() not in
-                   {'retake', 'improvement', 'retake/improvement'}) or bool(SERVICE_SECTION.match(section))
-        if not section and UNSCHEDULED_REFERENCE_BATCH.match(batch):
-            service = False
+        # Retake, improvement and M.Sc. groups are ours, whatever they are called.
+        service = not UNSCHEDULED_REFERENCE_BATCH.match(batch) and (
+            not batch.isdigit() or bool(SERVICE_SECTION.match(section)))
         explicit_service = ws.cell(row=r, column=cService).value if cService else None
         if explicit_service is not None and str(explicit_service).strip():
             value = str(explicit_service).strip().casefold()
             if value not in {'true', 'false', 'yes', 'no', '1', '0'}:
                 raise ValueError(f'Row {r}: Is Service must be an explicit boolean')
             service = value in {'true', 'yes', '1'}
-        elif schedule_external_cohorts:
-            service = False
 
         if not section and not service:
             if not (schedule_external_cohorts and not batch.isdigit()):
@@ -608,8 +595,6 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
         raw_teacher = ws.cell(row=r, column=cTea).value
         teachers = _parse_teacher_tokens(raw_teacher)
         credit = _as_float(ws.cell(row=r, column=cCredit).value) if cCredit else None
-        classes = _as_int(ws.cell(row=r, column=cNoC).value) if cNoC else None
-        per_week = _as_int(ws.cell(row=r, column=cWk).value) if cWk else None
         dept = ws.cell(row=r, column=cDept).value if cDept else None
         dept = str(dept).strip() if dept else None
         students = _as_int(ws.cell(row=r, column=cStud).value) if cStud else None
@@ -633,13 +618,6 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
 
         n_rows += 1
 
-        if cDur:
-            dur = _as_float(ws.cell(row=r, column=cDur).value)
-            if dur is not None and abs(dur - 1.5) > 1e-6:
-                warnings.append(
-                    f"Row {r} ({code} {batch}-{section}): Class Duration={dur} "
-                    f"(every other row is 1.5).")
-
         if not teachers:
             warnings.append(f'Row {r} ({code} {batch}-{section}): faculty pending; course requirement retained.')
 
@@ -649,8 +627,7 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
         if entry is None:
             entry = acc[key] = {
                 "code": code, "title": title, "batch": batch, "section": section,
-                "cohort": cohort, "credit": credit, "classes_total": 0,
-                "has_classes": False, "per_week": per_week, "students": students,
+                "cohort": cohort, "credit": credit, "students": students,
                 "dept": dept, "teachers": [], "rows": [], "pending_rows": [],
                 "is_lab": _infer_is_lab(code, title, credit),
                 # "We teach this class to ANOTHER department's students."
@@ -658,8 +635,9 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
                 # course": the 106 GED/MAT/EEE/CHE/PHY offerings taken BY CSE
                 # batches are not service and must appear on the CSE grid,
                 # while the 15 offerings taught to BuA/ENG/CE/Law/THM cohorts
-                # are service — they hold real teacher and room time but are
-                # not drawn on it. Course ownership lives in `course_dept`.
+                # are service: they take teacher time, but are left out of the
+                # routine unless the admin switches them on (SEC-06).
+                # Course ownership lives in `course_dept`.
                 "is_service": service,
             }
         else:
@@ -679,9 +657,6 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
         if not teachers:
             entry['pending_rows'].append(r)
         entry["rows"].append(r)
-        if classes is not None:
-            entry["classes_total"] += classes
-            entry["has_classes"] = True
         if entry["credit"] is None and credit is not None:
             entry["credit"] = credit
             entry["is_lab"] = _infer_is_lab(code, entry["title"], credit)
@@ -693,39 +668,17 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
     sid = 0
 
     for oid, ((cohort, code), e) in enumerate(acc.items()):
-        total = e["classes_total"] if e["has_classes"] else None
-        n, basis = derive_required_sessions(total, e["per_week"], weeks_in_term,
-                                            fixed=fixed_sessions_per_week,
-                                            credit=e["credit"],
-                                            is_lab=e["is_lab"])
-        # Say out loud what a fixed count costs. The department may well
-        # want every course to meet the same number of times a week, but a
-        # course whose term total needs more than that is being short-
-        # changed, and that must never be silent.
-        if basis == "fixed" and total and weeks_in_term > 0:
-            natural = max(1, math.ceil(total / weeks_in_term))
-            if natural != n:
-                delivered = n * weeks_in_term
-                warnings.append(
-                    f"{code} {cohort}: {total} classes over {weeks_in_term} "
-                    f"weeks needs {natural}/week, but the configured fixed "
-                    f"rate is {n}/week — {abs(total - delivered)} class(es) "
-                    f"{'short of' if delivered < total else 'beyond'} the "
-                    f"distribution.")
-        if n > MAX_PLAUSIBLE_SESSIONS:
-            warnings.append(
-                f"{code} {cohort}: No. Of Classes={total} over {weeks_in_term} weeks "
-                f"implies {n} classes/week — check the distribution.")
+        n, basis = weekly_classes(e["credit"], e["is_lab"], classes_per_week)
         if basis == "default":
             warnings.append(
-                f"{code} {cohort}: no usable No. Of Classes or Class/Week; "
-                f"assuming {n} classes/week.")
+                f"{code} {cohort}: no class count for {e['credit'] or 'an unknown'} credit(s); "
+                f"{n} classes a week are used. Set them in Settings or on the Courses page.")
 
         off = Offering(
             oid=oid, code=code, title=e["title"], batch=e["batch"],
             section=e["section"], cohort=cohort, credit=e["credit"],
             course_dept=e["dept"], students=e["students"],
-            classes_total=total, required_sessions=n, sessions_basis=basis,
+            required_sessions=n, sessions_basis=basis,
             teachers=list(e["teachers"]), is_lab=e["is_lab"],
             is_service=e["is_service"], source_rows=list(e["rows"]),
             pending_faculty_source_rows=list(e['pending_rows']))
@@ -734,7 +687,7 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
         if len(off.teachers) > 1:
             warnings.append(
                 f"{code} {cohort}: shared by {', '.join(off.teachers)} "
-                f"({total} classes total) — scheduled as {n} weekly slot(s) "
+                f"— scheduled as {n} weekly slot(s) "
                 f"printed under {off.teacher or 'faculty pending'}; all known co-teachers are held free then.")
 
         teachers_used.update(off.teachers)
@@ -749,8 +702,6 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
                 is_lab=off.is_lab, is_service=off.is_service, occurrence=occ))
             sid += 1
 
-    warnings.extend(_credit_consistency_warnings(offerings))
-
     shared = [o for o in offerings if len(o.teachers) > 1]
     meta = {
         "rows": n_rows,
@@ -763,8 +714,6 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
         "cohorts": len(cohorts),
         "teachers": len(teachers_used),
         "pending_faculty_offerings": sum(bool(o.pending_faculty_source_rows) for o in offerings),
-        "weeks_in_term": weeks_in_term,
-        "fixed_sessions_per_week": fixed_sessions_per_week,
         "sessions_per_week_histogram": dict(
             sorted(Counter(o.required_sessions for o in offerings).items())),
     }
@@ -776,18 +725,7 @@ def ingest_workbook(wb, weeks_in_term: int = 14,
         "excluded": excluded,
         "warnings": warnings,
         "meta": meta,
-        "weeks_in_term": weeks_in_term,
     }
-    if committee_policy is not None or courses_catalog:
-        import policy_constraints
-        result = policy_constraints.apply_policy_to_dataset(
-            result,
-            {
-                "committee_policy": committee_policy,
-                "courses_catalog": courses_catalog or {},
-                "weeks_in_term": weeks_in_term,
-            },
-        )
     return result
 
 
@@ -795,34 +733,6 @@ def _exclusion(row: int, code: str | None, batch: str | None,
                section: str | None, reason: str) -> dict:
     return {"row": row, "code": code, "batch": batch, "section": section,
             "reason": reason, "detail": EXCLUSION_DETAIL[reason]}
-
-
-def _credit_consistency_warnings(offerings: list[Offering]) -> list[str]:
-    """Flag offerings whose class count disagrees with how the same credit
-    value is treated everywhere else in the file.
-
-    The distribution's Credit column is not currently a scheduling input, but a
-    course that carries 3.0 credits while every other 3.0-credit theory course
-    has twice its class count is a data error worth surfacing.
-    """
-    groups: dict[tuple[float | None, bool], list[Offering]] = defaultdict(list)
-    for o in offerings:
-        if o.credit is not None and o.classes_total:
-            groups[(o.credit, o.is_lab)].append(o)
-
-    out: list[str] = []
-    for (credit, is_lab), group in sorted(groups.items(), key=lambda kv: (kv[0][0] or 0)):
-        if len(group) < 3:
-            continue
-        modal, _ = Counter(o.classes_total for o in group).most_common(1)[0]
-        kind = "lab" if is_lab else "theory"
-        for o in group:
-            if o.classes_total != modal:
-                out.append(
-                    f"{o.code} {o.cohort}: {o.classes_total} classes for a "
-                    f"{credit}-credit {kind} course; the other {len(group) - 1} "
-                    f"have {modal}.")
-    return out
 
 
 def _ordered_cohorts(cohorts: set[str]) -> list[str]:
@@ -858,8 +768,7 @@ if __name__ == "__main__":
     import sys
     path = sys.argv[1] if len(sys.argv) > 1 else \
         "routine generation files/Main_Distribution_Summer25.xlsx"
-    weeks = int(sys.argv[2]) if len(sys.argv) > 2 else 14
-    res = ingest_path(path, weeks_in_term=weeks)
+    res = ingest_path(path)
     print(json.dumps(res["meta"], indent=2))
     print("cohorts:", res["cohorts"])
     print(f"\nexcluded ({len(res['excluded'])}):")
@@ -869,12 +778,12 @@ if __name__ == "__main__":
     print(f"\nshared offerings ({len(multi)}):")
     for o in multi:
         print(f"  {o['cohort']:<8} {o['code']:<10} {'+'.join(o['teachers']):<10} "
-              f"{o['classes_total']} classes -> {o['required_sessions']}/week")
+              f"{o['required_sessions']}/week")
     odd = [o for o in res["offerings"] if o["required_sessions"] != 2]
     print(f"\nofferings not meeting twice a week ({len(odd)}):")
     for o in odd:
         print(f"  {o['cohort']:<8} {o['code']:<10} cr={o['credit']} "
-              f"{o['classes_total']} classes -> {o['required_sessions']}/week")
+              f"{o['required_sessions']}/week")
     print(f"\nwarnings ({len(res['warnings'])}):")
     for w in res["warnings"][:20]:
         print("  -", w)

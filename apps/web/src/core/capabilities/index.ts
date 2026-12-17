@@ -1,16 +1,10 @@
 export {
   CAPABILITY_GROUP_LABELS,
   CAPABILITY_REGISTRY,
-  SUBFEATURE_CAPABILITIES,
-  formatCapabilityStatusLabel,
   getCapabilitiesByGroup,
   getCapabilityById,
   getCapabilityByPath,
-  resolveLiveCapabilityDescriptor,
-  resolveLiveSubfeatureCapabilities,
   type CapabilityDescriptor,
   type CapabilityGroup,
   type CapabilityIconKey,
-  type CapabilityStatus,
-  type SecondaryFeatureCapability,
 } from "./capabilityRegistry";

@@ -3,21 +3,15 @@ import {
   buildCourseDistributionFile,
   buildCourseDistributionXlsx,
   CANONICAL_DISTRIBUTION_HEADERS,
-  computeDistributionSessions,
   isLabCourseCode,
   parseDistributionPaste,
   splitTeacherTokens,
 } from "@/features/routine/services/distributionXlsxBuilder";
-import {
-  createFall2026SampleRows,
-  mapPublishedRoutinesToDistribution,
-} from "@/features/routine/store/distributionDraftStore";
-import { boardRowsToOfferingRows } from "@/features/admin/services/eligibilityService";
+import { boardRowsToOfferingRows } from "@/features/admin/services/courseAssignmentsService";
 import {
   inferServiceOffering,
   resolveBoardRowIsService,
 } from "@/features/routine/services/workbookCourseScanner";
-import type { RoutineRow } from "@/features/routine/types";
 
 function findZipEntryText(zipBytes: Uint8Array, entryName: string): string | null {
   const decoder = new TextDecoder("utf-8");
@@ -42,10 +36,21 @@ function findZipEntryText(zipBytes: Uint8Array, entryName: string): string | nul
 }
 
 describe("OOXML Course Distribution .xlsx Synthesizer & Paste Parser", () => {
-  it("synthesizes a valid PK-zip OOXML workbook with Course Distribution sheet and Row 5 A-L headers", () => {
-    const sample = createFall2026SampleRows(14);
+  it("synthesizes a valid PK-zip OOXML workbook with Course Distribution sheet and Row 5 headers", () => {
     const rows = [
-      ...sample.slice(0, 2),
+      ...[
+        { id: "s1", courseCode: "CSE-1101", courseTitle: "Programming", credit: 3 },
+        { id: "s2", courseCode: "CSE-1102", courseTitle: "Programming Lab", credit: 1.5 },
+      ].map((row) => ({
+        ...row,
+        batch: "69",
+        section: "A",
+        prerequisite: "",
+        conductingDept: "CSE",
+        students: 45,
+        teacher: "EBH",
+        classesPerWeek: 2,
+      })),
       {
         id: "xml-escape-test",
         batch: "67",
@@ -57,8 +62,6 @@ describe("OOXML Course Distribution .xlsx Synthesizer & Paste Parser", () => {
         conductingDept: "CSE",
         students: null, // Must be omitted, never written as 0
         teacher: "MFR / FK",
-        totalClasses: 28,
-        classDuration: 1.5,
         classesPerWeek: 2,
       },
     ];
@@ -88,7 +91,12 @@ describe("OOXML Course Distribution .xlsx Synthesizer & Paste Parser", () => {
     // Blank No. of Students on row 8 (6 + 2) must be omitted, never <c r="H8"><v>0</v></c>
     expect(sheetXml).not.toContain('<c r="H8">');
 
-    const file = buildCourseDistributionFile(rows, "Test_Dist.xlsx");
+    // The term comes from the caller; without one, none is invented.
+    expect(sheetXml).toContain("List of Offered Courses for Fall 2026");
+    const untitled = findZipEntryText(buildCourseDistributionXlsx(rows), "xl/worksheets/sheet1.xml");
+    expect(untitled).toContain("List of Offered Courses</t>");
+
+    const file = buildCourseDistributionFile(rows, "Test_Dist.xlsx", { termLabel: "Fall 2026" });
     expect(file.name).toBe("Test_Dist.xlsx");
     expect(file.type).toBe(
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -103,63 +111,20 @@ describe("OOXML Course Distribution .xlsx Synthesizer & Paste Parser", () => {
       "67\tF+G\tCSE-2102\tData Structures Sessional\t1.5\t\tCSE\t\tMFR / FK",
     ].join("\n");
 
-    const parsed = parseDistributionPaste(tsv, 14);
+    const parsed = parseDistributionPaste(tsv);
     expect(parsed).toHaveLength(2);
     expect(parsed[0]!.batch).toBe("69");
     expect(parsed[0]!.teacher).toBe("EBH");
     expect(parsed[1]!.section).toBe("F+G");
     expect(parsed[1]!.students).toBeNull();
-    expect(parsed[1]!.totalClasses).toBe(28);
-    expect(parsed[1]!.classesPerWeek).toBe(2);
+    // The class counts of a file are ignored; Courses and Settings decide them.
+    expect(parsed.map((r) => r.classesPerWeek)).toEqual([null, null]);
   });
 
-  it("computes R12/R13 sessions, lab detection, teacher tokens, and active routine mapping", () => {
+  it("detects labs and splits teacher codes", () => {
     expect(isLabCourseCode("CSE-1102")).toBe(true);
     expect(isLabCourseCode("CSE-1101")).toBe(false);
-    expect(computeDistributionSessions(1.5, 14, true).classesPerWeek).toBe(2);
-    expect(computeDistributionSessions(3, 14, true).classesPerWeek).toBe(3);
     expect(splitTeacherTokens("MFR / FK")).toEqual(["MFR", "FK"]);
-
-    const routineRows: RoutineRow[] = [
-      {
-        id: "r1",
-        day: "Sunday",
-        time_start: "08:50:00",
-        time_end: "10:05:00",
-        subject: "Structured Programming",
-        subject_code: "CSE-1101",
-        teacher_name: "Dr. EBH",
-        teacher_code: "EBH",
-        room: "G2",
-        batch: "69",
-        section: "A",
-        semester: 1,
-        is_active: true,
-        is_service: false,
-      },
-      {
-        id: "r2",
-        day: "Tuesday",
-        time_start: "08:50:00",
-        time_end: "10:05:00",
-        subject: "Structured Programming",
-        subject_code: "CSE-1101",
-        teacher_name: "Dr. EBH",
-        teacher_code: "EBH",
-        room: "G2",
-        batch: "69",
-        section: "A",
-        semester: 1,
-        is_active: true,
-        is_service: false,
-      },
-    ];
-
-    const mapped = mapPublishedRoutinesToDistribution(routineRows, 14);
-    expect(mapped).toHaveLength(1);
-    expect(mapped[0]!.classesPerWeek).toBe(2);
-    expect(mapped[0]!.totalClasses).toBe(28);
-    expect(mapped[0]!.teacher).toBe("EBH");
   });
 
   it("self-heals poisoned isService=true on numeric CSE batches (including legacy 69.0) while preserving real external service rows", () => {
@@ -214,10 +179,5 @@ describe("OOXML Course Distribution .xlsx Synthesizer & Paste Parser", () => {
     expect(offeringRows[1]!.batch).toBe("EEE");
     expect(offeringRows[1]!.isService).toBe(true);
 
-    const bytes = buildCourseDistributionXlsx(offeringRows, { termLabel: "Fall 2026" });
-    const sheetXml = findZipEntryText(bytes, "xl/worksheets/sheet1.xml") ?? "";
-    // Row 6 (CSE Batch 69 A) must emit Is Service = No, while Row 7 (EEE A) emits Yes
-    expect(sheetXml).toContain('<c r="M6" t="inlineStr"><is><t xml:space="preserve">No</t></is></c>');
-    expect(sheetXml).toContain('<c r="M7" t="inlineStr"><is><t xml:space="preserve">Yes</t></is></c>');
   });
 });

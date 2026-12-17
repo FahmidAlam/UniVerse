@@ -15,6 +15,7 @@ import zipfile
 from dataclasses import dataclass
 from typing import Any
 
+import ingest
 import room_policy
 
 WEEK_DAYS: tuple[str, ...] = (
@@ -43,7 +44,8 @@ _DEFAULT_PERIOD_SLOTS: dict[str, tuple[str, str, int]] = {
 _PENDING_TEACHER_TOKENS = frozenset(
     {"FACULTY-PENDING", "PENDING", "TBA", "TBD", "UNASSIGNED"}
 )
-_NON_SERVICE_TEXT_BATCHES = frozenset({"retake", "improvement", "retake/improvement"})
+#: Retake, improvement and M.Sc. groups are ours; same test as `ingest`.
+_OUR_OWN_TEXT_BATCH_RE = ingest.UNSCHEDULED_REFERENCE_BATCH
 _SERVICE_SECTION_RE = re.compile(r"^\s*\d+(?:st|nd|rd|th)\s+sem", re.IGNORECASE)
 
 _LAST_AFTERNOON_HOUR = 7
@@ -1160,7 +1162,9 @@ def _is_lab_course(subject_code: str, subject_title: str) -> bool:
 def _is_service_row(batch: str, section: str, explicit_service: bool | None) -> bool:
     if explicit_service is not None:
         return explicit_service
-    if not batch.isdigit() and batch.casefold() not in _NON_SERVICE_TEXT_BATCHES:
+    if _OUR_OWN_TEXT_BATCH_RE.match(batch):
+        return False
+    if not batch.isdigit():
         return True
     return bool(_SERVICE_SECTION_RE.match(section))
 
@@ -1264,7 +1268,6 @@ class _ConfigMaps:
     blocked_periods: dict[str, set[int]]
     teacher_off_days: dict[str, set[str]]
     rooms_by_key: dict[str, dict[str, Any]]
-    eligibility_by_course: dict[str, tuple[set[str], set[str]]]
 
 
 def _normalize_day_name(raw: str) -> str | None:
@@ -1341,23 +1344,6 @@ def _extract_config_maps(config: dict[str, Any] | None) -> _ConfigMaps:
             .lower(),
         }
 
-    eligibility_by_course: dict[str, tuple[set[str], set[str]]] = {}
-    for rule in cfg.get("eligibility") or []:
-        if not isinstance(rule, dict):
-            continue
-        code = _normalize_course_code(str(rule.get("course_code") or ""))
-        acronym = str(rule.get("acronym") or "").strip().upper()
-        if not code or not acronym:
-            continue
-        eligible_set, ineligible_set = eligibility_by_course.setdefault(
-            code, (set(), set())
-        )
-        is_eligible = rule.get("eligible", rule.get("is_eligible", True))
-        if bool(is_eligible):
-            eligible_set.add(acronym)
-        else:
-            ineligible_set.add(acronym)
-
     semester_map: dict[str, int] = {}
     raw_smap = settings.get("semester_map") or cfg.get("semester_map") or {}
     if isinstance(raw_smap, dict):
@@ -1416,7 +1402,6 @@ def _extract_config_maps(config: dict[str, Any] | None) -> _ConfigMaps:
         blocked_periods=blocked_periods,
         teacher_off_days=teacher_off_days,
         rooms_by_key=rooms_by_key,
-        eligibility_by_course=eligibility_by_course,
     )
 
 
@@ -1456,7 +1441,6 @@ def _normalize_validation_policy(
         "clocks_match_settings": clocks_match_settings,
         "check_teacher_off_days": bool(raw.get("check_teacher_off_days", False)),
         "check_room_and_lab_rules": bool(raw.get("check_room_and_lab_rules", False)),
-        "check_course_eligibility": bool(raw.get("check_course_eligibility", False)),
     }
 
 
@@ -1468,7 +1452,6 @@ def _validate_rows(
     blocked_periods: dict[str, set[int]],
     teacher_off_days: dict[str, set[str]],
     rooms_by_key: dict[str, dict[str, Any]],
-    eligibility_by_course: dict[str, tuple[set[str], set[str]]],
     applied_policy: dict[str, Any],
     resolved_jummah_period: int | None,
     warnings: list[str],
@@ -1516,7 +1499,6 @@ def _validate_rows(
     blocked_period_violations = 0
     dayoff_violations = 0
     lab_room_violations = 0
-    ineligible_assignments = 0
 
     details: dict[str, list[dict[str, Any]]] = {
         "teacher_clashes": [],
@@ -1528,14 +1510,12 @@ def _validate_rows(
         "blocked_period_violations": [],
         "dayoff_violations": [],
         "lab_room_violations": [],
-        "ineligible_assignments": [],
     }
 
     jummah_mode = str(applied_policy.get("friday_jummah_mode") or "auto")
     check_settings_blocked = bool(applied_policy.get("check_settings_blocked_periods"))
     check_off_days = bool(applied_policy.get("check_teacher_off_days"))
     check_room_lab = bool(applied_policy.get("check_room_and_lab_rules"))
-    check_eligibility = bool(applied_policy.get("check_course_eligibility"))
 
     explicit_jummah_period: int | None = None
     if jummah_mode.startswith("p") and jummah_mode[1:].isdigit():
@@ -1624,28 +1604,6 @@ def _validate_rows(
                         )
                     )
                     break
-
-        if check_eligibility and effective_codes and not row.get("is_service"):
-            course_key = _normalize_course_code(str(row.get("subject_code") or ""))
-            if course_key in eligibility_by_course:
-                eligible_set, ineligible_set = eligibility_by_course[course_key]
-                bad_teacher = next(
-                    (
-                        tc
-                        for tc in effective_codes
-                        if tc in ineligible_set
-                        or (eligible_set and tc not in eligible_set)
-                    ),
-                    None,
-                )
-                if bad_teacher is not None:
-                    ineligible_assignments += 1
-                    details["ineligible_assignments"].append(
-                        row_detail(
-                            row,
-                            f"Teacher {bad_teacher} is not eligible for {course_key}.",
-                        )
-                    )
 
         # B+C joint-section membership overlap
         groups = {s.strip() for s in str(row["section"]).split("+") if s.strip()}
@@ -1763,7 +1721,6 @@ def _validate_rows(
         and blocked_period_violations == 0
         and dayoff_violations == 0
         and lab_room_violations == 0
-        and ineligible_assignments == 0
     )
 
     issue_specs = (
@@ -1783,11 +1740,6 @@ def _validate_rows(
         ),
         ("dayoff_violations", "Day-Off Violations", dayoff_violations),
         ("lab_room_violations", "Lab Room Violations", lab_room_violations),
-        (
-            "ineligible_assignments",
-            "Ineligible Assignments",
-            ineligible_assignments,
-        ),
     )
     blocking_issues = [
         {"key": key, "label": label, "count": count}
@@ -1823,7 +1775,6 @@ def _validate_rows(
         "blocked_period_violations": blocked_period_violations,
         "dayoff_violations": dayoff_violations,
         "lab_room_violations": lab_room_violations,
-        "ineligible_assignments": ineligible_assignments,
         "applied_policy": {
             **applied_policy,
             "resolved_friday_jummah_period": resolved_jummah_period,
@@ -2085,7 +2036,6 @@ def parse_rendered_workbook(
         blocked_periods=blocked_periods,
         teacher_off_days=cfg_maps.teacher_off_days,
         rooms_by_key=cfg_maps.rooms_by_key,
-        eligibility_by_course=cfg_maps.eligibility_by_course,
         applied_policy=applied_policy,
         resolved_jummah_period=resolved_jummah_period,
         warnings=warnings,

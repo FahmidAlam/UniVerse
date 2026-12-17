@@ -11,11 +11,11 @@ import {
   MagnifyingGlass,
   Megaphone,
   Play,
-  ShieldCheck,
+  ListChecks,
   SidebarSimple,
   SignOut,
   SlidersHorizontal,
-  Table,
+  Scales,
   UserCircle,
   UserList,
   UsersFour,
@@ -57,14 +57,11 @@ import {
   CAPABILITY_GROUP_LABELS,
   getCapabilitiesByGroup,
   getCapabilityByPath,
-  resolveLiveCapabilityDescriptor,
   type CapabilityGroup,
   type CapabilityIconKey,
 } from "@/core/capabilities";
 import { fetchAdminDashboardCounts } from "@/features/admin/services/adminDashboardService";
 import { useAuth } from "@/features/auth/AuthProvider";
-import { probeLiveSchedulingCapabilities } from "@/features/scheduling/services/schedulingCapabilities";
-import type { SchedulingGateState } from "@/features/scheduling/types";
 import { cn } from "@/lib/utils";
 import { EngineHealthBadge } from "@/shared/components/EngineHealthBadge";
 import { LedgerMark } from "@/shared/components/LedgerMark";
@@ -83,7 +80,7 @@ const GROUP_ORDER: readonly CapabilityGroup[] = [
 const NAV_TOOLTIP_BY_ID: Record<string, string> = {
   "admin.routine": "Manage published slots, weekly matrix, and schedule generation",
   "admin.routine-grid": "Full-screen 2D weekly timetable grid by section, faculty, or room",
-  "admin.scheduling": "Committee Scheduling Workbench",
+  "admin.scheduling": "What the solver must keep, and what it tries to keep",
 };
 
 const ICON_BY_KEY: Record<
@@ -93,12 +90,12 @@ const ICON_BY_KEY: Record<
   dashboard: Compass,
   routine: CalendarBlank,
   matrix: GridFour,
-  workbench: Table,
+  rules: Scales,
   courses: BookOpen,
   batches: UsersFour,
   rooms: Buildings,
   faculty: ChalkboardTeacher,
-  eligibility: ShieldCheck,
+  assignments: ListChecks,
   settings: SlidersHorizontal,
   broadcast: Megaphone,
   users: UserList,
@@ -143,14 +140,12 @@ function SidebarContent({
   collapsed = false,
   onToggleCollapse,
   attentionCounts,
-  liveGates,
 }: {
   onNavigate?: () => void;
   layoutGroupId: string;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   attentionCounts?: Record<string, number | undefined>;
-  liveGates?: SchedulingGateState | null;
 }) {
   const location = useLocation();
   const prefersReducedMotion = useReducedMotion() ?? false;
@@ -240,14 +235,8 @@ function SidebarContent({
           )}
         >
           {GROUP_ORDER.map((group, groupIdx) => {
-            const items = getCapabilitiesByGroup(group).map((cap) =>
-              resolveLiveCapabilityDescriptor(cap, liveGates),
-            );
+            const items = getCapabilitiesByGroup(group);
             const isGroupCollapsed = !collapsed && collapsedGroups[group];
-            const firstStagedIdx =
-              group === "configuration"
-                ? items.findIndex((c) => c.status === "staged-no-db")
-                : -1;
 
             return (
               <div key={group} className="flex flex-col gap-0.5">
@@ -287,7 +276,7 @@ function SidebarContent({
                   )}
                 >
                   <div className="flex min-h-0 flex-col gap-0.5 overflow-hidden">
-                    {items.map((cap, idx) => {
+                    {items.map((cap) => {
                       const Icon = ICON_BY_KEY[cap.iconKey];
                       const isActive =
                         location.pathname === cap.path ||
@@ -369,18 +358,6 @@ function SidebarContent({
                             </span>
                           )}
 
-                          {!collapsed &&
-                            liveGates &&
-                            (cap.status === "fail-closed-gate" ||
-                              cap.status === "staged-no-db") && (
-                              <Badge
-                                tone="neutral"
-                                mono
-                                className="shrink-0 px-1.5 py-[1px] text-[10px]"
-                              >
-                                Unavailable
-                              </Badge>
-                            )}
                         </NavLink>
                       );
 
@@ -402,17 +379,6 @@ function SidebarContent({
                         ) : (
                           <div key={cap.id}>{navLink}</div>
                         );
-
-                      if (!collapsed && firstStagedIdx > 0 && idx === firstStagedIdx) {
-                        return (
-                          <div
-                            key={cap.id}
-                            className="mt-1 border-t border-[var(--border-subtle)] pt-1.5"
-                          >
-                            {wrappedLink}
-                          </div>
-                        );
-                      }
 
                       return wrappedLink;
                     })}
@@ -453,8 +419,7 @@ function SidebarContent({
 const COMPACT_MOBILE_TITLES: Record<string, string> = {
   "admin.dashboard": "Dashboard",
   "admin.routine-grid": "Routine Matrix",
-  "admin.eligibility": "Course Eligibility",
-  "admin.scheduling": "Workbench",
+  "admin.course-assignments": "Assignments",
   "admin.settings": "Settings",
   "admin.routine": "Routine Console",
 };
@@ -529,20 +494,12 @@ export function AdminShell() {
     retry: false,
   });
 
-  const liveGatesQuery = useQuery({
-    queryKey: ["scheduling-live-gates", isDevPreview],
-    queryFn: () => probeLiveSchedulingCapabilities(isDevPreview),
-    staleTime: 60_000,
-    retry: false,
-  });
-
   const attentionCounts: Record<string, number | undefined> | undefined =
     overviewQuery.data
       ? {
           "admin.rooms": overviewQuery.data.timetableRooms,
           "admin.faculty": overviewQuery.data.timetableFaculty,
-          "admin.course-eligibility":
-            overviewQuery.data.timetableCourseEligibility,
+          "admin.course-assignments": overviewQuery.data.courseAssignments,
         }
       : undefined;
 
@@ -580,7 +537,6 @@ export function AdminShell() {
             collapsed={sidebarCollapsed}
             onToggleCollapse={toggleSidebar}
             attentionCounts={attentionCounts}
-            liveGates={liveGatesQuery.data}
           />
         </div>
       </aside>
@@ -655,7 +611,6 @@ export function AdminShell() {
                   <SidebarContent
                     layoutGroupId="drawer-admin-nav"
                     onNavigate={() => setDrawerOpen(false)}
-                    liveGates={liveGatesQuery.data}
                   />
                 </motion.div>
               </DialogContent>
@@ -779,7 +734,6 @@ export function AdminShell() {
       <CommandPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
-        liveGates={liveGatesQuery.data}
       />
     </div>
   );

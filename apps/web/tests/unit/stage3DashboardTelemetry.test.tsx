@@ -21,7 +21,7 @@ function makeCounts(
     notifications: 18,
     timetableRooms: 20,
     timetableFaculty: 28,
-    timetableCourseEligibility: 84,
+    courseAssignments: 84,
     activeVersionLabel: "Spring 2026 · v2026.2",
     checkedAt: "2026-11-28T10:00:00.000Z",
     source: "supabase",
@@ -232,7 +232,7 @@ describe("Stage 3 Dynamic Command Dashboard & Verified Telemetry", () => {
             activeRoutineEntries: 0,
             timetableRooms: 0,
             timetableFaculty: 0,
-            timetableCourseEligibility: 0,
+            courseAssignments: 0,
             batchLoadSummary: [],
             dailySlotLoadSummary: [],
             roomLoadSummary: [],
@@ -302,8 +302,8 @@ describe("Stage 3 Dynamic Command Dashboard & Verified Telemetry", () => {
       },
       { label: /Configured Rooms/i, href: "/admin/timetable/rooms", num: "20" },
       {
-        label: /Course Eligibility Rules/i,
-        href: "/admin/timetable/course-eligibility",
+        label: /Course Assignments/i,
+        href: "/admin/timetable/course-assignments",
         num: "84",
       },
     ];

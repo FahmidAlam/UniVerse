@@ -32,8 +32,7 @@ def render_fixture(rows=None, **cfg_kw):
                     for c, t in (("CSE-1101", "AAA"), ("CSE-1102", "AAA"),
                                  ("CSE-1151", "BBB"))]
     cfg = solver.load_config(override=make_config(**cfg_kw))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=8)
     data = render.render_bytes(res["rows"], ds["cohorts"], cfg)
     return res, openpyxl.load_workbook(io.BytesIO(data))
@@ -189,3 +188,18 @@ def test_a_blocked_period_is_left_blank_on_that_day_only():
     assert all(p != 4 for p, _ in friday), friday
     # The column still exists for the other days.
     assert wb["Sunday"].cell(row=render.HEADER_ROW, column=8).value is not None
+
+
+def test_saved_columns_on_the_break_never_cost_a_routine_its_export():
+    """Columns saved for a break after slot 3, with the break now after slot 4."""
+    periods = [{"idx": i, "label": "", "start": f"{7 + i:02}:00", "end": f"{7 + i:02}:50", "col": c}
+               for i, c in enumerate("DEFHIJK", start=1)]
+    cfg = solver.load_config(override=make_config(periods=periods, break_after_period=4))
+    assert cfg["periods"][3]["col"] == "H"  # the break's own column
+    rows = [{"day": "Sunday", "period": p["idx"], "batch": "66", "section": "A",
+             "subject_code": f"CSE-{p['idx']}", "teacher_code": "ABC", "teacher_codes": ["ABC"],
+             "room": "R1", "time_start": p["start"], "time_end": p["end"]} for p in periods]
+    ws = openpyxl.load_workbook(io.BytesIO(render.render_bytes(rows, ["66-A"], cfg)))["Sunday"]
+    line = [str(ws.cell(3, col).value or "") for col in range(4, 12)]
+    assert "CSE" not in line.pop(4)
+    assert all(f"CSE-{i}" in text for i, text in enumerate(line, start=1)), line

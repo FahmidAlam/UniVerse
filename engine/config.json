@@ -267,15 +267,6 @@
         "Friday"
       ]
     },
-    "STA": {
-      "full_name": "Syeda Tamanna Alam Monisha",
-      "dept": "CSE",
-      "designation": "Lecturer",
-      "off_days": [
-        "Friday",
-        "Saturday"
-      ]
-    },
     "KJH": {
       "full_name": "Kazi Md. Jahid Hasan",
       "dept": "CSE",
@@ -284,33 +275,6 @@
         "Friday",
         "Saturday"
       ]
-    },
-    "NSD": {
-      "full_name": "Nadia Sultana Daizy",
-      "dept": "English, LU",
-      "designation": "Lecturer",
-      "off_days": []
-    },
-    "HM": {
-      "full_name": "Humaira Mizan",
-      "dept": "English, LU",
-      "designation": "Lecturer",
-      "off_days": []
-    },
-    "PRP": {
-      "full_name": "Puroby Roy Puja",
-      "dept": "CSE, LU",
-      "designation": "Part Time Lecturer",
-      "off_days": [
-        "Sunday",
-        "Monday"
-      ]
-    },
-    "SH": {
-      "full_name": "Sanjida Haque",
-      "dept": "English, LU",
-      "designation": "Lecturer",
-      "off_days": []
     },
     "AAF": {
       "full_name": null,
@@ -360,24 +324,6 @@
         "Friday"
       ]
     },
-    "BA": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
-    "OKM": {
-      "full_name": "Omme Kulsum Mili",
-      "dept": "English, LU",
-      "designation": "Lecturer",
-      "off_days": []
-    },
-    "NNP": {
-      "full_name": "Nazmun Nahar Papri",
-      "dept": "CE, LU",
-      "designation": "Lecturer",
-      "off_days": []
-    },
     "JIM": {
       "full_name": "Md. Jehadul Islam Mony",
       "dept": "CSE",
@@ -386,12 +332,6 @@
         "Sunday",
         "Saturday"
       ]
-    },
-    "MR": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
     },
     "JAC": {
       "full_name": "Md. Jalal Uddin Chowdhury",
@@ -402,12 +342,6 @@
         "Friday"
       ]
     },
-    "MTC": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
     "SAB": {
       "full_name": "Sabia Akter Bhuiyan",
       "dept": "CSE",
@@ -417,37 +351,10 @@
         "Saturday"
       ]
     },
-    "NT": {
-      "full_name": "Nishat Tasneem",
-      "dept": "PH",
-      "designation": "Adjunct Faculty",
-      "off_days": []
-    },
-    "DCP": {
-      "full_name": "Dipta Chandra Paul",
-      "dept": "CSE",
-      "designation": "Lecturer",
-      "off_days": [
-        "Sunday",
-        "Monday"
-      ]
-    },
-    "BKN": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
     "MSI": {
       "full_name": "Md. Shamimul Islam",
       "dept": "BuA, LU",
       "designation": "Assistant Professor",
-      "off_days": []
-    },
-    "ATT": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
       "off_days": []
     },
     "MFA": {
@@ -462,12 +369,6 @@
       "designation": null,
       "off_days": []
     },
-    "MMK": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
     "NIR": {
       "full_name": "Nahidul Islam Rupom",
       "dept": "CSE",
@@ -477,28 +378,10 @@
         "Tuesday"
       ]
     },
-    "SAS": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
     "STH": {
       "full_name": null,
       "dept": null,
       "designation": null,
-      "off_days": []
-    },
-    "MRT": {
-      "full_name": "Muntaha",
-      "dept": "PH",
-      "designation": null,
-      "off_days": []
-    },
-    "AFB": {
-      "full_name": "Afshana Begum",
-      "dept": "EEE, LU",
-      "designation": "Lecturer",
       "off_days": []
     },
     "MMR": {
@@ -517,18 +400,6 @@
       "full_name": null,
       "dept": null,
       "designation": null,
-      "off_days": []
-    },
-    "MAAH": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
-    "MTU": {
-      "full_name": "Mohammed Taj Uddin",
-      "dept": "Statistics, SUST",
-      "designation": "Adjunct Professor",
       "off_days": []
     },
     "PRB": {
@@ -552,12 +423,6 @@
       "designation": "Part Time Lecturer",
       "off_days": []
     },
-    "NNN": {
-      "full_name": "Nowshin Noweer Nisa",
-      "dept": "BuA, LU",
-      "designation": "Part Time Lecturer",
-      "off_days": []
-    },
     "SBT": {
       "full_name": "Sudipta Banik Trisha",
       "dept": "CSE, SEC",
@@ -571,18 +436,6 @@
       "full_name": "Md. Salauddin Ahmed",
       "dept": "EEE, LU",
       "designation": "Part Time Lecturer",
-      "off_days": []
-    },
-    "HMMR": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
-    "MRH": {
-      "full_name": "Md. Rashidul Hasan",
-      "dept": "PH, LU",
-      "designation": "Assistant Professor",
       "off_days": []
     },
     "ASD": {
@@ -674,30 +527,6 @@
         "Monday"
       ]
     },
-    "NMC": {
-      "full_name": "Nuzhat Madeha Chowdhury",
-      "dept": "CSE",
-      "designation": "Adjunct Lecturer",
-      "off_days": []
-    },
-    "MSR": {
-      "full_name": "Mohammad Shoaib Rahman",
-      "dept": "CSE",
-      "designation": "Lecturer",
-      "off_days": [
-        "Friday",
-        "Saturday"
-      ]
-    },
-    "RHM": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": [
-        "Sunday",
-        "Saturday"
-      ]
-    },
     "AFZ": {
       "full_name": "Md. Arifuzzaman",
       "dept": "CSE",
@@ -716,24 +545,6 @@
         "Saturday"
       ]
     },
-    "ZMM": {
-      "full_name": "Zumana Islam Mou",
-      "dept": "CSE, LU",
-      "designation": "Lecturer",
-      "off_days": [
-        "Thursday",
-        "Friday"
-      ]
-    },
-    "SHA": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": [
-        "Friday",
-        "Saturday"
-      ]
-    },
     "NAC": {
       "full_name": "Naeem Ahsan Chowdhury",
       "dept": "CSE, LU",
@@ -742,12 +553,6 @@
         "Thursday",
         "Friday"
       ]
-    },
-    "RA": {
-      "full_name": "Mr. Riju Ahmed",
-      "dept": "BuA, LU",
-      "designation": "Lecturer (MIS)",
-      "off_days": []
     },
     "SMD": {
       "full_name": "Somapika Das",
@@ -762,42 +567,6 @@
       "full_name": "Mr. Ashraful Islam Chowdhury",
       "dept": "BuA",
       "designation": "Assistant Professor",
-      "off_days": []
-    },
-    "MKJ": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": [
-        "Friday",
-        "Saturday"
-      ]
-    },
-    "SIS": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": [
-        "Friday",
-        "Saturday"
-      ]
-    },
-    "MNI": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
-    "MSN": {
-      "full_name": null,
-      "dept": null,
-      "designation": null,
-      "off_days": []
-    },
-    "MAO": {
-      "full_name": "Md. Ali Omar",
-      "dept": "English, LU",
-      "designation": "Lecturer",
       "off_days": []
     },
     "ABM": {
@@ -881,7 +650,6 @@
       "Friday",
       "Saturday"
     ],
-    "weeks_in_term": 14,
     "blocked_periods": {
       "Friday": [
         4
@@ -900,7 +668,6 @@
       "compactness": 3,
       "spread": 2,
       "late_slot": 1
-    },
-    "fixed_sessions_per_week": 2
+    }
   }
 }

@@ -13,8 +13,7 @@ export interface CourseDistributionOfferingRow {
   conductingDept: string;
   students: number | null;
   teacher: string;
-  totalClasses: number | null;
-  classDuration: number | null;
+  /** From Settings or Courses. Shown in the app, never written to the file. */
   classesPerWeek: number | null;
 }
 
@@ -36,16 +35,11 @@ export const CANONICAL_DISTRIBUTION_HEADERS = [
   "Conducting Dept",
   "No. of Students",
   "Teacher",
-  "No. of Classes",
-  "Class Duration",
-  "Class/Week",
 ] as const;
 
 const LAB_TITLE_RE =
   /\b(lab|laboratory|sessional|practical|workshop|drawing|cad|simulation)\b/i;
 const PROJECT_TITLE_RE = /\b(project|thesis|internship|capstone)\b/i;
-const ML_TITLE_RE = /\bmachine\s+learning\b/i;
-const ML_ABBREV_RE = /(?<![A-Za-z])ML(?![A-Za-z])/;
 
 export function isLabCourseCode(
   code: string,
@@ -67,66 +61,6 @@ export function isLabCourseCode(
     }
   }
   return false;
-}
-
-export interface ComputeDistributionSessionsOptions {
-  lowCreditCseTheoryConsecutive?: boolean;
-  title?: string | null;
-  theorySlotMode?: "default" | "consecutive_pair" | "single_slot" | null;
-}
-
-export function computeDistributionSessions(
-  credit: number | null,
-  weeksInTerm: number,
-  isLab: boolean,
-  options?: ComputeDistributionSessionsOptions,
-): {
-  totalClasses: number;
-  classesPerWeek: number;
-  ruleBadge: string;
-} {
-  const safeWeeks = Math.max(1, Math.round(weeksInTerm || 14));
-  const cr = credit ?? 3;
-  let classesPerWeek = 2;
-  let ruleBadge = "3 Cr Theory · 2/wk";
-
-  if (isLab) {
-    if (cr >= 2) {
-      classesPerWeek = 3;
-      ruleBadge = "Sessional · 3/wk";
-    } else if (cr <= 1.0 + 1e-6) {
-      classesPerWeek = 1;
-      ruleBadge = "1 Cr Sessional · 1/wk";
-    } else {
-      classesPerWeek = 2;
-      ruleBadge = "Sessional · 2/wk";
-    }
-  } else if (cr <= 2) {
-    const mode = options?.theorySlotMode ?? "default";
-    const title = (options?.title ?? "").trim();
-    const isMl = Boolean(title) && (ML_TITLE_RE.test(title) || ML_ABBREV_RE.test(title));
-    if (mode === "single_slot") {
-      classesPerWeek = 1;
-      ruleBadge = "2 Cr Theory · 1/wk";
-    } else if (mode === "consecutive_pair" || isMl) {
-      classesPerWeek = 2;
-      ruleBadge = isMl
-        ? "2 Cr Theory (ML) · 2 Consecutive/wk"
-        : "1–2 Cr Theory · 1-Day 2-Slot Block";
-    } else if (options?.lowCreditCseTheoryConsecutive === false) {
-      classesPerWeek = 1;
-      ruleBadge = "2 Cr Theory · 1/wk";
-    } else {
-      classesPerWeek = 2;
-      ruleBadge = "1–2 Cr Theory · 1-Day 2-Slot Block";
-    }
-  }
-
-  return {
-    totalClasses: classesPerWeek * safeWeeks,
-    classesPerWeek,
-    ruleBadge,
-  };
 }
 
 export function splitTeacherTokens(teacherRaw: string): string[] {
@@ -170,7 +104,6 @@ function splitCsvLine(line: string): string[] {
 
 export function parseDistributionPaste(
   text: string,
-  weeksInTerm = 14,
 ): CourseDistributionOfferingRow[] {
   const lines = text
     .split(/\r?\n/)
@@ -197,15 +130,6 @@ export function parseDistributionPaste(
     if (!batch && !courseCode) continue;
 
     const credit = parseOptionalNumber(cols[4]);
-    const isLab = isLabCourseCode(courseCode, courseTitle, credit);
-    const derived = computeDistributionSessions(credit, weeksInTerm, isLab, {
-      title: courseTitle,
-    });
-
-    const parsedTotal = parseOptionalNumber(cols[9]);
-    const parsedDuration = parseOptionalNumber(cols[10]);
-    const parsedPerWeek = parseOptionalNumber(cols[11]);
-
     rows.push({
       id: `paste-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
       batch,
@@ -217,9 +141,7 @@ export function parseDistributionPaste(
       conductingDept: cols[6] || "CSE",
       students: parseOptionalNumber(cols[7]),
       teacher: cols[8] ?? "",
-      totalClasses: parsedTotal ?? derived.totalClasses,
-      classDuration: parsedDuration ?? 1.5,
-      classesPerWeek: parsedPerWeek ?? derived.classesPerWeek,
+      classesPerWeek: null,
     });
   }
 
@@ -263,13 +185,13 @@ function buildWorksheetXml(
   const institution = meta.institutionName?.trim() || "LEADING UNIVERSITY";
   const department =
     meta.departmentName?.trim() || "Department of Computer Science & Engineering";
-  const term = meta.termLabel?.trim() || "Fall 2026";
+  const term = meta.termLabel?.trim();
 
   const xmlRows: string[] = [];
   xmlRows.push(`<row r="1">${xmlStringCell("A1", institution)}</row>`);
   xmlRows.push(`<row r="2">${xmlStringCell("A2", department)}</row>`);
   xmlRows.push(
-    `<row r="3">${xmlStringCell("A3", `List of Offered Courses for ${term}`)}</row>`,
+    `<row r="3">${xmlStringCell("A3", term ? `List of Offered Courses for ${term}` : "List of Offered Courses")}</row>`,
   );
 
   const includeServiceColumn = rows.some((r) => typeof r.isService === "boolean");
@@ -322,21 +244,12 @@ function buildWorksheetXml(
     if (row.teacher.trim()) {
       cells.push(xmlStringCell(`I${excelRow}`, row.teacher.trim()));
     }
-    if (row.totalClasses !== null && Number.isFinite(row.totalClasses)) {
-      cells.push(xmlNumberCell(`J${excelRow}`, Math.round(row.totalClasses)));
-    }
-    if (row.classDuration !== null && Number.isFinite(row.classDuration)) {
-      cells.push(xmlNumberCell(`K${excelRow}`, row.classDuration));
-    }
-    if (row.classesPerWeek !== null && Number.isFinite(row.classesPerWeek)) {
-      cells.push(xmlNumberCell(`L${excelRow}`, Math.round(row.classesPerWeek)));
-    }
     if (includeServiceColumn && typeof row.isService === "boolean") {
       const effectiveIsService =
         batchNumeric !== null && !/^(GED|WD|WE)/i.test(normalizedSection)
           ? false
           : row.isService;
-      cells.push(xmlStringCell(`M${excelRow}`, effectiveIsService ? "Yes" : "No"));
+      cells.push(xmlStringCell(`J${excelRow}`, effectiveIsService ? "Yes" : "No"));
     }
 
     if (cells.length > 0) {

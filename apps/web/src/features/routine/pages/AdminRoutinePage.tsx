@@ -3,25 +3,18 @@ import {
   ClockCounterClockwise,
   GridFour,
   ListChecks,
-  LockSimple,
   Play,
-  ShieldCheck,
   Table,
   UploadSimple,
 } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import { lazy, Suspense } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { LedgerTableSkeleton } from "@/components/ui/AsyncStates";
-import { Badge } from "@/components/ui/Badge";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
-import { useAuth } from "@/features/auth/AuthProvider";
-import { DistributionStudioTab } from "@/features/routine/components/DistributionStudioTab";
 import { GenerateRoutineTab } from "@/features/routine/components/GenerateRoutineTab";
 import { ManagePublishedTab } from "@/features/routine/components/ManagePublishedTab";
 import { useRoutineOperationsStore } from "@/features/routine/store/routineOperationsStore";
-import { probeLiveSchedulingCapabilities } from "@/features/scheduling/services/schedulingCapabilities";
 import { cn } from "@/lib/utils";
 import { TOUCH_TAP_CLASS } from "@/shared/lib/touch";
 import { SPRING_LAYOUT } from "@/shared/motion/tokens";
@@ -69,39 +62,16 @@ function resolveRoutineTab(raw: string | null): RoutineTabId {
 }
 
 export function AdminRoutinePage() {
-  const { isDevPreview } = useAuth();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const activeTab = resolveRoutineTab(searchParams.get("tab"));
-  const { solverPhase, setActiveSource, setGenerateInputMode } =
-    useRoutineOperationsStore();
+  const { solverPhase, setActiveSource } = useRoutineOperationsStore();
   const prefersReducedMotion = useReducedMotion() ?? false;
 
-  const gateProbeQuery = useQuery({
-    queryKey: ["scheduling-live-gates", isDevPreview],
-    queryFn: () => probeLiveSchedulingCapabilities(isDevPreview),
-    staleTime: 60_000,
-    retry: false,
-  });
-
-  const gates = gateProbeQuery.data;
-  const gatesABCLive = Boolean(
-    gates?.gateA.unlocked && gates?.gateB.unlocked && gates?.gateC.unlocked,
-  );
-  const gatesABCDLive = Boolean(gatesABCLive && gates?.gateD.unlocked);
-  const gatesABLive = Boolean(gates?.gateA.unlocked && gates?.gateB.unlocked);
-  const gateAOnlyLive = Boolean(gates?.gateA.unlocked && !gates?.gateB.unlocked);
-  const workbenchBadgeLabel = gatesABCDLive
-    ? "Ready"
-    : gatesABCLive || gatesABLive || gateAOnlyLive
-      ? "Partial"
-      : "Unavailable";
-
-  const selectTab = (tab: RoutineTabId) => {
-    setSearchParams({ tab }, { replace: false });
-  };
-
   // Backward-compatible redirect: 2D Grid now lives exclusively in Routine Matrix (/admin/timetable/grid)
+  if (activeTab === "distribution") {
+    return <Navigate to="/admin/timetable/course-assignments" replace />;
+  }
   if (activeTab === "grid") {
     return <Navigate to="/admin/timetable/grid" replace />;
   }
@@ -112,39 +82,6 @@ export function AdminRoutinePage() {
         title="Routine Operations"
         subtitle="Generate semester routines, upload rendered workbooks, manage live class slots, and restore archived versions."
         noPrint
-        actions={
-          <Link
-            to="/admin/scheduling"
-            data-testid="track2-workbench-status-link"
-            className="btn-secondary group !h-[36px] !text-[12.5px] no-underline"
-          >
-            {gatesABCDLive ? (
-              <ShieldCheck size={14} className="text-[var(--sem-lab-bar)]" aria-hidden="true" />
-            ) : (
-              <LockSimple size={14} aria-hidden="true" />
-            )}
-            <span>Scheduling Workbench</span>
-            <Badge
-              tone={gatesABCDLive ? "lab" : gatesABLive || gateAOnlyLive ? "theory" : "joint"}
-              dot={false}
-              mono
-              data-testid="track2-workbench-gate-badge"
-            >
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 rounded-full",
-                  gatesABCDLive
-                    ? "bg-[var(--sem-lab-bar)]"
-                    : gatesABLive || gateAOnlyLive
-                      ? "bg-[var(--sem-pine-bar)]"
-                      : "bg-[var(--sem-joint-bar)]",
-                )}
-                aria-hidden="true"
-              />
-              {workbenchBadgeLabel}
-            </Badge>
-          </Link>
-        }
       >
         {/* URL-Synced Route Strip (Semantic <nav> + <Link aria-current="page">, lazy mounts active view) */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -204,11 +141,11 @@ export function AdminRoutinePage() {
 
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              to="/admin/timetable/course-eligibility"
+              to="/admin/timetable/course-assignments"
               className="btn-secondary !h-[34px] !px-3 !text-[12px] no-underline"
             >
               <Table size={14} aria-hidden="true" />
-              <span>Course Matrix</span>
+              <span>Course Assignments</span>
             </Link>
             <Link
               to="/admin/timetable/grid"
@@ -233,14 +170,6 @@ export function AdminRoutinePage() {
             : { duration: 0.15, ease: [0.16, 1, 0.3, 1] }
         }
       >
-        {activeTab === "distribution" && (
-          <DistributionStudioTab
-            onGenerateFromSheet={() => {
-              setGenerateInputMode("sheet");
-              selectTab("generate");
-            }}
-          />
-        )}
         {activeTab === "manage" && <ManagePublishedTab />}
         {activeTab === "generate" && (
           <GenerateRoutineTab
@@ -248,8 +177,8 @@ export function AdminRoutinePage() {
               setActiveSource("candidate");
               navigate("/admin/timetable/grid?from=generate");
             }}
-            onOpenDistributionSheet={() =>
-              navigate("/admin/timetable/course-eligibility")
+            onOpenAssignments={() =>
+              navigate("/admin/timetable/course-assignments")
             }
           />
         )}

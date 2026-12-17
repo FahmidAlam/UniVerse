@@ -62,7 +62,7 @@ def _valid_base_payload() -> dict:
                 "dept": "CSE",
             },
             {
-                "acronym": "MRH",
+                "acronym": "MMH",
                 "employment_type": "guest",
                 "off_days": [],
                 "available_slots": [{"day": "Sunday", "period_idx": 1}],
@@ -147,7 +147,7 @@ def test_preflight_allows_three_off_days_when_explicitly_authorized():
     assert report["ok"] is True
 
 
-def test_preflight_flags_cd1_pending_teacher_and_credit_mismatch():
+def test_preflight_flags_pending_teachers_and_ignores_the_class_count_formulas():
     payload = _valid_base_payload()
     payload["courses"].append({
         "code": "CSE-1103",
@@ -165,9 +165,7 @@ def test_preflight_flags_cd1_pending_teacher_and_credit_mismatch():
     assert report["ok"] is False
     blocker_ids = {b["id"] for b in report["blockers"]}
     assert "cd1-pending-teachers" in blocker_ids
-    assert "cd1-uncached-formulas" in blocker_ids
-    warning_ids = {w["id"] for w in report["warnings"]}
-    assert "r12-r13-credit-sessions" in warning_ids
+    assert blocker_ids == {"cd1-pending-teachers"}
 
 
 def test_validate_policy_readiness_endpoint_enforces_admin_auth(monkeypatch: pytest.MonkeyPatch):

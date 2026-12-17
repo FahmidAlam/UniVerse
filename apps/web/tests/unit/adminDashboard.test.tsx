@@ -17,7 +17,7 @@ function makeCounts(
     notifications: 18,
     timetableRooms: 0,
     timetableFaculty: 0,
-    timetableCourseEligibility: 0,
+    courseAssignments: 0,
     activeVersionLabel: "Spring 2026 · v2026.2",
     batchLoadSummary: [],
     roomCategorySummary: [],
@@ -55,8 +55,8 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
       "Illustrative preview — disconnected from live Supabase & FastAPI backends.",
     );
     expect(
-      screen.getByTestId("empty-eligibility-warning").textContent,
-    ).toContain("0 configured eligibility records");
+      screen.getByTestId("missing-baseline-warning").textContent,
+    ).toContain("No course assignments yet");
     expect(document.body.textContent).not.toMatch(/\.xlsx/i);
   });
 
@@ -68,7 +68,7 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
             source: "supabase",
             timetableRooms: 30,
             timetableFaculty: 56,
-            timetableCourseEligibility: 142,
+            courseAssignments: 142,
             routines: 796,
           })}
           isLoading={false}
@@ -80,10 +80,10 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
     );
 
     expect(screen.queryByTestId("dev-preview-banner")).toBeNull();
-    expect(screen.queryByTestId("empty-eligibility-warning")).toBeNull();
+    expect(screen.queryByTestId("missing-baseline-warning")).toBeNull();
     expect(document.body.textContent).toContain("4 of 4 baseline categories present");
     expect(document.body.textContent).toContain("30 configured");
-    expect(document.body.textContent).toContain("142 eligibility records");
+    expect(document.body.textContent).toContain("142 section assignments");
   });
 
   it("dynamically enumerates only missing baseline stages in the warning alert", () => {
@@ -94,7 +94,7 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
             source: "supabase",
             timetableRooms: 30,
             timetableFaculty: 76,
-            timetableCourseEligibility: 0,
+            courseAssignments: 0,
             routines: 796,
           })}
           isLoading={false}
@@ -105,8 +105,8 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
       </MemoryRouter>,
     );
 
-    const warnText = screen.getByTestId("empty-eligibility-warning").textContent ?? "";
-    expect(warnText).toContain("0 course eligibility links");
+    const warnText = screen.getByTestId("missing-baseline-warning").textContent ?? "";
+    expect(warnText).toContain("0 course assignments");
     expect(warnText).not.toContain("0 room pools");
     expect(warnText).not.toContain("0 faculty profiles");
   });
@@ -120,7 +120,7 @@ describe("Backend-derived AdminDashboardView (Phase 1A honesty & async states)",
             routines: 0,
             timetableRooms: 0,
             timetableFaculty: 0,
-            timetableCourseEligibility: 0,
+            courseAssignments: 0,
           })}
           isLoading={false}
           isFetching={false}

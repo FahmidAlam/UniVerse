@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def ds():
-    return ingest.ingest_path(str(WORKBOOK), weeks_in_term=14)
+    return ingest.ingest_path(str(WORKBOOK))
 
 
 def test_one_offering_per_cohort_and_course(ds):
@@ -42,9 +42,10 @@ def test_one_offering_per_cohort_and_course(ds):
 def test_the_eighteen_shared_offerings_are_collapsed(ds):
     shared = [o for o in ds["offerings"] if len(o["teachers"]) > 1]
     assert len(shared) == 18
-    # Each was producing four weekly classes instead of two.
-    assert all(o["required_sessions"] == 2 for o in shared)
-    assert ds["meta"]["sessions"] == 656
+    # Two teachers share the classes of one course; they do not double them.
+    for o in shared:
+        table = ingest.DEFAULT_CLASSES_PER_WEEK["lab" if o["is_lab"] else "theory"]
+        assert o["required_sessions"] == table[ingest.credit_key(o["credit"])]
 
 
 def test_shared_offerings_print_under_the_same_teacher_as_the_official_routine(ds):
@@ -60,13 +61,12 @@ def test_shared_offerings_print_under_the_same_teacher_as_the_official_routine(d
 
 
 def test_cse_4116_needs_three_classes_a_week(ds):
-    """38 whole-term classes over 14 weeks. The published routine puts it on
+    """A 2-credit lab meets three times. The published routine puts it on
     Sun P1, Mon P1 and Tue P4; the old engine gave it two slots."""
     for o in ds["offerings"]:
         if o["code"] == "CSE-4116":
-            assert o["classes_total"] == 38
             assert o["required_sessions"] == 3
-    assert ds["meta"]["sessions_per_week_histogram"] == {2: 319, 3: 6}
+    assert ds["meta"]["sessions_per_week_histogram"] == {1: 28, 2: 286, 3: 11}
 
 
 def test_missing_batch_exclusions_and_non_timetabled_projects_are_distinct(ds):
@@ -99,33 +99,3 @@ def test_the_real_distribution_solves_completely(ds):
     assert len(res["rows"]) + len(res["service_rows"]) == ds["meta"]["sessions"]
 
 
-# ── the department's fixed-rate rule, on the real file ───────────────────
-
-def test_the_fixed_rate_flattens_the_real_distribution_to_two_a_week():
-    """Every course twice a week, including the six that need three.
-
-    The derivation above is the honest reading of the workbook; this is the
-    rule the department chose instead. Both are pinned so a change to either
-    is deliberate.
-    """
-    ds = ingest.ingest_path(str(WORKBOOK), weeks_in_term=14,
-                            fixed_sessions_per_week=2)
-    assert ds["meta"]["sessions_per_week_histogram"] == {2: 325}
-    assert ds["meta"]["sessions"] == 650          # non-timetabled project rows excluded
-    assert ds["meta"]["fixed_sessions_per_week"] == 2
-
-
-def test_the_six_short_changed_sections_are_named_on_the_real_file():
-    ds = ingest.ingest_path(str(WORKBOOK), weeks_in_term=14,
-                            fixed_sessions_per_week=2)
-    short = [w for w in ds["warnings"] if "fixed rate" in w]
-    assert len(short) == 6
-    assert all("CSE-4116" in w and "10 class(es)" in w for w in short)
-    cohorts = {w.split()[1].rstrip(":") for w in short}
-    assert cohorts == {f"60-{s}" for s in "ABCDEF"}
-
-
-def test_the_shipped_engine_config_carries_the_departments_rule():
-    """`config.json` is the fallback the engine uses when the app sends no
-    settings, so it must agree with what Timetable Settings stores."""
-    assert solver.load_config()["fixed_sessions_per_week"] == 2

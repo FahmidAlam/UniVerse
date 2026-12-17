@@ -1,33 +1,3 @@
-import type {
-  FacultyEmploymentType,
-  TimetableFacultyRecord,
-} from "@/features/admin/services/facultyService";
-import type { CourseDistributionOfferingRow } from "@/features/routine/services/distributionXlsxBuilder";
-
-export interface ScannedWorkbookTeacher {
-  acronym: string;
-  suggestedDept: string | null;
-  occurrenceCount: number;
-}
-
-export interface InactiveWorkbookTeacher extends ScannedWorkbookTeacher {
-  existingId: string;
-  existingFullName: string | null;
-  existingDept: string | null;
-  existingDesignation: string | null;
-  existingOffDays: string[];
-  existingCourses: string[];
-  existingEmploymentType: FacultyEmploymentType;
-  existingAllowThreeOffDays: boolean;
-  existingIsSustAdjunct: boolean;
-}
-
-export interface WorkbookFacultyDiff {
-  missing: ScannedWorkbookTeacher[];
-  inactive: InactiveWorkbookTeacher[];
-  matched: ScannedWorkbookTeacher[];
-}
-
 const PLACEHOLDER_TOKENS = new Set([
   "TBA",
   "TBD",
@@ -55,100 +25,6 @@ export function normalizeTeacherAcronyms(raw: string): string[] {
     out.push(clean);
   }
   return out;
-}
-
-function aggregateTeachers(
-  pairs: ReadonlyArray<{ teacherRaw: string; deptRaw?: string | null }>,
-): ScannedWorkbookTeacher[] {
-  const byAcronym = new Map<
-    string,
-    { count: number; deptCounts: Map<string, number> }
-  >();
-
-  for (const { teacherRaw, deptRaw } of pairs) {
-    const tokens = normalizeTeacherAcronyms(teacherRaw);
-    const cleanDept = deptRaw?.trim() ? deptRaw.trim() : null;
-    for (const acro of tokens) {
-      let entry = byAcronym.get(acro);
-      if (!entry) {
-        entry = { count: 0, deptCounts: new Map() };
-        byAcronym.set(acro, entry);
-      }
-      entry.count += 1;
-      if (cleanDept) {
-        entry.deptCounts.set(cleanDept, (entry.deptCounts.get(cleanDept) ?? 0) + 1);
-      }
-    }
-  }
-
-  const result: ScannedWorkbookTeacher[] = [];
-  for (const [acronym, entry] of byAcronym.entries()) {
-    let bestDept: string | null = null;
-    let bestCount = -1;
-    for (const [dept, cnt] of entry.deptCounts.entries()) {
-      if (cnt > bestCount) {
-        bestCount = cnt;
-        bestDept = dept;
-      }
-    }
-    result.push({
-      acronym,
-      suggestedDept: bestDept,
-      occurrenceCount: entry.count,
-    });
-  }
-
-  return result.sort((a, b) => a.acronym.localeCompare(b.acronym));
-}
-
-export function scanTeachersFromDistributionRows(
-  rows: readonly CourseDistributionOfferingRow[],
-): ScannedWorkbookTeacher[] {
-  return aggregateTeachers(
-    rows.map((r) => ({
-      teacherRaw: r.teacher ?? "",
-      deptRaw: r.conductingDept ?? null,
-    })),
-  );
-}
-
-export function diffScannedTeachersAgainstFaculty(
-  scanned: readonly ScannedWorkbookTeacher[],
-  faculty: readonly TimetableFacultyRecord[],
-): WorkbookFacultyDiff {
-  const byAcronym = new Map<string, TimetableFacultyRecord>();
-  for (const f of faculty) {
-    const key = f.acronym.trim().toUpperCase();
-    if (key) byAcronym.set(key, f);
-  }
-
-  const missing: ScannedWorkbookTeacher[] = [];
-  const inactive: InactiveWorkbookTeacher[] = [];
-  const matched: ScannedWorkbookTeacher[] = [];
-
-  for (const item of scanned) {
-    const existing = byAcronym.get(item.acronym.trim().toUpperCase());
-    if (!existing) {
-      missing.push(item);
-    } else if (!existing.is_active) {
-      inactive.push({
-        ...item,
-        existingId: existing.id,
-        existingFullName: existing.full_name,
-        existingDept: existing.dept,
-        existingDesignation: existing.designation,
-        existingOffDays: [...existing.off_days],
-        existingCourses: [...existing.courses],
-        existingEmploymentType: existing.employment_type ?? "permanent",
-        existingAllowThreeOffDays: Boolean(existing.allow_three_off_days),
-        existingIsSustAdjunct: Boolean(existing.is_sust_adjunct),
-      });
-    } else {
-      matched.push(item);
-    }
-  }
-
-  return { missing, inactive, matched };
 }
 
 // ── Lightweight Zero-Dependency OOXML (.xlsx) Reader ─────────────────────────
@@ -401,7 +277,8 @@ export function parseWorkbookStyleFlags(
   const redFillIds = new Set<number>();
   const fillsBlock = /<fills\b[^>]*>([\s\S]*?)<\/fills>/.exec(stylesXml)?.[1];
   if (fillsBlock) {
-    const fillRe = /<fill\b[^>]*>([\s\S]*?)<\/fill>/g;
+    // An empty `<fill/>` or `<font/>` still takes a number; missing one shifts all the rest.
+    const fillRe = /<fill\b[^>]*?(?:\/>|>([\s\S]*?)<\/fill>)/g;
     let fm: RegExpExecArray | null;
     let fillIdx = 0;
     while ((fm = fillRe.exec(fillsBlock)) !== null) {
@@ -431,7 +308,7 @@ export function parseWorkbookStyleFlags(
   const fontFlags: Array<{ redFont: boolean; strike: boolean }> = [];
   const fontsBlock = /<fonts\b[^>]*>([\s\S]*?)<\/fonts>/.exec(stylesXml)?.[1];
   if (fontsBlock) {
-    const fontRe = /<font\b[^>]*>([\s\S]*?)<\/font>/g;
+    const fontRe = /<font\b[^>]*?(?:\/>|>([\s\S]*?)<\/font>)/g;
     let fnm: RegExpExecArray | null;
     while ((fnm = fontRe.exec(fontsBlock)) !== null) {
       const fontBody = fnm[1] ?? "";
@@ -724,76 +601,4 @@ export async function parseCourseDistributionXlsxRows(
   const sharedStrings = parseSharedStrings(sharedStringsXml);
   const styleFlags = parseWorkbookStyleFlags(stylesXml);
   return parseWorksheetRows(sheetXml, sharedStrings, styleFlags);
-}
-
-export function scanTeachersFromRowMap(
-  rowMap: Map<number, Map<number, string>>,
-): ScannedWorkbookTeacher[] {
-  // Locate Batch, Course Code, Teacher & Conducting Dept columns dynamically from header row
-  const headerRowNum = findCourseDistributionHeaderRow(rowMap);
-  const headerRow = rowMap.get(headerRowNum);
-  let batchCol: number | null = null;
-  let codeCol: number | null = null;
-  let teacherCol: number | null = null;
-  let deptCol = 6;
-  if (headerRow) {
-    for (const [colIdx, label] of headerRow.entries()) {
-      const lower = label.toLowerCase();
-      if (lower.startsWith("batch")) {
-        batchCol = colIdx;
-      } else if (lower.startsWith("course code")) {
-        codeCol = colIdx;
-      } else if (
-        lower.startsWith("teacher") ||
-        lower.includes("teacher") ||
-        lower.includes("faculty") ||
-        lower.includes("instructor")
-      ) {
-        teacherCol = colIdx;
-      } else if (lower.startsWith("conducting")) {
-        deptCol = colIdx;
-      }
-    }
-  } else {
-    batchCol = 0;
-    codeCol = 2;
-    teacherCol = 8;
-  }
-
-  if (teacherCol === null) {
-    return [];
-  }
-
-  const pairs: Array<{ teacherRaw: string; deptRaw: string | null }> = [];
-  for (const [rowNum, cells] of rowMap.entries()) {
-    if (rowNum <= headerRowNum) continue;
-    if (batchCol !== null || codeCol !== null) {
-      const batchVal = batchCol !== null ? (cells.get(batchCol)?.trim() ?? "") : "";
-      const codeVal = codeCol !== null ? (cells.get(codeCol)?.trim() ?? "") : "";
-      if (!batchVal && !codeVal) continue;
-    }
-    const teacherRaw = cells.get(teacherCol) ?? "";
-    if (!teacherRaw) continue;
-    const deptRaw = cells.get(deptCol) ?? null;
-    pairs.push({ teacherRaw, deptRaw });
-  }
-
-  return aggregateTeachers(pairs);
-}
-
-/**
- * Scan teacher acronyms from an uploaded Course Distribution `.xlsx` file.
- * Fails gracefully (returns `[]`) on malformed/unsupported files so it can
- * never block or crash `Run CP-SAT Solver`.
- */
-export async function scanTeachersFromXlsxBytes(
-  bytes: Uint8Array,
-): Promise<ScannedWorkbookTeacher[]> {
-  try {
-    const rowMap = await parseCourseDistributionXlsxRows(bytes);
-    if (!rowMap) return [];
-    return scanTeachersFromRowMap(rowMap);
-  } catch {
-    return [];
-  }
 }

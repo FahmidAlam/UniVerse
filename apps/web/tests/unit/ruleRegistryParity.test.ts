@@ -13,7 +13,6 @@ import {
   getRuleForViolationKey,
   getRulesByDomain,
 } from "@/core/rules/ruleRegistry";
-import { PREVIEW_POLICY_ITEMS } from "@/features/scheduling/data/schedulingPreviewFixtures";
 import {
   BLOCKING_VALIDATION_COUNTERS,
   POLICY_VIOLATION_LABELS,
@@ -66,15 +65,15 @@ describe("rule registry parity with the engine", () => {
     }
   });
 
-  it("labels all 19 committee-policy counters and the 20 blocking counters", () => {
-    expect(POLICY_VIOLATION_KEYS).toHaveLength(19);
-    expect(Object.keys(POLICY_VIOLATION_LABELS)).toHaveLength(19);
+  it("labels all 27 committee-policy counters and the 19 blocking counters", () => {
+    expect(POLICY_VIOLATION_KEYS).toHaveLength(27);
+    expect(Object.keys(POLICY_VIOLATION_LABELS)).toHaveLength(27);
     for (const key of POLICY_VIOLATION_KEYS) {
       expect(getRuleForViolationKey(key)).not.toBeNull();
       expect(POLICY_VIOLATION_LABELS[key]).not.toBe(key);
     }
 
-    expect(BLOCKING_VALIDATION_COUNTERS).toHaveLength(20);
+    expect(BLOCKING_VALIDATION_COUNTERS).toHaveLength(19);
     for (const counter of BLOCKING_VALIDATION_COUNTERS) {
       const rule = getRuleForViolationKey(counter.key);
       expect(rule?.violation_labels[counter.key]).toBe(counter.label);
@@ -115,9 +114,6 @@ describe("rule registry parity with the engine", () => {
   });
 
   it("uses only registered rule IDs across the web source", () => {
-    for (const item of PREVIEW_POLICY_ITEMS) {
-      expect(getRuleById(item.ruleId)).not.toBeNull();
-    }
     const unknown: string[] = [];
     const legacy: string[] = [];
     for (const file of sourceFiles(path.resolve(process.cwd(), "src"))) {

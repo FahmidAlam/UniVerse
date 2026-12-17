@@ -131,7 +131,6 @@ describe("Phase 3 visual & UX fixes regression checks", () => {
     );
 
     expect(manageSource).not.toContain("routine_versions");
-    expect(manageSource).toContain("version snapshot");
 
     expect(generateSource).not.toContain("Settings Row (id=1)");
     expect(generateSource).toContain("Timetable Settings");
@@ -144,7 +143,6 @@ describe("Phase 3 visual & UX fixes regression checks", () => {
       activeRooms: 0,
       faculty: 0,
       activeFaculty: 0,
-      eligibility: 0,
       hasSettings: false,
     });
     const combinedText = [

@@ -11,7 +11,6 @@ import { MagicCard } from "@/components/ui/MagicCard";
 import { RollingNumber } from "@/components/ui/RollingNumber";
 import type { AdminDashboardCounts } from "@/features/admin/services/adminDashboardService";
 import type { ConfiguredInputRow } from "@/features/admin/services/dashboardMetrics";
-import type { SchedulingGateState } from "@/features/scheduling/types";
 import { cn } from "@/lib/utils";
 import { isCoarsePointer } from "@/shared/lib/touch";
 
@@ -53,17 +52,17 @@ export function buildConfiguredInputRows(
       actionTo: "/admin/timetable/faculty",
     },
     {
-      id: "eligibility",
+      id: "assignments",
       step: "03",
-      title: "Course Eligibility & Time Grid",
+      title: "Course Assignments",
       description:
-        "Approved instructor-to-course assignments and active period grid rules.",
-      count: data.timetableCourseEligibility,
-      countLabel: `${data.timetableCourseEligibility} eligibility records`,
-      status: data.timetableCourseEligibility > 0 ? "present" : "advisory",
-      ready: data.timetableCourseEligibility > 0,
-      actionLabel: "Set Eligibility",
-      actionTo: "/admin/timetable/course-eligibility",
+        "Which teacher teaches which course in which section this semester.",
+      count: data.courseAssignments,
+      countLabel: `${data.courseAssignments} section assignments`,
+      status: data.courseAssignments > 0 ? "present" : "advisory",
+      ready: data.courseAssignments > 0,
+      actionLabel: "Open Assignments",
+      actionTo: "/admin/timetable/course-assignments",
     },
     {
       id: "routine",
@@ -83,13 +82,12 @@ export function buildConfiguredInputRows(
 
 export interface ConfiguredInputsPipelineProps {
   data: AdminDashboardCounts;
-  liveGates?: SchedulingGateState | null;
 }
 
 /**
  * Dissolved hairline 4-layer baseline catalog pipeline strictly titled
- * "Configured Inputs Present" (presence only — clarifies preflight & workbench
- * validation runs separately). Uses semantic Phosphor icons only (zero
+ * "Configured Inputs Present" (presence only — the full check runs
+ * before solving). Uses semantic Phosphor icons only (zero
  * unchecked boxes) and full-contrast action links at rest.
  */
 export function ConfiguredInputsPipeline({
@@ -145,9 +143,8 @@ export function ConfiguredInputsPipeline({
             </span>
           </div>
           <p className="mt-1 text-[12px] leading-[1.5] text-[var(--ink-secondary)]">
-            Catalog presence check only — full clash, faculty import, and
-            room-pool validation runs in Routine Operations preflight and the
-            Committee Scheduling Workbench.
+            Only whether each list has entries. Clashes and rules are checked by
+            Check Before Solving on Generate Routine.
           </p>
         </div>
 
@@ -252,8 +249,8 @@ export function ConfiguredInputsPipeline({
                 }}
               >
                 <RollingNumber value={row.count} />{" "}
-                {row.id === "eligibility"
-                  ? "eligibility records"
+                {row.id === "assignments"
+                  ? "section assignments"
                   : row.id === "routine"
                     ? "active slots"
                     : "configured"}
@@ -272,17 +269,16 @@ export function ConfiguredInputsPipeline({
         </div>
       )}
 
-      {/* Cleanly Separated Committee Scheduling Workbench Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 text-[12px]">
         <span className="text-[var(--ink-secondary)]">
-          Committee Scheduling Workbench — Manage course distributions and scheduling policies
+          The rules the solver keeps, such as days off and Friday classes
         </span>
 
         <Link
           to="/admin/scheduling"
           className="group inline-flex items-center gap-1 font-medium text-[var(--accent-brand)] no-underline hover:underline"
         >
-          <span>Open Workbench</span>
+          <span>Committee Rules</span>
           <ArrowRight
             size={12}
             aria-hidden="true"

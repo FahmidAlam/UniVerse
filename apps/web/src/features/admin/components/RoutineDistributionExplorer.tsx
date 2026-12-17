@@ -16,10 +16,12 @@ import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { ChartContainer } from "@/components/ui/ChartContainer";
 import { MagicCard } from "@/components/ui/MagicCard";
 import { RollingNumber } from "@/components/ui/RollingNumber";
+import { isToBeAppointed, TO_BE_APPOINTED_LABEL } from "@/core/utils/teacherPlaceholders";
 import type { AdminDashboardCounts } from "@/features/admin/services/adminDashboardService";
 import {
   capBatchLoadSeries,
   computeWeeklyDayMean,
+  fullWeeklyLoad,
   type RoomCategoryKind,
 } from "@/features/admin/services/dashboardMetrics";
 import { cn } from "@/lib/utils";
@@ -36,6 +38,12 @@ interface ChartDatum {
   count: number;
   theoryCount?: number;
   labCount?: number;
+  /** Classes for other departments, drawn apart from ours. */
+  otherCount?: number;
+  /** Special classes, such as ACM. Part of `count`, drawn apart from it. */
+  specialCount?: number;
+  /** What is counted, singular and plural. Entries when left out. */
+  unit?: readonly [string, string];
   metaText?: string;
   drillTo?: string;
 }
@@ -63,7 +71,8 @@ function ExplorerTooltip({
         {datum.fullLabel}
       </div>
       <div className="font-mono-tabular mt-0.5 text-[var(--accent-brand)]">
-        {datum.count} {datum.count === 1 ? "active entry" : "active entries"}
+        {datum.count}{" "}
+        {(datum.unit ?? ["active entry", "active entries"])[datum.count === 1 ? 0 : 1]}
       </div>
       {datum.metaText && (
         <div className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
@@ -73,6 +82,51 @@ function ExplorerTooltip({
     </div>
   );
 }
+
+/** A quiet hatch: it reads as "extra" beside the solid bars, with or without colour. */
+function HatchPattern({ id }: { id: string }) {
+  return (
+    <defs>
+      <pattern
+        id={id}
+        width="5"
+        height="5"
+        patternUnits="userSpaceOnUse"
+        patternTransform="rotate(45)"
+      >
+        <rect width="5" height="5" fill="var(--bg-surface)" />
+        <rect width="2.5" height="5" fill="var(--ink-muted)" />
+      </pattern>
+    </defs>
+  );
+}
+
+/** Dots for Special classes, so they differ from the hatch without colour too. */
+function DotPattern({ id }: { id: string }) {
+  return (
+    <defs>
+      <pattern id={id} width="5" height="5" patternUnits="userSpaceOnUse">
+        <rect width="5" height="5" fill="var(--bg-surface)" />
+        <circle cx="2.5" cy="2.5" r="1.4" fill="var(--ink-primary)" />
+      </pattern>
+    </defs>
+  );
+}
+
+function SpecialKey() {
+  return (
+    <span data-testid="special-key" className="inline-flex items-center gap-1.5">
+      <svg aria-hidden="true" width="10" height="10" className="rounded-full">
+        <DotPattern id="special-key-dots" />
+        <rect width="10" height="10" fill="url(#special-key-dots)" />
+      </svg>
+      <span>Special (placed by hand)</span>
+    </span>
+  );
+}
+
+const withoutSpecial = (d: ChartDatum) => d.count - (d.specialCount ?? 0);
+const specialNote = (n: number | undefined) => (n ? [`${n} Special`] : []);
 
 export interface RoutineDistributionExplorerProps {
   data: AdminDashboardCounts;
@@ -135,7 +189,9 @@ export function RoutineDistributionExplorer({
       key: d.day,
       label: d.shortDay,
       fullLabel: d.day,
-      count: d.slots,
+      count: d.slots + (d.special ?? 0),
+      specialCount: d.special,
+      metaText: d.special ? specialNote(d.special).join() : undefined,
       drillTo: `/admin/timetable/grid?from=dashboard&day=${encodeURIComponent(d.day)}`,
     }));
   }, [data.dailySlotLoadSummary]);
@@ -176,6 +232,7 @@ export function RoutineDistributionExplorer({
     return (data.roomLoadSummary ?? []).map((r) => ({
       room: r.room,
       classes: r.classes,
+      specialClasses: 0,
       category: "theory" as RoomCategoryKind,
       activeDays: 0,
       dayCounts: {},
@@ -220,13 +277,21 @@ export function RoutineDistributionExplorer({
       label: r.room,
       fullLabel: `Room ${r.room}`,
       count: r.classes,
-      metaText: `${ROOM_CATEGORY_LABELS[r.category]}${r.activeDays > 0 ? ` · ${r.activeDays} active days` : " · 0 scheduled"}`,
+      specialCount: r.specialClasses,
+      metaText: [
+        ROOM_CATEGORY_LABELS[r.category],
+        r.activeDays > 0 ? `${r.activeDays} active days` : "0 scheduled",
+        ...specialNote(r.specialClasses),
+      ].join(" · "),
       drillTo: `/admin/timetable/grid?from=dashboard&lens=room&room=${encodeURIComponent(r.room)}`,
     }));
   }, [allRooms, includeUnscheduledRooms, roomCategoryFilter, roomSearch, roomSort]);
 
   const allTeachers = data.teacherWeeklyLoad?.teachers ?? [];
   const departmentMean = data.teacherWeeklyLoad?.departmentMean ?? 0;
+
+  const showsOtherDepartments =
+    lens === "teacher" && allTeachers.some((t) => (t.otherClasses ?? 0) > 0);
 
   const teacherDepts = useMemo(() => {
     const set = new Set<string>();
@@ -251,18 +316,32 @@ export function RoutineDistributionExplorer({
     const sorted = [...filtered].sort((a, b) => {
       if (teacherSort === "alpha") return a.code.localeCompare(b.code);
       if (teacherSort === "days") {
-        return b.activeDays - a.activeDays || b.totalClasses - a.totalClasses;
+        return b.activeDays - a.activeDays || fullWeeklyLoad(b) - fullWeeklyLoad(a);
       }
-      return b.totalClasses - a.totalClasses || a.code.localeCompare(b.code);
+      return fullWeeklyLoad(b) - fullWeeklyLoad(a) || a.code.localeCompare(b.code);
     });
     return sorted.map((t) => ({
       key: t.code,
       label: t.code,
-      fullLabel: t.fullName ? `${t.fullName} (${t.code})` : t.code,
-      count: t.totalClasses,
+      fullLabel: isToBeAppointed(t.code)
+        ? `${t.code} · ${TO_BE_APPOINTED_LABEL}`
+        : t.fullName
+          ? `${t.fullName} (${t.code})`
+          : t.code,
+      count: fullWeeklyLoad(t),
       theoryCount: t.theoryCount,
       labCount: t.labCount,
-      metaText: `${t.theoryCount} Theory · ${t.labCount} Lab · ${t.activeDays} active days/wk`,
+      otherCount: t.otherClasses ?? 0,
+      specialCount: t.specialClasses,
+      unit: ["class a week", "classes a week"] as const,
+      metaText: [
+        `${t.theoryCount} Theory · ${t.labCount} Lab`,
+        ...(t.otherClasses
+          ? [`${t.otherClasses} for other departments (${(t.otherDepartments ?? []).join(", ")})`]
+          : []),
+        ...specialNote(t.specialClasses),
+        `${t.activeDays} active days/wk`,
+      ].join(" · "),
       drillTo: `/admin/timetable/grid?from=dashboard&lens=faculty&teacher=${encodeURIComponent(t.code)}`,
     }));
   }, [allTeachers, teacherDeptFilter, teacherSearch, teacherSort]);
@@ -277,6 +356,10 @@ export function RoutineDistributionExplorer({
           : lens === "room"
             ? roomSeries
             : teacherSeries;
+
+  const showsSpecial = activeSeries.some((d) => d.specialCount);
+
+  const unitOf = (d: ChartDatum) => (d.unit ?? ["entry", "entries"])[d.count === 1 ? 0 : 1];
 
   const totalCount = useMemo(
     () => activeSeries.reduce((sum, item) => sum + item.count, 0),
@@ -325,7 +408,7 @@ export function RoutineDistributionExplorer({
           ? `Per-section Theory + Lab breakdown${activeBatch ? ` for Batch ${activeBatch}` : ""}${sectionMean > 0 ? ` · Batch mean ${sectionMean}` : ""}`
           : lens === "room"
             ? `Full-roster scheduled entries across all ${roomSeries.length} rooms (not hourly capacity)`
-            : `Full-roster weekly load across ${teacherSeries.length} faculty${departmentMean > 0 ? ` · Dept mean ${departmentMean} entries/wk` : ""}`;
+            : `Full-roster weekly load across ${teacherSeries.length} faculty${departmentMean > 0 ? ` · Dept mean ${departmentMean} classes/wk` : ""}`;
 
   const chartTestId =
     lens === "day"
@@ -613,6 +696,21 @@ export function RoutineDistributionExplorer({
                     />
                     <span>Lab</span>
                   </span>
+                  {showsOtherDepartments && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <svg aria-hidden="true" width="10" height="10" className="rounded-full">
+                        <HatchPattern id="other-departments-key" />
+                        <rect width="10" height="10" fill="url(#other-departments-key)" />
+                      </svg>
+                      <span>For other departments (outside CSE rooms)</span>
+                    </span>
+                  )}
+                  {showsSpecial && <SpecialKey />}
+                </div>
+              )}
+              {lens === "room" && showsSpecial && (
+                <div className="text-[11.5px] text-[var(--ink-secondary)]">
+                  <SpecialKey />
                 </div>
               )}
               <div className="max-h-[400px] overflow-y-auto overflow-x-hidden pr-1">
@@ -627,6 +725,8 @@ export function RoutineDistributionExplorer({
                       setInspectedDatum(null);
                     }}
                   >
+                    {showsOtherDepartments && HatchPattern({ id: "other-departments-bar" })}
+                    {showsSpecial && DotPattern({ id: "special-bar" })}
                     <CartesianGrid
                       strokeDasharray="3 3"
                       horizontal={false}
@@ -712,10 +812,25 @@ export function RoutineDistributionExplorer({
                             />
                           ))}
                         </Bar>
+                        {showsOtherDepartments && (
+                          <Bar
+                            dataKey="otherCount"
+                            stackId="load"
+                            name="Other departments"
+                            isAnimationActive={false}
+                            barSize={18}
+                            fill="url(#other-departments-bar)"
+                            stroke="var(--bg-elevated)"
+                            strokeWidth={2}
+                            onMouseEnter={(_, idx) => setHoveredIndex(idx)}
+                            onMouseLeave={() => setHoveredIndex(null)}
+                          />
+                        )}
                       </>
                     ) : (
                       <Bar
-                        dataKey="count"
+                        dataKey={withoutSpecial}
+                        stackId="load"
                         isAnimationActive={false}
                         barSize={18}
                         radius={[0, 0, 0, 0]}
@@ -732,6 +847,20 @@ export function RoutineDistributionExplorer({
                           />
                         ))}
                       </Bar>
+                    )}
+                    {showsSpecial && (
+                      <Bar
+                        dataKey="specialCount"
+                        stackId="load"
+                        name="Special"
+                        isAnimationActive={false}
+                        barSize={18}
+                        fill="url(#special-bar)"
+                        stroke="var(--bg-elevated)"
+                        strokeWidth={2}
+                        onMouseEnter={(_, idx) => setHoveredIndex(idx)}
+                        onMouseLeave={() => setHoveredIndex(null)}
+                      />
                     )}
                   </BarChart>
                 </ChartContainer>
@@ -757,6 +886,11 @@ export function RoutineDistributionExplorer({
                   </span>
                 </div>
               )}
+              {lens === "day" && showsSpecial && (
+                <div className="text-[11.5px] text-[var(--ink-secondary)]">
+                  <SpecialKey />
+                </div>
+              )}
               <ChartContainer height={240}>
                 <BarChart
                   data={activeSeries}
@@ -767,6 +901,7 @@ export function RoutineDistributionExplorer({
                     setInspectedDatum(null);
                   }}
                 >
+                  {showsSpecial && DotPattern({ id: "special-bar" })}
                   <CartesianGrid
                     strokeDasharray="3 3"
                     vertical={false}
@@ -859,7 +994,8 @@ export function RoutineDistributionExplorer({
                     </>
                   ) : (
                     <Bar
-                      dataKey="count"
+                      dataKey={withoutSpecial}
+                      stackId="load"
                       maxBarSize={44}
                       isAnimationActive={false}
                       radius={[0, 0, 0, 0]}
@@ -876,6 +1012,20 @@ export function RoutineDistributionExplorer({
                         />
                       ))}
                     </Bar>
+                  )}
+                  {showsSpecial && (
+                    <Bar
+                      dataKey="specialCount"
+                      stackId="load"
+                      name="Special"
+                      isAnimationActive={false}
+                      maxBarSize={44}
+                      fill="url(#special-bar)"
+                      stroke="var(--bg-elevated)"
+                      strokeWidth={2}
+                      onMouseEnter={(_, idx) => setHoveredIndex(idx)}
+                      onMouseLeave={() => setHoveredIndex(null)}
+                    />
                   )}
                 </BarChart>
               </ChartContainer>
@@ -925,7 +1075,7 @@ export function RoutineDistributionExplorer({
               aria-label="Scrub schedule distribution"
               aria-valuetext={
                 readoutDatum
-                  ? `${readoutDatum.fullLabel}: ${readoutDatum.count} ${readoutDatum.count === 1 ? "entry" : "entries"}`
+                  ? `${readoutDatum.fullLabel}: ${readoutDatum.count} ${unitOf(readoutDatum)}`
                   : undefined
               }
               onChange={(event) => {
@@ -953,7 +1103,7 @@ export function RoutineDistributionExplorer({
                 </span>
                 <span className="font-mono-tabular text-[var(--accent-brand)]">
                   <RollingNumber value={readoutDatum.count} />{" "}
-                  {readoutDatum.count === 1 ? "entry" : "entries"}
+                  {unitOf(readoutDatum)}
                 </span>
                 {readoutDatum.metaText ? (
                   <span className="text-[11.5px] text-[var(--ink-secondary)]">

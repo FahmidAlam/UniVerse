@@ -9,7 +9,6 @@ import {
   Plus,
   Trash,
   WarningCircle,
-  X,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -38,7 +37,9 @@ import {
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
+import { useNewFromUrl, useOpenFromUrl } from "@/core/hooks/useOpenFromUrl";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
+import { TO_BE_APPOINTED_LABEL } from "@/core/utils/teacherPlaceholders";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
   DaySlotMatrixPicker,
@@ -46,6 +47,8 @@ import {
 } from "@/features/admin/components/DaySlotMatrixPicker";
 import {
   ACADEMIC_WEEK_DAYS,
+  bulkConfirmEmploymentType,
+  bulkSetEmploymentDept,
   bulkSetFacultyActive,
   createFaculty,
   deleteFacultyRecords,
@@ -56,6 +59,7 @@ import {
   isFacultyExtendedSchemaLive,
   isR7OffDayHardConflict,
   isR7OffDayOutsideBounds,
+  plainOldDepartment,
   updateFaculty,
   type FacultyEmploymentType,
   type FacultyPendingAvailabilityMode,
@@ -66,10 +70,74 @@ import {
   fetchTimetableSettings,
   resolveEffectiveFridayJummahPeriod,
 } from "@/features/admin/services/settingsService";
+import { FacultyAssignments } from "@/features/admin/components/FacultyAssignments";
+import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
+import {
+  assignmentIssues,
+  assignmentsByTeacher,
+  NO_ASSIGNMENTS,
+} from "@/features/admin/services/courseAssignments";
+import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
+import { semesterOf } from "@/features/admin/services/semesterReviewService";
+import { fetchDistributionBoardSnapshot } from "@/features/admin/services/courseAssignmentsService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { cn } from "@/lib/utils";
+import {
+  COMMITTEE_RULES_LOCKED_REASON,
+  useCommitteeRulesSchema,
+} from "@/services/committeeRulesSchema";
 
-type FacultyFilter = "all" | "active" | "inactive" | "r7-advisory";
+type FacultyFilter =
+  | "all"
+  | "active"
+  | "inactive"
+  | "r7-advisory"
+  | "type-unconfirmed"
+  | "other-departments";
+
+const isTypeUnconfirmed = (f: TimetableFacultyRecord) =>
+  f.is_active && f.employment_type_confirmed === false;
+
+const acronymOf = (f: TimetableFacultyRecord) => f.acronym;
+
+const NOT_RECORDED = "Not recorded";
+const departmentOf = (f: TimetableFacultyRecord) => f.employment_dept?.trim() || NOT_RECORDED;
+
+/** "CE, EEE": the other departments of these assignments, each once. */
+const otherDepartmentNames = (items: readonly { otherDepartment: boolean; batch: string }[]) =>
+  [...new Set(items.filter((a) => a.otherDepartment).map((a) => a.batch))].sort().join(", ");
+
+const GREEN_SLOT_MODES: ReadonlyArray<{
+  id: FacultyPreferredSlotsMode;
+  label: string;
+  hint: string;
+  needsRulesSchema: boolean;
+}> = [
+  {
+    id: "inherit",
+    label: "Follow Policy",
+    hint: "Uses the green-slot rule chosen in Committee Rules.",
+    needsRulesSchema: true,
+  },
+  {
+    id: "soft",
+    label: "Preferred",
+    hint: "The solver tries these slots first but may use others.",
+    needsRulesSchema: false,
+  },
+  {
+    id: "strict_days",
+    label: "Strict on These Days",
+    hint: "On a day with green slots, only those slots are used. Other days stay open.",
+    needsRulesSchema: true,
+  },
+  {
+    id: "strict",
+    label: "Only These Slots",
+    hint: "Every class of this teacher goes inside the selected slots.",
+    needsRulesSchema: false,
+  },
+];
 
 const slotEntrySchema = z.object({
   day: z.string(),
@@ -86,10 +154,12 @@ const facultySchema = z.object({
     .min(2, "Acronym must be 2–10 characters.")
     .max(10, "Acronym must be 2–10 characters."),
   full_name: z.string().trim().max(120).optional(),
-  dept: z.string().trim().max(40).optional(),
+  employment_dept: z.string().trim().max(80).optional(),
+  education_dept: z.string().trim().max(80).optional(),
+  education_degree: z.string().trim().max(120).optional(),
+  education_institution: z.string().trim().max(120).optional(),
   designation: z.string().trim().max(60).optional(),
   off_days: z.array(z.string()),
-  courses: z.array(z.string()),
   is_active: z.boolean(),
   employment_type: z.enum(["permanent", "adjunct", "contractual", "guest"]),
   allow_three_off_days: z.boolean(),
@@ -98,7 +168,14 @@ const facultySchema = z.object({
   available_slots: z.array(slotEntrySchema),
   preferred_slots: z.array(slotEntrySchema),
   avoided_slots: z.array(slotEntrySchema),
-  preferred_slots_mode: z.enum(["soft", "strict"]),
+  preferred_slots_mode: z.enum(["inherit", "soft", "strict", "strict_days"]),
+  max_classes_per_day: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 12),
+      "Use 1–12, or leave blank.",
+    ),
   pending_availability_mode: z.enum([
     "inherit",
     "strict_whitelist",
@@ -113,10 +190,12 @@ function toFormValues(fac: TimetableFacultyRecord | null): FacultyFormValues {
     return {
       acronym: "",
       full_name: "",
-      dept: "CSE",
+      employment_dept: "",
+      education_dept: "",
+      education_degree: "",
+      education_institution: "",
       designation: "Lecturer",
-      off_days: ["Thursday", "Friday"],
-      courses: [],
+      off_days: [],
       is_active: true,
       employment_type: "permanent",
       allow_three_off_days: false,
@@ -125,17 +204,20 @@ function toFormValues(fac: TimetableFacultyRecord | null): FacultyFormValues {
       available_slots: [],
       preferred_slots: [],
       avoided_slots: [],
-      preferred_slots_mode: "soft",
+      preferred_slots_mode: "inherit",
+      max_classes_per_day: "",
       pending_availability_mode: "inherit",
     };
   }
   return {
     acronym: fac.acronym,
     full_name: fac.full_name ?? "",
-    dept: fac.dept ?? "",
+    employment_dept: fac.employment_dept ?? "",
+    education_dept: fac.education_dept ?? "",
+    education_degree: fac.education_degree ?? "",
+    education_institution: fac.education_institution ?? "",
     designation: fac.designation ?? "",
     off_days: [...fac.off_days],
-    courses: [...fac.courses],
     is_active: fac.is_active,
     employment_type: fac.employment_type ?? "permanent",
     allow_three_off_days: Boolean(fac.allow_three_off_days),
@@ -145,6 +227,9 @@ function toFormValues(fac: TimetableFacultyRecord | null): FacultyFormValues {
     preferred_slots: [...(fac.preferred_slots ?? [])],
     avoided_slots: [...(fac.avoided_slots ?? [])],
     preferred_slots_mode: fac.preferred_slots_mode ?? "soft",
+    max_classes_per_day: fac.max_classes_per_day
+      ? String(fac.max_classes_per_day)
+      : "",
     pending_availability_mode: fac.pending_availability_mode ?? "inherit",
   };
 }
@@ -157,7 +242,13 @@ export function ManageFacultyPage() {
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FacultyFilter>(() =>
-    searchParams.get("filter") === "r7" ? "r7-advisory" : "all",
+    searchParams.get("filter") === "r7"
+      ? "r7-advisory"
+      : searchParams.get("filter") === "type"
+        ? "type-unconfirmed"
+        : searchParams.get("filter") === "other-departments"
+          ? "other-departments"
+          : "all",
   );
   const [availabilityOpen, setAvailabilityOpen] = useState(true);
   const [deptFilter, setDeptFilter] = useState<string>("all");
@@ -167,7 +258,6 @@ export function ManageFacultyPage() {
       setFilter("r7-advisory");
     }
   }, [searchParams]);
-  const [courseInput, setCourseInput] = useState("");
   const [selectedId, setSelectedId] = useState<string | "new" | null>(null);
   const [pendingSelectId, setPendingSelectId] = useState<
     string | "new" | null | undefined
@@ -178,6 +268,7 @@ export function ManageFacultyPage() {
     data: faculty = [],
     isLoading,
     isError,
+    isSuccess,
     error,
     refetch,
   } = useQuery({
@@ -186,12 +277,19 @@ export function ManageFacultyPage() {
     retry: false,
   });
 
+  // Who teaches what is decided in Course Assignments. This page only shows it.
+  const boardQuery = useQuery({
+    queryKey: ["admin-distribution-board", isDevPreview],
+    queryFn: () => fetchDistributionBoardSnapshot(isDevPreview),
+    retry: false,
+  });
   const extendedLiveQuery = useQuery({
     queryKey: ["admin-faculty-extended-live", isDevPreview],
     queryFn: () => isFacultyExtendedSchemaLive(isDevPreview),
     retry: false,
   });
   const isExtendedLive = extendedLiveQuery.data ?? false;
+  const rulesLive = useCommitteeRulesSchema(isDevPreview) ?? false;
 
   // Slot pickers mark the configured Jummah period, not a fixed one.
   const settingsQuery = useQuery({
@@ -199,6 +297,29 @@ export function ManageFacultyPage() {
     queryFn: () => fetchTimetableSettings(isDevPreview),
     retry: false,
   });
+  const catalogQuery = useQuery({
+    queryKey: ["admin-catalog-courses", isDevPreview],
+    queryFn: () => fetchCatalogCourses(isDevPreview),
+    retry: false,
+  });
+  const sectionsQuery = useQuery({
+    queryKey: ["admin-section-policies", isDevPreview],
+    queryFn: () => fetchSectionPolicies(isDevPreview),
+    retry: false,
+  });
+  const boardRows = boardQuery.data?.rows;
+  const teaching = useMemo(() => assignmentsByTeacher(boardRows ?? []), [boardRows]);
+  const rowIssues = useMemo(
+    () =>
+      assignmentIssues(boardRows ?? [], {
+        courses: catalogQuery.data?.live ? catalogQuery.data.courses : null,
+        sections: sectionsQuery.data?.live ? sectionsQuery.data.sections : null,
+        faculty,
+      }),
+    [boardRows, catalogQuery.data, sectionsQuery.data, faculty],
+  );
+  const teachingOf = (f: TimetableFacultyRecord) =>
+    teaching.get(f.acronym.toUpperCase()) ?? NO_ASSIGNMENTS;
   const jummahPeriod = settingsQuery.data
     ? resolveEffectiveFridayJummahPeriod(settingsQuery.data)
     : undefined;
@@ -230,7 +351,6 @@ export function ManageFacultyPage() {
   } = form;
 
   const watchedOffDays = watch("off_days");
-  const watchedCourses = watch("courses");
   const watchedEmploymentType = watch("employment_type");
   const watchedAllowThreeOffDays = watch("allow_three_off_days");
   const watchedExternalSlots = watch("external_blocked_slots");
@@ -240,13 +360,18 @@ export function ManageFacultyPage() {
   const watchedPreferredSlotsMode = watch("preferred_slots_mode");
   const watchedPendingAvailabilityMode = watch("pending_availability_mode");
 
+  // Before the database update only "preferred" and "only these" exist.
+  const greenMode: FacultyPreferredSlotsMode =
+    !rulesLive && watchedPreferredSlotsMode !== "strict"
+      ? "soft"
+      : watchedPreferredSlotsMode;
+
   const openInspector = (target: string | "new" | null) => {
     if (isDirty && target !== selectedId) {
       setPendingSelectId(target);
       return;
     }
     setSelectedId(target);
-    setCourseInput("");
     if (target === "new") {
       reset(toFormValues(null));
       setShowExternalPicker(false);
@@ -263,6 +388,19 @@ export function ManageFacultyPage() {
       setShowAvoidedPicker((rec?.avoided_slots?.length ?? 0) > 0);
     }
   };
+
+  useOpenFromUrl(faculty, acronymOf, (f) => openInspector(f.id));
+  useNewFromUrl(
+    isSuccess,
+    faculty,
+    acronymOf,
+    (f) => openInspector(f.id),
+    (params) => {
+      setSelectedId("new");
+      reset(toFormValues(null));
+      setValue("acronym", params.get("new")?.trim().toUpperCase() ?? "", { shouldDirty: true });
+    },
+  );
 
   useWorkspaceShortcuts({
     searchInputRef,
@@ -282,10 +420,12 @@ export function ManageFacultyPage() {
       const input = {
         acronym: values.acronym,
         full_name: values.full_name ?? null,
-        dept: values.dept ?? null,
+        employment_dept: values.employment_dept ?? null,
+        education_dept: values.education_dept ?? null,
+        education_degree: values.education_degree ?? null,
+        education_institution: values.education_institution ?? null,
         designation: values.designation ?? null,
         off_days: values.off_days,
-        courses: values.courses,
         is_active: values.is_active,
         employment_type: values.employment_type as FacultyEmploymentType,
         allow_three_off_days: values.allow_three_off_days,
@@ -294,8 +434,12 @@ export function ManageFacultyPage() {
         available_slots: values.available_slots as SlotMatrixEntry[],
         preferred_slots: values.preferred_slots as SlotMatrixEntry[],
         avoided_slots: values.avoided_slots as SlotMatrixEntry[],
-        preferred_slots_mode:
-          values.preferred_slots_mode as FacultyPreferredSlotsMode,
+        preferred_slots_mode: values.preferred_slots_mode,
+        max_classes_per_day: values.max_classes_per_day
+          ? Number(values.max_classes_per_day)
+          : null,
+        // The type is on this form, so saving it is the admin's decision.
+        employment_type_confirmed: true,
         pending_availability_mode:
           values.pending_availability_mode as FacultyPendingAvailabilityMode,
       };
@@ -357,6 +501,54 @@ export function ManageFacultyPage() {
     },
   });
 
+  const confirmTypeMutation = useMutation({
+    mutationFn: ({ ids, type }: { ids: string[]; type: FacultyEmploymentType | null }) =>
+      bulkConfirmEmploymentType(ids, type, isDevPreview),
+    onSuccess: (_, { ids, type }) => {
+      void queryClient.invalidateQueries({ queryKey: ["admin-timetable-faculty"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      toast.success(
+        type === "adjunct"
+          ? `Marked ${ids.length} teacher(s) as adjunct`
+          : `Confirmed the type of ${ids.length} teacher(s)`,
+      );
+    },
+    onError: (err) => {
+      toast.error("Could not confirm the type", {
+        description: err instanceof Error ? err.message : "Update failed.",
+      });
+    },
+  });
+
+  const departmentMutation = useMutation({
+    mutationFn: ({ ids, department }: { ids: string[]; department: string | null }) =>
+      bulkSetEmploymentDept(
+        faculty.filter((f) => ids.includes(f.id)),
+        department,
+        isDevPreview,
+      ),
+    onSuccess: (changed, { ids }) => {
+      void queryClient.invalidateQueries({ queryKey: ["admin-timetable-faculty"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      const skipped = ids.length - changed;
+      toast.success(
+        `Department set for ${changed} ${changed === 1 ? "teacher" : "teachers"}`,
+        skipped > 0
+          ? {
+              description: `${skipped} left as they were: already set, or the earlier value is not one department.`,
+            }
+          : undefined,
+      );
+    },
+    onError: (err) => {
+      toast.error("Could not set the department", {
+        description: err instanceof Error ? err.message : "Update failed.",
+      });
+    },
+  });
+
   const deleteMutation = useMutation({
     mutationFn: (ids: string[]) => deleteFacultyRecords(ids, isDevPreview),
     onSuccess: (_, ids) => {
@@ -384,10 +576,12 @@ export function ManageFacultyPage() {
   const deptOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const f of faculty) {
-      const d = f.dept?.trim() || "Unspecified";
+      const d = departmentOf(f);
       counts.set(d, (counts.get(d) ?? 0) + 1);
     }
-    return Array.from(counts.entries()).sort(([a], [b]) => a.localeCompare(b));
+    return Array.from(counts.entries()).sort(([a], [b]) =>
+      a === NOT_RECORDED ? 1 : b === NOT_RECORDED ? -1 : a.localeCompare(b),
+    );
   }, [faculty]);
 
   const filterCounts = useMemo(() => {
@@ -401,8 +595,12 @@ export function ManageFacultyPage() {
       active,
       inactive,
       r7,
+      unconfirmed: faculty.filter(isTypeUnconfirmed).length,
+      elsewhere: faculty.filter((f) =>
+        teaching.get(f.acronym.toUpperCase())?.assignments.some((a) => a.otherDepartment),
+      ).length,
     };
-  }, [faculty]);
+  }, [faculty, teaching]);
 
   const filteredFaculty = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -415,28 +613,31 @@ export function ManageFacultyPage() {
       ) {
         return false;
       }
+      if (filter === "type-unconfirmed" && !isTypeUnconfirmed(f)) return false;
+      const assigned = teaching.get(f.acronym.toUpperCase())?.assignments ?? [];
+      if (filter === "other-departments" && !assigned.some((a) => a.otherDepartment)) {
+        return false;
+      }
       if (deptFilter !== "all") {
-        const d = f.dept?.trim() || "Unspecified";
+        const d = departmentOf(f);
         if (d !== deptFilter) return false;
       }
       if (!q) return true;
       return (
         f.acronym.toLowerCase().includes(q) ||
         (f.full_name?.toLowerCase().includes(q) ?? false) ||
-        (f.dept?.toLowerCase().includes(q) ?? false) ||
-        f.courses.some((c) => c.toLowerCase().includes(q))
+        (f.employment_dept?.toLowerCase().includes(q) ?? false) ||
+        assigned.some(
+          (a) =>
+            a.courseCode.toLowerCase().includes(q) ||
+            a.courseTitle.toLowerCase().includes(q) ||
+            `${a.batch}-${a.section}`.toLowerCase().includes(q),
+        )
       );
     });
-  }, [deptFilter, faculty, filter, search]);
+  }, [deptFilter, faculty, filter, search, teaching]);
 
-  const addCourseTag = () => {
-    const cleaned = courseInput.trim().toUpperCase();
-    if (!cleaned) return;
-    if (!watchedCourses.includes(cleaned)) {
-      setValue("courses", [...watchedCourses, cleaned], { shouldDirty: true });
-    }
-    setCourseInput("");
-  };
+  const oldDepartment = selectedFaculty ? plainOldDepartment(selectedFaculty) : null;
 
   const toggleOffDay = (day: string) => {
     const exists = watchedOffDays.includes(day);
@@ -472,6 +673,9 @@ export function ManageFacultyPage() {
             <span className="truncate font-medium">
               {f.full_name ?? "Unnamed Instructor"}
             </span>
+            {f.to_be_appointed && f.full_name !== TO_BE_APPOINTED_LABEL && (
+              <Badge mono>{TO_BE_APPOINTED_LABEL}</Badge>
+            )}
             {f.employment_type === "contractual" && (
               <Badge tone="joint" mono>
                 Contractual
@@ -504,13 +708,14 @@ export function ManageFacultyPage() {
     },
     {
       id: "dept",
-      header: "Dept",
-      accessor: (f) => f.dept ?? "",
-      cell: (f) => (
-        <span className="font-mono-tabular text-[12.5px]">
-          {f.dept ?? "—"}
-        </span>
-      ),
+      header: "Department",
+      accessor: (f) => f.employment_dept ?? "",
+      cell: (f) =>
+        f.employment_dept ? (
+          <span className="font-mono-tabular text-[12.5px]">{f.employment_dept}</span>
+        ) : (
+          <span className="text-[12px] text-[var(--ink-muted)]">{NOT_RECORDED}</span>
+        ),
     },
     {
       id: "off_days",
@@ -577,11 +782,34 @@ export function ManageFacultyPage() {
       },
     },
     {
-      id: "courses",
-      header: "Courses",
+      id: "assignments",
+      header: "Section Assignments",
       align: "right",
-      accessor: (f) => f.courses.length,
-      cell: (f) => <span className="font-mono-tabular">{f.courses.length}</span>,
+      accessor: (f) => teachingOf(f).assignments.length,
+      cell: (f) => {
+        const { assignments } = teachingOf(f);
+        const departments = otherDepartmentNames(assignments);
+        const outside = assignments.filter((a) => a.otherDepartment).length;
+        return (
+          <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+            {departments && (
+              <span
+                title={`${outside} of these ${outside === 1 ? "is" : "are"} for other departments: ${departments}`}
+              >
+                <Badge tone="neutral" mono data-testid={`assignments-elsewhere-${f.acronym}`}>
+                  {`${outside} for ${departments}`}
+                </Badge>
+              </span>
+            )}
+            <span
+              data-testid={`section-assignments-${f.acronym}`}
+              className="font-mono-tabular font-semibold"
+            >
+              {boardQuery.isSuccess ? assignments.length : "—"}
+            </span>
+          </span>
+        );
+      },
     },
     {
       id: "is_active",
@@ -601,6 +829,34 @@ export function ManageFacultyPage() {
   ];
 
   const bulkActions: BulkActionItem[] = [
+    ...(rulesLive
+      ? [
+          {
+            id: "confirm-type",
+            label: "Confirm Type",
+            tone: "pine" as const,
+            disabled: confirmTypeMutation.isPending,
+            onAction: (ids: string[]) =>
+              confirmTypeMutation.mutate({ ids, type: null }),
+          },
+          {
+            id: "mark-adjunct",
+            label: "Mark as Adjunct",
+            tone: "secondary" as const,
+            disabled: confirmTypeMutation.isPending,
+            onAction: (ids: string[]) =>
+              confirmTypeMutation.mutate({ ids, type: "adjunct" }),
+          },
+          {
+            id: "confirm-department",
+            label: "Use Earlier Department",
+            tone: "secondary" as const,
+            disabled: departmentMutation.isPending,
+            onAction: (ids: string[]) =>
+              departmentMutation.mutate({ ids, department: null }),
+          },
+        ]
+      : []),
     {
       id: "activate",
       label: "Activate",
@@ -724,7 +980,7 @@ export function ManageFacultyPage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search faculty or course (/)"
+              placeholder="Search teacher, course or section (/)"
               aria-label="Search faculty"
               className="h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] pl-9 pr-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-brand)]"
             />
@@ -744,6 +1000,22 @@ export function ManageFacultyPage() {
                 value: "r7-advisory",
                 label: `Off-Day Advisory (${filterCounts.r7})`,
               },
+              ...(filterCounts.unconfirmed > 0 || filter === "type-unconfirmed"
+                ? [
+                    {
+                      value: "type-unconfirmed" as const,
+                      label: `Type Not Confirmed (${filterCounts.unconfirmed})`,
+                    },
+                  ]
+                : []),
+              ...(filterCounts.elsewhere > 0 || filter === "other-departments"
+                ? [
+                    {
+                      value: "other-departments" as const,
+                      label: `Other Departments (${filterCounts.elsewhere})`,
+                    },
+                  ]
+                : []),
             ]}
           />
 
@@ -753,7 +1025,7 @@ export function ManageFacultyPage() {
             onChange={(e) => setDeptFilter(e.target.value)}
             className="h-[36px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent-brand)]"
           >
-            <option value="all">All Depts ({faculty.length})</option>
+            <option value="all">All departments ({faculty.length})</option>
             {deptOptions.map(([dept, count]) => (
               <option key={dept} value={dept}>
                 {dept} ({count})
@@ -792,7 +1064,7 @@ export function ManageFacultyPage() {
             <LedgerEmptyState
               icon={<ChalkboardTeacher size={20} aria-hidden="true" />}
               title="No faculty profiles configured yet"
-              description="Add instructor acronyms, departments, designations, and weekly off-days prior to routine generation."
+              description="Add teachers with their acronym, designation and weekly off-days before making a routine."
               actionLabel="Add First Faculty"
               onAction={() => openInspector("new")}
             />
@@ -925,15 +1197,19 @@ export function ManageFacultyPage() {
                 <input
                   id="faculty-dept"
                   list="faculty-dept-list"
-                  placeholder="CSE"
-                  {...register("dept")}
-                  className="h-[40px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] focus:border-[var(--accent-brand)]"
+                  placeholder={NOT_RECORDED}
+                  disabled={!rulesLive}
+                  {...register("employment_dept")}
+                  className="h-[40px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] focus:border-[var(--accent-brand)] disabled:opacity-60"
                 />
                 <datalist id="faculty-dept-list">
                   {INSTITUTIONAL_DEPARTMENTS.map((d) => (
                     <option key={d} value={d} />
                   ))}
                 </datalist>
+                <p className="text-[11.5px] text-[var(--ink-muted)]">
+                  {rulesLive ? "Where the teacher works now." : COMMITTEE_RULES_LOCKED_REASON}
+                </p>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -957,6 +1233,82 @@ export function ManageFacultyPage() {
                 </datalist>
               </div>
             </div>
+
+            <fieldset
+              disabled={!rulesLive}
+              className="flex flex-col gap-2.5 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 disabled:opacity-60"
+            >
+              <legend className="sr-only">Educational background</legend>
+              <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                Educational Background
+              </span>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {(
+                  [
+                    ["education_degree", "Degree", "M.Sc."],
+                    ["education_dept", "Degree Department", "Mathematics"],
+                    ["education_institution", "Institution", "SUST"],
+                  ] as const
+                ).map(([name, label, placeholder]) => (
+                  <div key={name} className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor={`faculty-${name}`}
+                      className="text-[12px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      {label}
+                    </label>
+                    <input
+                      id={`faculty-${name}`}
+                      placeholder={placeholder}
+                      {...register(name)}
+                      className="h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-brand)]"
+                    />
+                  </div>
+                ))}
+              </div>
+              {selectedFaculty?.dept && (
+                <div
+                  data-testid="faculty-earlier-department"
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[12px] text-[var(--ink-secondary)]"
+                >
+                  <span>
+                    {"Recorded earlier as "}
+                    <span className="font-mono-tabular font-semibold text-[var(--ink-primary)]">
+                      {selectedFaculty.dept}
+                    </span>
+                    {", without saying whether it is work or study."}
+                  </span>
+                  {oldDepartment && rulesLive && (
+                    <>
+                      {watch("employment_dept") !== oldDepartment && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            setValue("employment_dept", oldDepartment, { shouldDirty: true })
+                          }
+                        >
+                          Works There
+                        </Button>
+                      )}
+                      {watch("education_dept") !== oldDepartment && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            setValue("education_dept", oldDepartment, { shouldDirty: true })
+                          }
+                        >
+                          Degree Is in It
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </fieldset>
 
             {/* Off-Day Bounds */}
             <div className="flex flex-col gap-2">
@@ -1039,60 +1391,20 @@ export function ManageFacultyPage() {
                 })()}
             </div>
 
-            {/* Courses Array Tag Editor */}
-            <div className="flex flex-col gap-2">
-              <label
-                htmlFor="faculty-course-input"
-                className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
-              >
-                Associated Course Codes
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id="faculty-course-input"
-                  type="text"
-                  value={courseInput}
-                  onChange={(e) => setCourseInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      addCourseTag();
-                    }
-                  }}
-                  placeholder="e.g. CSE-3101"
-                  className="font-mono-tabular h-[36px] flex-1 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] uppercase focus:border-[var(--accent-brand)]"
-                />
-                <Button variant="secondary" size="md" onClick={addCourseTag}>
-                  Add
-                </Button>
-              </div>
-              {watchedCourses.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {watchedCourses.map((code) => (
-                    <span
-                      key={code}
-                      className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-tabular text-[12px] text-[var(--ink-primary)]"
-                    >
-                      <span>{code}</span>
-                      <button
-                        type="button"
-                        aria-label={`Remove course ${code}`}
-                        onClick={() =>
-                          setValue(
-                            "courses",
-                            watchedCourses.filter((c) => c !== code),
-                            { shouldDirty: true },
-                          )
-                        }
-                        className="text-[var(--ink-muted)] hover:text-[var(--sem-conflict-ink)]"
-                      >
-                        <X size={12} aria-hidden="true" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
+            {selectedFaculty && (
+              <FacultyAssignments
+                teacher={selectedFaculty}
+                teaching={teachingOf(selectedFaculty)}
+                issues={rowIssues}
+                semester={semesterOf(
+                  boardQuery.data?.sourceName,
+                  settingsQuery.data?.semester_label,
+                )}
+                schedulesOtherDepartments={Boolean(settingsQuery.data?.schedule_external_cohorts)}
+                isLoading={boardQuery.isLoading}
+                isError={boardQuery.isError}
+              />
+            )}
 
             <label
               htmlFor="faculty-is-active"
@@ -1126,6 +1438,31 @@ export function ManageFacultyPage() {
                   <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
                     Appointment Category
                   </span>
+                  {selectedFaculty && isTypeUnconfirmed(selectedFaculty) && (
+                    <div
+                      data-testid="faculty-type-unconfirmed"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--r-control)] border border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)]/40 px-3 py-2 text-[12px] text-[var(--ink-secondary)]"
+                    >
+                      <span>
+                        Nobody has confirmed this type yet. Adjunct day limits depend
+                        on it.
+                      </span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={confirmTypeMutation.isPending || isDirty}
+                        onClick={() =>
+                          confirmTypeMutation.mutate({
+                            ids: [selectedFaculty.id],
+                            type: null,
+                          })
+                        }
+                      >
+                        Confirm as Shown
+                      </Button>
+                    </div>
+                  )}
                   <Controller
                     name="employment_type"
                     control={control}
@@ -1162,6 +1499,32 @@ export function ManageFacultyPage() {
                       </div>
                     )}
                   />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="faculty-daily-max"
+                    className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                  >
+                    Most Classes a Day
+                    <RuleBadge rule="FAC-07" />
+                  </label>
+                  <input
+                    id="faculty-daily-max"
+                    type="number"
+                    min={1}
+                    max={12}
+                    placeholder="Use policy"
+                    disabled={!rulesLive}
+                    {...register("max_classes_per_day")}
+                    className="font-mono-tabular h-[36px] w-36 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] focus:border-[var(--accent-brand)] disabled:opacity-60"
+                  />
+                  <p className="text-[11.5px] text-[var(--ink-muted)]">
+                    {errors.max_classes_per_day?.message ??
+                      (rulesLive
+                        ? "Only for this teacher. Blank uses the limit in Committee Rules."
+                        : COMMITTEE_RULES_LOCKED_REASON)}
+                  </p>
                 </div>
 
                 {watchedEmploymentType === "permanent" && (
@@ -1208,9 +1571,9 @@ export function ManageFacultyPage() {
                         Adjunct Weekly Day-Spread <RuleBadge rule="FAC-03" />
                       </div>
                       <div className="mt-0.5 text-[11.5px] text-[var(--ink-muted)]">
-                        Applies automatically to all adjunct faculty by distinct assigned
-                        courses: 2 courses → within 2 working days, 3 courses → 3–4 days,
-                        4+ courses → 4–5 days.
+                        The number of teaching days depends on how many section
+                        assignments they have. Set the limits in Committee Rules under
+                        Faculty.
                       </div>
                     </div>
 
@@ -1424,21 +1787,19 @@ export function ManageFacultyPage() {
                               aria-label="Preferred slot enforcement mode"
                               className="inline-flex h-[30px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
                             >
-                              {(
-                                [
-                                  { id: "soft", label: "Soft Preference" },
-                                  { id: "strict", label: "Strict / Exclusive Window" },
-                                ] as const
+                              {GREEN_SLOT_MODES.filter(
+                                (opt) => rulesLive || !opt.needsRulesSchema,
                               ).map((opt) => (
                                 <button
                                   key={opt.id}
                                   type="button"
+                                  title={opt.hint}
                                   data-testid={`preferred-mode-${opt.id}`}
-                                  aria-pressed={field.value === opt.id}
+                                  aria-pressed={greenMode === opt.id}
                                   onClick={() => field.onChange(opt.id)}
                                   className={cn(
                                     "rounded-[4px] px-2 text-[11px] font-medium transition-colors",
-                                    field.value === opt.id
+                                    greenMode === opt.id
                                       ? "bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
                                       : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                                   )}
@@ -1455,15 +1816,14 @@ export function ManageFacultyPage() {
                         jummahPeriod={jummahPeriod}
                         testId="faculty-preferred-slots"
                         label={
-                          watchedPreferredSlotsMode === "strict"
-                            ? "Strict Exclusive Teaching Window (Only These Slots)"
-                            : "Preferred Teaching Windows (Soft)"
+                          greenMode === "strict"
+                            ? "Only these slots may be used"
+                            : "Green slots"
                         }
                         ruleId="FAC-05"
                         description={
-                          watchedPreferredSlotsMode === "strict"
-                            ? "Hard constraint: all classes for this instructor will be placed strictly inside the selected slots."
-                            : "Soft objective preference: solver prioritizes these slots while preserving feasibility."
+                          GREEN_SLOT_MODES.find((opt) => opt.id === greenMode)?.hint ??
+                          ""
                         }
                         disabledDays={watchedOffDays}
                         value={watchedPreferredSlots}
@@ -1553,7 +1913,6 @@ export function ManageFacultyPage() {
           const target = pendingSelectId ?? null;
           setPendingSelectId(undefined);
           setSelectedId(target);
-          setCourseInput("");
           if (target === "new") {
             reset(toFormValues(null));
           } else if (target) {

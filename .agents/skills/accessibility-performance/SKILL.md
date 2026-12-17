@@ -39,7 +39,7 @@ description: Review and implement accessible, inclusive, and performant UniVerse
   - Dense timetable grids (`WeeklyScheduleView` on Student & Teacher Routine screens) must support predictable directional focus navigation (Arrow Keys or Tab order across days and period slots).
 - **Slot Announcement Patterns:**
   - Empty or unscheduled timetable cells must NOT be announced as vague blank elements. Wrap empty slot cells in `Semantics(label: "Monday Period 2, 09:30 AM to 10:45 AM: Unscheduled slot", button: true)`.
-  - Scheduled class slots must announce full context: `"Monday Period 1, 08:00 AM: CSE-401 Lecture, Room 302, Prof. MSR"`.
+  - Scheduled class slots must announce full context: `"Monday Period 1, 08:00 AM: CSE-401 Lecture, Room 302, Prof. MSA"`.
 - **Sticky Headers & Scrolling Reachability:**
   - Timetable headers (Days of Week and Time Slot headers) must remain visible and sticky during scrolling while preserving semantic connection to grid columns/rows.
 

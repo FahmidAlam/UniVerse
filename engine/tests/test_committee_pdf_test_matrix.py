@@ -43,10 +43,6 @@ def _solve_matrix(rows: list[dict], raw_cfg: dict, time_limit_s: float = 15.0):
     cfg = solver.load_config(override=raw_cfg)
     ds = ingest.ingest_bytes(
         build_workbook(rows),
-        weeks_in_term=cfg["weeks_in_term"],
-        fixed_sessions_per_week=cfg.get("fixed_sessions_per_week"),
-        committee_policy=cfg.get("committee_policy"),
-        courses_catalog=cfg.get("courses_catalog"),
     )
     res = solver.solve(ds, cfg, time_limit_s=time_limit_s, return_outcomes=True)
     return ds, cfg, res
@@ -111,7 +107,6 @@ def _make_cfg(
     settings = {
         "semester_label": "Fall 2026",
         "periods": PERIODS_7_FALL,
-        "weeks_in_term": 14,
         "friday_jummah_period": 4,
         "friday_no_p4": True,
         "online_periods": [8],
@@ -240,16 +235,16 @@ def test_pdf_mixed_faculty_constraints_booked_avoided_soft_strict_and_contractua
     ]
 
     rows = [
-        make_row(batch="61", section="A", code="CSE-1101", teacher="ARU", classes=28, credit=3.0),
-        make_row(batch="61", section="A", code="CSE-1103", teacher="AIC", classes=28, credit=3.0),
-        make_row(batch="61", section="A", code="CSE-1105", teacher="ISH", classes=28, credit=3.0),
-        make_row(batch="61", section="A", code="CSE-1107", teacher="SAB", classes=28, credit=3.0),
-        make_row(batch="61", section="A", code="CSE-1109", teacher="KJH", classes=28, credit=3.0),
-        make_row(batch="61", section="B", code="CSE-2101", teacher="PRB", classes=28, credit=3.0),
-        make_row(batch="61", section="B", code="CSE-2103", teacher="MKH", classes=28, credit=3.0),
-        make_row(batch="61", section="B", code="CSE-2105", teacher="SDR", classes=28, credit=3.0),
-        make_row(batch="61", section="B", code="CE-1101", teacher="NI", dept="CE", classes=28, credit=3.0),
-        make_row(batch="61", section="B", code="CE-1103", teacher="ARK", dept="CE", classes=28, credit=3.0),
+        make_row(batch="61", section="A", code="CSE-1101", teacher="ARU", credit=3.0),
+        make_row(batch="61", section="A", code="CSE-1103", teacher="AIC", credit=3.0),
+        make_row(batch="61", section="A", code="CSE-1105", teacher="ISH", credit=3.0),
+        make_row(batch="61", section="A", code="CSE-1107", teacher="SAB", credit=3.0),
+        make_row(batch="61", section="A", code="CSE-1109", teacher="KJH", credit=3.0),
+        make_row(batch="61", section="B", code="CSE-2101", teacher="PRB", credit=3.0),
+        make_row(batch="61", section="B", code="CSE-2103", teacher="MKH", credit=3.0),
+        make_row(batch="61", section="B", code="CSE-2105", teacher="SDR", credit=3.0),
+        make_row(batch="61", section="B", code="CE-1101", teacher="NI", dept="CE", credit=3.0),
+        make_row(batch="61", section="B", code="CE-1103", teacher="ARK", dept="CE", credit=3.0),
     ]
 
     cfg = _make_cfg(
@@ -337,15 +332,17 @@ def test_pdf_strict_preferred_window_infeasibility_and_validator():
         },
     ]
     rows = [
-        make_row(batch="61", section="A", code="CSE-3101", teacher="MKH", classes=42, credit=3.0),  # 3/wk > 2 strict slots
+        make_row(batch="61", section="A", code="CSE-3101", teacher="MKH", credit=3.0),  # 2 a week, 1 strict slot
     ]
     cfg = _make_cfg(teachers=teachers)
-    _ds, _norm, res = _solve_matrix(rows, cfg)
+    one_slot = copy.deepcopy(cfg)
+    one_slot["teachers"][0]["preferred_slots"].pop()
+    _ds, _norm, res = _solve_matrix(rows, one_slot)
     assert res["outcome"] == "INFEASIBLE"
     assert any(c["rule"] == "R8" and c["entity_id"] == "MKH" for c in res["conflicts"])
 
     # Independent validator check: placing MKH outside strict window raises r8_strict_window_violations
-    ok_rows = [make_row(batch="61", section="A", code="CSE-3101", teacher="MKH", classes=28, credit=3.0)]
+    ok_rows = [make_row(batch="61", section="A", code="CSE-3101", teacher="MKH", credit=3.0)]
     ds_ok, norm_ok, res_ok = _solve_matrix(ok_rows, cfg)
     assert res_ok["outcome"] in ("OPTIMAL", "FEASIBLE")
     tampered = copy.deepcopy(res_ok["rows"])
@@ -377,8 +374,8 @@ def test_pdf_pending_eee_guest_availability_modes():
         },
     ]
     rows = [
-        make_row(batch="61", section="A", code="EEE-1101", teacher="MRI", dept="EEE", classes=28, credit=3.0),
-        make_row(batch="61", section="A", code="EEE-1103", teacher="FMS", dept="EEE", classes=28, credit=3.0),
+        make_row(batch="61", section="A", code="EEE-1101", teacher="MRI", dept="EEE", credit=3.0),
+        make_row(batch="61", section="A", code="EEE-1103", teacher="FMS", dept="EEE", credit=3.0),
     ]
 
     # 1. Default strict_whitelist -> MRI fails with R5 INPUT_ERROR
@@ -487,9 +484,9 @@ def test_pdf_room_booked_slots_and_weekday_only_rab_111_hard_exclusion():
         {"acronym": "T3", "employment_type": "permanent", "off_days": ["Thursday", "Friday"]},
     ]
     rows = [
-        make_row(batch="61", section="A", code="CSE-1101", teacher="T1", classes=28, credit=3.0),
-        make_row(batch="61", section="B", code="CSE-1103", teacher="T2", classes=28, credit=3.0),
-        make_row(batch="61", section="C", code="CSE-1105", teacher="T3", classes=28, credit=3.0),
+        make_row(batch="61", section="A", code="CSE-1101", teacher="T1", credit=3.0),
+        make_row(batch="61", section="B", code="CSE-1103", teacher="T2", credit=3.0),
+        make_row(batch="61", section="C", code="CSE-1105", teacher="T3", credit=3.0),
     ]
     cfg = _make_cfg(
         teachers=teachers,
@@ -577,9 +574,9 @@ def test_pdf_two_credit_theory_single_slot_mode_with_ml_consecutive_exception():
         },
     ]
     rows = [
-        make_row(batch="61", section="A", code="CSE-3105", title="Software Engineering", teacher="ARU", classes=28, credit=2.0),
-        make_row(batch="61", section="A", code="CSE-4115", title="Machine Learning (ML)", teacher="EBH", classes=28, credit=2.0),
-        make_row(batch="61", section="A", code="CSE-4117", title="AI Seminar", teacher="ARU", classes=28, credit=2.0),
+        make_row(batch="61", section="A", code="CSE-3105", title="Software Engineering", teacher="ARU", credit=2.0),
+        make_row(batch="61", section="A", code="CSE-4115", title="Machine Learning (ML)", teacher="EBH", credit=2.0),
+        make_row(batch="61", section="A", code="CSE-4117", title="AI Seminar", teacher="ARU", credit=2.0),
     ]
     cfg = _make_cfg(
         teachers=teachers,
@@ -663,13 +660,13 @@ def test_pdf_full_harmony_with_existing_rules_friday_caps_and_cse_lab_overflow()
         {"code": "CSE-3105", "title": "Software Engineering", "dept_code": "CSE", "credit": 2.0, "class_type": "theory", "theory_slot_mode": "default", "is_active": True},
     ]
     rows = [
-        make_row(batch="61", section="A", code="CSE-3105", teacher="SAB", classes=28, credit=2.0),
-        make_row(batch="61", section="A", code="CSE-4115", teacher="KJH", classes=28, credit=2.0),
-        make_row(batch="61", section="A", code="CSE-3102", title="Software Engineering Lab", teacher="SAB", classes=28, credit=1.5),
-        make_row(batch="61", section="A", code="CE-1101", teacher="NI", dept="CE", classes=28, credit=3.0),
-        make_row(batch="61", section="A", code="EEE-1101", teacher="MRI", dept="EEE", classes=28, credit=3.0),
-        make_row(batch="61", section="B", code="CSE-4101", teacher="MKH", classes=28, credit=3.0),
-        make_row(batch="61", section="B", code="CSE-4115", teacher="KJH", classes=28, credit=2.0),
+        make_row(batch="61", section="A", code="CSE-3105", teacher="SAB", credit=2.0),
+        make_row(batch="61", section="A", code="CSE-4115", teacher="KJH", credit=2.0),
+        make_row(batch="61", section="A", code="CSE-3102", title="Software Engineering Lab", teacher="SAB", credit=1.5),
+        make_row(batch="61", section="A", code="CE-1101", teacher="NI", dept="CE", credit=3.0),
+        make_row(batch="61", section="A", code="EEE-1101", teacher="MRI", dept="EEE", credit=3.0),
+        make_row(batch="61", section="B", code="CSE-4101", teacher="MKH", credit=3.0),
+        make_row(batch="61", section="B", code="CSE-4115", teacher="KJH", credit=2.0),
     ]
     cfg = _make_cfg(
         teachers=teachers,

@@ -59,10 +59,6 @@ def _solve_raw(rows: list[dict], raw_cfg: dict, time_limit_s: float = 12.0) -> t
     cfg = solver.load_config(override=raw_cfg)
     ds = ingest.ingest_bytes(
         build_workbook(rows),
-        weeks_in_term=cfg["weeks_in_term"],
-        fixed_sessions_per_week=cfg.get("fixed_sessions_per_week"),
-        committee_policy=cfg.get("committee_policy"),
-        courses_catalog=cfg.get("courses_catalog") or None,
     )
     res = solver.solve(ds, cfg, time_limit_s=time_limit_s, return_outcomes=True)
     return ds, cfg, res
@@ -73,10 +69,10 @@ def _solve_raw(rows: list[dict], raw_cfg: dict, time_limit_s: float = 12.0) -> t
 def test_friday_load_minimization_avoids_friday_when_other_days_available():
     """Strong soft Friday penalty moves all movable classes off Friday when feasible."""
     rows = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=28),
-        make_row(batch="66", section="A", code="CSE-1103", teacher="T2", classes=28),
-        make_row(batch="66", section="B", code="CSE-1101", teacher="T1", classes=28),
-        make_row(batch="66", section="B", code="CSE-1103", teacher="T2", classes=28),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1"),
+        make_row(batch="66", section="A", code="CSE-1103", teacher="T2"),
+        make_row(batch="66", section="B", code="CSE-1101", teacher="T1"),
+        make_row(batch="66", section="B", code="CSE-1103", teacher="T2"),
     ]
     raw_cfg = {
         "days": list(WEEKDAYS),
@@ -90,7 +86,6 @@ def test_friday_load_minimization_avoids_friday_when_other_days_available():
             {"acronym": "T1", "employment_type": "permanent", "off_days": ["Sunday", "Monday"]},
             {"acronym": "T2", "employment_type": "permanent", "off_days": ["Sunday", "Monday"]},
         ],
-        "weeks_in_term": 14,
     }
     _, _, res = _solve_raw(rows, raw_cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -103,8 +98,8 @@ def test_friday_load_minimization_avoids_friday_when_other_days_available():
 def test_friday_load_minimization_preserves_feasibility_when_friday_is_required():
     """Friday penalty is strictly soft: unavoidable Friday placements still solve cleanly."""
     rows = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="GFRI", classes=14),
-        make_row(batch="66", section="A", code="CSE-1103", teacher="T1", classes=28),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="GFRI", weekly=1),
+        make_row(batch="66", section="A", code="CSE-1103", teacher="T1"),
     ]
     raw_cfg = {
         "days": list(WEEKDAYS),
@@ -122,7 +117,6 @@ def test_friday_load_minimization_preserves_feasibility_when_friday_is_required(
             },
             {"acronym": "T1", "employment_type": "permanent", "off_days": ["Sunday", "Monday"]},
         ],
-        "weeks_in_term": 14,
     }
     _, _, res = _solve_raw(rows, raw_cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -141,7 +135,7 @@ def test_faculty_daily_cap_enforces_at_most_five_classes_per_day_and_validates()
     """A faculty member with 10 classes across 2 open days on a 7-period grid
     must be scheduled 5+5 (never 6+4 or 7+3), and tampering >5 fails validation."""
     rows = [
-        make_row(batch="66", section=sec, code=f"CSE-110{i*2+1}", teacher="T1", classes=14)
+        make_row(batch="66", section=sec, code=f"CSE-110{i*2+1}", teacher="T1", weekly=1)
         for i, sec in enumerate(["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"])
     ]
     raw_cfg = {
@@ -151,7 +145,6 @@ def test_faculty_daily_cap_enforces_at_most_five_classes_per_day_and_validates()
             {"name": "RAB-301", "is_lab": False, "is_gallery": False, "capacity": 50, "room_pool_role": "general"},
         ],
         "teachers": [{"acronym": "T1", "off_days": []}],
-        "weeks_in_term": 14,
     }
     ds, cfg, res = _solve_raw(rows, raw_cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -184,7 +177,7 @@ def test_faculty_daily_cap_proves_infeasibility_with_actionable_diagnostic():
     """6 classes on 1 available teaching day (7 periods available) exceeds <=5/day cap
     and reports a proven FACULTY_DAILY_CAP conflict."""
     rows = [
-        make_row(batch="66", section=sec, code=f"CSE-110{i*2+1}", teacher="OVER1", classes=14)
+        make_row(batch="66", section=sec, code=f"CSE-110{i*2+1}", teacher="OVER1", weekly=1)
         for i, sec in enumerate(["A", "B", "C", "D", "E", "F"])
     ]
     raw_cfg = {
@@ -194,7 +187,6 @@ def test_faculty_daily_cap_proves_infeasibility_with_actionable_diagnostic():
             {"name": "RAB-301", "is_lab": False, "is_gallery": False, "capacity": 50, "room_pool_role": "general"},
         ],
         "teachers": [{"acronym": "OVER1", "off_days": []}],
-        "weeks_in_term": 14,
     }
     _, _, res = _solve_raw(rows, raw_cfg)
     assert res["outcome"] == "INFEASIBLE"
@@ -221,11 +213,11 @@ def test_unified_room_pools_cover_all_five_types_and_custom_windows():
     assert room_policy.classify_room_pool_role({"name": "Physics Lab", "is_lab": True, "room_pool_role": "physics_lab"}) == "physics_lab"
 
     rows = [
-        make_row(batch="66", section="A", code="CSE-1101", title="Structured Programming", dept="CSE", teacher="T1", classes=14, credit=3.0),
-        make_row(batch="66", section="B+C", code="CSE-1103", title="Discrete Math", dept="CSE", teacher="T2", classes=14, credit=3.0),
-        make_row(batch="66", section="A", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="T3", classes=14, credit=1.5),
-        make_row(batch="66", section="A", code="EEE-1202", title="Circuits Lab", dept="EEE", teacher="T4", classes=14, credit=1.5),
-        make_row(batch="66", section="A", code="PHY-1272", title="Physics Lab", dept="PHY", teacher="T5", classes=14, credit=1.5),
+        make_row(batch="66", section="A", code="CSE-1101", title="Structured Programming", dept="CSE", teacher="T1", credit=2.0),
+        make_row(batch="66", section="B+C", code="CSE-1103", title="Discrete Math", dept="CSE", teacher="T2", credit=2.0),
+        make_row(batch="66", section="A", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="T3", credit=1.0),
+        make_row(batch="66", section="A", code="EEE-1202", title="Circuits Lab", dept="EEE", teacher="T4", credit=1.0),
+        make_row(batch="66", section="A", code="PHY-1272", title="Physics Lab", dept="PHY", teacher="T5", credit=1.0),
     ]
     raw_cfg = {
         "days": ["Sunday", "Monday"],
@@ -278,7 +270,7 @@ def test_unified_room_pools_cover_all_five_types_and_custom_windows():
                 "code": "CSE-1103",
                 "title": "Discrete Math",
                 "dept_code": "CSE",
-                "credit": 3.0,
+                "credit": 2.0,
                 "class_type": "theory",
                 "is_physics_lab": False,
                 "is_active": True,
@@ -288,7 +280,6 @@ def test_unified_room_pools_cover_all_five_types_and_custom_windows():
         "physics_lab_course_codes": ["PHY-1272"],
         "teachers": [{"acronym": f"T{i}", "off_days": []} for i in range(1, 6)],
         "lab_adjacency": "soft",
-        "weeks_in_term": 14,
     }
     ds, cfg, res = _solve_raw(rows, raw_cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -302,6 +293,7 @@ def test_unified_room_pools_cover_all_five_types_and_custom_windows():
         "cse_lab": ["ACL-1"],
         "ecl_lab": ["EE-LAB-2"],
         "physics_lab": ["Physics Lab"],
+        "other": [],
     }
 
     by_code = {r["subject_code"]: r for r in res["rows"]}
@@ -350,9 +342,9 @@ def test_cse_lab_theory_overflow_off_vs_on_and_strict_sessional_priority():
     ]
     # 1 day, 1 period -> 1 general room + 2 CSE labs = 3 total slots if overflow ON, only 1 theory slot if OFF.
     rows_2_theory_1_lab = [
-        make_row(batch="66", section="A", code="CSE-1101", title="Programming", dept="CSE", teacher="T1", classes=14, credit=3.0),
-        make_row(batch="66", section="B", code="CSE-1103", title="Discrete Math", dept="CSE", teacher="T2", classes=14, credit=3.0),
-        make_row(batch="66", section="C", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="T3", classes=14, credit=1.5),
+        make_row(batch="66", section="A", code="CSE-1101", title="Programming", dept="CSE", teacher="T1", credit=2.0),
+        make_row(batch="66", section="B", code="CSE-1103", title="Discrete Math", dept="CSE", teacher="T2", credit=2.0),
+        make_row(batch="66", section="C", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="T3", credit=1.0),
     ]
     cfg_template = {
         "days": ["Sunday"],
@@ -360,7 +352,6 @@ def test_cse_lab_theory_overflow_off_vs_on_and_strict_sessional_priority():
         "rooms": base_rooms,
         "teachers": [{"acronym": f"T{i}", "off_days": []} for i in range(1, 5)],
         "lab_adjacency": "soft",
-        "weeks_in_term": 14,
     }
 
     # (a) Toggle OFF -> 2 theory courses cannot fit into 1 general room -> INFEASIBLE
@@ -389,15 +380,15 @@ def test_cse_lab_theory_overflow_off_vs_on_and_strict_sessional_priority():
     # (c) Strict sessional priority: add a 2nd CSE lab so BOTH CSE labs are needed by sessionals ->
     #     0 leftover CSE lab slots remain, so 2 CSE theories + 2 CSE labs on 1 general + 2 CSE labs MUST be INFEASIBLE!
     rows_no_leftover = rows_2_theory_1_lab + [
-        make_row(batch="66", section="D", code="CSE-1104", title="DSA Lab", dept="CSE", teacher="T4", classes=14, credit=1.5),
+        make_row(batch="66", section="D", code="CSE-1104", title="DSA Lab", dept="CSE", teacher="T4", credit=1.0),
     ]
     _, _, res_starve = _solve_raw(rows_no_leftover, cfg_on)
     assert res_starve["outcome"] == "INFEASIBLE"
 
     # (d) Non-CSE theory guard: MAT theory cannot overflow into CSE lab even when toggle is ON!
     rows_non_cse = [
-        make_row(batch="66", section="A", code="MAT-1101", title="Calculus I", dept="MAT", teacher="T1", classes=14, credit=3.0),
-        make_row(batch="66", section="B", code="MAT-1103", title="Calculus II", dept="MAT", teacher="T2", classes=14, credit=3.0),
+        make_row(batch="66", section="A", code="MAT-1101", title="Calculus I", dept="MAT", teacher="T1", credit=3.0),
+        make_row(batch="66", section="B", code="MAT-1103", title="Calculus II", dept="MAT", teacher="T2", credit=3.0),
     ]
     _, _, res_non_cse = _solve_raw(rows_non_cse, cfg_on)
     assert res_non_cse["outcome"] == "INFEASIBLE"
@@ -417,8 +408,8 @@ def test_section_gap_enforced_in_baseline_mode_and_across_friday_jummah_block():
     """Fixes the 4-slot gap flaw: baseline mode (policy_snapshot=None) forbids >2
     consecutive empty slots, and blocked slots (Friday Jummah) count honestly."""
     rows = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=14),
-        make_row(batch="66", section="A", code="CSE-1103", teacher="T2", classes=14),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", weekly=1),
+        make_row(batch="66", section="A", code="CSE-1103", teacher="T2", weekly=1),
     ]
 
     # (a) Baseline mode (NO policy_snapshot): force P1 and P6 on Sunday -> 4-slot gap (P2,P3,P4,P5) -> INFEASIBLE!
@@ -430,7 +421,6 @@ def test_section_gap_enforced_in_baseline_mode_and_across_friday_jummah_block():
             {"acronym": "T1", "employment_type": "guest", "available_slots": [{"day": "Sunday", "period_idx": 1}]},
             {"acronym": "T2", "employment_type": "guest", "available_slots": [{"day": "Sunday", "period_idx": 6}]},
         ],
-        "weeks_in_term": 14,
     }
     _, _, res_gap4 = _solve_raw(rows, raw_gap4)
     assert res_gap4["outcome"] == "INFEASIBLE"
@@ -469,7 +459,6 @@ def test_section_gap_enforced_in_baseline_mode_and_across_friday_jummah_block():
             {"acronym": "T1", "employment_type": "guest", "available_slots": [{"day": "Friday", "period_idx": 1}]},
             {"acronym": "T2", "employment_type": "guest", "available_slots": [{"day": "Friday", "period_idx": 5}]},
         ],
-        "weeks_in_term": 14,
     }
     _, _, res_fri_gap = _solve_raw(rows, raw_friday_jummah_gap3)
     assert res_fri_gap["outcome"] == "INFEASIBLE"
@@ -487,7 +476,7 @@ def test_real_workbooks_enforce_five_class_cap_section_gap_and_friday_minimizati
     base_cfg = solver.load_config()
 
     # Summer25 E2E (baseline config)
-    ds_summer = ingest.ingest_bytes(SUMMER25_WB.read_bytes(), weeks_in_term=base_cfg["weeks_in_term"])
+    ds_summer = ingest.ingest_bytes(SUMMER25_WB.read_bytes())
     ds_summer = policy_constraints.apply_policy_to_dataset(ds_summer, base_cfg)
     res_summer = solver.solve(ds_summer, base_cfg, time_limit_s=45, return_outcomes=True)
     assert res_summer["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -512,7 +501,7 @@ def test_real_workbooks_enforce_five_class_cap_section_gap_and_friday_minimizati
     cfg_fall["physics_lab_course_codes"] = ["PHY-1272"]
     cfg_fall["allow_theory_in_cse_labs"] = True
 
-    ds_fall = ingest.ingest_bytes(FALL2026_WB.read_bytes(), weeks_in_term=cfg_fall["weeks_in_term"])
+    ds_fall = ingest.ingest_bytes(FALL2026_WB.read_bytes())
     # Dynamically register every teacher in Fall 2026
     teachers_list = []
     seen = set()
@@ -532,7 +521,6 @@ def test_real_workbooks_enforce_five_class_cap_section_gap_and_friday_minimizati
         "days": cfg_fall["days"],
         "periods": cfg_fall["periods"],
         "friday_no_p4": True,
-        "weeks_in_term": cfg_fall["weeks_in_term"],
         "rooms": [
             {**meta, "name": name}
             for name, meta in cfg_fall["room_metadata"].items()

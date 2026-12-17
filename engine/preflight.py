@@ -422,52 +422,6 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         ),
     ))
 
-    effective_r13_default = bool(
-        raw_settings.get("low_credit_cse_theory_consecutive")
-        if isinstance(raw_settings, dict) and raw_settings.get("low_credit_cse_theory_consecutive") is not None
-        else policy.low_credit_cse_theory_consecutive
-    )
-    explicit_r13_codes = set(policy.consecutive_theory_course_codes)
-    credit_mismatches: list[str] = []
-    for c in courses_list:
-        if not c.is_active or c.default_weekly_sessions is None:
-            continue
-        if c.class_type == "lab":
-            if abs(c.credit - 1.0) < 1e-6 and c.default_weekly_sessions != 1:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr lab={c.default_weekly_sessions}, expected 1)")
-            elif abs(c.credit - 1.5) < 1e-6 and c.default_weekly_sessions != 2:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr lab={c.default_weekly_sessions}, expected 2)")
-            elif abs(c.credit - 2.0) < 1e-6 and c.default_weekly_sessions != 3:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr lab={c.default_weekly_sessions}, expected 3)")
-        elif c.class_type == "theory" and not c.is_service:
-            c_mode = room_policy.parse_theory_slot_mode(c.theory_slot_mode) or room_policy.parse_theory_slot_mode(c.notes) or "default"
-            is_consec = (
-                c_mode == "consecutive_pair"
-                or c.code in explicit_r13_codes
-                or (
-                    c_mode == "default"
-                    and effective_r13_default
-                    and room_policy.is_cse_course(c.code, c.dept_code)
-                    and c.credit in (1.0, 1.5, 2.0)
-                )
-            )
-            if is_consec and c.default_weekly_sessions != 2:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr theory consecutive={c.default_weekly_sessions}, expected 2)")
-            elif abs(c.credit - 2.0) < 1e-6 and not is_consec and (c_mode == "single_slot" or not effective_r13_default) and c.default_weekly_sessions != 1:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr theory 1-slot={c.default_weekly_sessions}, expected 1)")
-            elif abs(c.credit - 3.0) < 1e-6 and c.default_weekly_sessions != 2:
-                credit_mismatches.append(f"{c.code} ({c.credit}cr theory={c.default_weekly_sessions}, expected 2)")
-
-    if credit_mismatches:
-        record(_make_check(
-            check_id="r12-r13-credit-sessions",
-            rule_id="CRS-02",
-            status="warning",
-            title="Course Weekly Sessions Differ From Credit Policy",
-            description="Review courses whose default_weekly_sessions differs from the credit policy (1cr lab->1, 1.5cr lab->2, 2cr lab->3; 3cr theory->2, 2cr theory->1 in 1-slot mode or 2 consecutive when enabled/exempted).",
-            affected_entities=credit_mismatches,
-        ))
-
     # ── R14: Room pool & non-digit classroom names ─────────────────────────
     if not active_rooms or not active_faculty:
         missing_parts = []
@@ -518,7 +472,9 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
                     f"{len(active_rooms)} active room(s) "
                     f"({pool_counts['general']} general, {pool_counts['gallery']} gallery, "
                     f"{pool_counts['cse_lab']} CSE lab, {pool_counts['ecl_lab']} ECL lab, "
-                    f"{pool_counts['physics_lab']} Physics lab) and {len(active_faculty)} active faculty available."
+                    f"{pool_counts['physics_lab']} Physics lab"
+                    + (f", {pool_counts['other']} set aside for other departments" if pool_counts["other"] else "")
+                    + f") and {len(active_faculty)} active faculty available."
                 ),
             ))
 
@@ -539,7 +495,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
                 check_id="r15-period-grid",
                 rule_id="CAL-01",
                 status="passed",
-                title=f"{policy.daily_slot_count}-Slot Daily Grid Verified",
+                title="Daily Grid Verified",
                 description=(
                     f"{len(raw_periods)} configured period(s); online slot "
                     f"{'enabled' if policy.allow_online_slot else 'disabled'}."
@@ -555,12 +511,10 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
             description="Committee baseline expects the Friday Jummah prayer slot to remain blocked.",
         ))
 
-    # ── CD1: Distribution rows / pending teachers / un-cached formulas ─────
+    # ── CD1: Distribution rows / pending teachers ─────
     if isinstance(raw_offerings, list) and raw_offerings:
         pending_rows: list[str] = []
-        uncached_rows: list[str] = []
         first_pending_row: int | None = None
-        first_uncached_row: int | None = None
         for idx, row in enumerate(raw_offerings):
             if not isinstance(row, dict):
                 continue
@@ -573,12 +527,6 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
                 pending_rows.append(f"{code} (Row {row_num or idx + 1})")
                 if first_pending_row is None and row_num is not None:
                     first_pending_row = row_num
-            if (row.get("formulaJ") and row.get("cachedJ") is None) or (
-                row.get("formulaL") and row.get("cachedL") is None
-            ):
-                uncached_rows.append(f"{code} (Row {row_num or idx + 1})")
-                if first_uncached_row is None and row_num is not None:
-                    first_uncached_row = row_num
 
         if pending_rows:
             record(_make_check(
@@ -591,24 +539,13 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
                 target_row=first_pending_row,
                 affected_entities=pending_rows[:12],
             ))
-        if uncached_rows:
-            record(_make_check(
-                check_id="cd1-uncached-formulas",
-                rule_id="ING-01",
-                status="blocker",
-                title="Un-Cached Spreadsheet Formula Cells (Cols J/L)",
-                description="Apply explicit numeric corrections in Stage 1 for cells with formulas lacking cached values.",
-                target_stage="distribution",
-                target_row=first_uncached_row,
-                affected_entities=uncached_rows[:12],
-            ))
-        if not pending_rows and not uncached_rows:
+        if not pending_rows:
             record(_make_check(
                 check_id="cd1-distribution-complete",
                 rule_id="ING-01",
                 status="passed",
-                title="Course Distribution Instructors & Formulas Verified",
-                description=f"All {len(raw_offerings)} distribution row(s) have assigned instructors and cached counts.",
+                title="Course Distribution Instructors Verified",
+                description=f"All {len(raw_offerings)} distribution row(s) have assigned instructors.",
                 target_stage="distribution",
             ))
 

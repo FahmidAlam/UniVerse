@@ -3,6 +3,7 @@ import { Fragment, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { resolveMiddayBreak } from "@/core/utils/breakPolicy";
 import { ClockTime } from "@/core/utils/clockTime";
+import { groupLabel, isSpecialBatch } from "@/core/utils/specialCourses";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import {
   ONLINE_SLOT_IDX,
@@ -36,7 +37,7 @@ function compareBatchesDescending(a: CohortEntry, b: CohortEntry): number {
     const low = batch.toLowerCase();
     if (low.includes("m. sc") || low.includes("msc")) return 1;
     if (low.includes("retake") || low.includes("improvement")) return 2;
-    return 3;
+    return isSpecialBatch(batch) ? 4 : 3;
   };
   const ra = rank(a.batch);
   const rb = rank(b.batch);
@@ -397,8 +398,7 @@ export function CommitteeDaySheetView({
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span>
-                            {cohort.batch}
-                            {cohort.section ? `-${cohort.section}` : ""}
+                            {cohort.section ? groupLabel(cohort) : cohort.batch}
                           </span>
                           {!rowHasAnyClass && (
                             <span className="text-[10px] font-normal text-[var(--ink-muted)]">

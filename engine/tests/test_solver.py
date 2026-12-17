@@ -19,7 +19,7 @@ FAST = 8.0  # seconds; every fixture here is tiny
 def run(rows, weeks=14, time_limit=FAST, **cfg_kw):
     raw = make_config(**cfg_kw)
     cfg = solver.load_config(override=raw)
-    ds = ingest.ingest_bytes(build_workbook(rows), weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     return ds, cfg, solver.solve(ds, cfg, time_limit_s=time_limit)
 
 
@@ -50,9 +50,9 @@ def test_every_distribution_course_reaches_the_routine():
 
 
 def test_session_count_matches_the_credit_requirement():
-    rows = [make_row(code="CSE-1101", teacher="AAA", classes=28),
-            make_row(code="CSE-4116", teacher="BBB", classes=38),
-            make_row(code="CSE-9101", teacher="CCC", classes=14)]
+    rows = [make_row(code="CSE-1101", teacher="AAA"),
+            make_row(code="CSE-4116", teacher="BBB", weekly=3),
+            make_row(code="CSE-9101", teacher="CCC", weekly=1)]
     ds, cfg, res = run(rows)
     assert count(res, "66-A", "CSE-1101") == 2
     assert count(res, "66-A", "CSE-4116") == 3
@@ -61,19 +61,11 @@ def test_session_count_matches_the_credit_requirement():
     assert res["validation"]["over_scheduled"] == 0
 
 
-def test_shorter_term_schedules_the_same_course_more_often():
-    rows = [make_row(code="CSE-1101", classes=28)]
-    _, _, long_term = run(rows, weeks_in_term=14)
-    _, _, short_term = run(rows, weeks_in_term=10)
-    assert count(long_term, "66-A", "CSE-1101") == 2
-    assert count(short_term, "66-A", "CSE-1101") == 3
-
-
 # ── team teaching ────────────────────────────────────────────────────────
 
 def test_split_course_is_scheduled_once_not_twice():
-    rows = [make_row(code="CSE-2111", teacher="AAA", classes=14),
-            make_row(code="CSE-2111", teacher="BBB", classes=14)]
+    rows = [make_row(code="CSE-2111", teacher="AAA"),
+            make_row(code="CSE-2111", teacher="BBB")]
     _, _, res = run(rows)
     assert count(res, "66-A", "CSE-2111") == 2
     assert {r["teacher_code"] for r in all_rows(res)} == {"AAA"}
@@ -83,9 +75,9 @@ def test_a_co_teacher_is_never_double_booked():
     """BBB co-teaches 66-A CSE-2111 and solely teaches 66-B CSE-1151. Both must
     still be free for BBB at the same time, because BBB takes the shared slot
     in the second half of the term."""
-    rows = [make_row(section="A", code="CSE-2111", teacher="AAA", classes=14),
-            make_row(section="A", code="CSE-2111", teacher="BBB", classes=14),
-            make_row(section="B", code="CSE-1151", teacher="BBB", classes=28)]
+    rows = [make_row(section="A", code="CSE-2111", teacher="AAA", weekly=1),
+            make_row(section="A", code="CSE-2111", teacher="BBB", weekly=1),
+            make_row(section="B", code="CSE-1151", teacher="BBB")]
     _, _, res = run(rows)
     busy = [(r["day"], r["period"]) for r in all_rows(res)
             if "BBB" in (r["teachers"] or [])]
@@ -94,8 +86,8 @@ def test_a_co_teacher_is_never_double_booked():
 
 
 def test_a_co_teachers_day_off_is_respected():
-    rows = [make_row(code="CSE-2111", teacher="AAA", classes=14),
-            make_row(code="CSE-2111", teacher="BBB", classes=14)]
+    rows = [make_row(code="CSE-2111", teacher="AAA", weekly=1),
+            make_row(code="CSE-2111", teacher="BBB", weekly=1)]
     _, _, res = run(rows, off_days={"BBB": ["Sunday", "Monday", "Tuesday"]})
     assert {r["day"] for r in all_rows(res)}.isdisjoint(
         {"Sunday", "Monday", "Tuesday"})
@@ -207,7 +199,7 @@ def two_course_dataset():
     rows = [make_row(code="CSE-1101", teacher="AAA"),
             make_row(code="CSE-1151", teacher="BBB")]
     cfg = solver.load_config(override=make_config())
-    ds = ingest.ingest_bytes(build_workbook(rows), weeks_in_term=14)
+    ds = ingest.ingest_bytes(build_workbook(rows))
     return ds, cfg
 
 

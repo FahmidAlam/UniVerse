@@ -29,7 +29,7 @@ def _solve_and_render(
     if periods is not None:
         cfg_kw["periods"] = periods
     cfg = solver.load_config(override=make_config(**cfg_kw))
-    ds = ingest.ingest_bytes(build_workbook(rows), weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=8)
     data = render.render_bytes(
         res["rows"],
@@ -184,7 +184,7 @@ def test_student_and_teacher_day_off_sheets_rebuilt_from_current_run():
         r += 1
 
     assert teachers_seen == ["T1", "T2"]
-    assert "MKJ" not in teachers_seen
+    assert "MKN" not in teachers_seen
 
 
 def test_teacher_day_off_includes_scheduled_coteachers_absent_from_config():

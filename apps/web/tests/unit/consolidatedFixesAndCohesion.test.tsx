@@ -1,15 +1,10 @@
-import fs from "node:fs";
-import path from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/Tooltip";
-import { buildFacultyBatchUpsertPayloads } from "@/features/admin/services/eligibilityService";
 import { ManageUsersPage } from "@/features/admin/pages/ManageUsersPage";
 import { fetchJobResult } from "@/features/routine/services/timetableEngineService";
-import { PREVIEW_CANDIDATE_ROWS } from "@/features/scheduling/data/schedulingPreviewFixtures";
-import { useSchedulingWorkbenchStore } from "@/features/scheduling/store/schedulingWorkbenchStore";
 
 const mockDeleteWhitelist = vi.fn().mockResolvedValue(undefined);
 
@@ -138,61 +133,6 @@ describe("Consolidated Staging Bug Fixes & Phase 4B Cohesion", () => {
     );
     expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
-
-  it("never invokes nil-UUID RPCs in schedulingCapabilities.ts and keeps Gates C & D locked", () => {
-    const capSrc = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../src/features/scheduling/services/schedulingCapabilities.ts",
-      ),
-      "utf8",
-    );
-    expect(capSrc).not.toContain("00000000-0000-0000-0000-000000000000");
-    expect(capSrc).not.toContain("application/openapi+json");
-    expect(capSrc).toContain("course_distribution_sources");
-    expect(capSrc).toContain("course_distribution_revisions");
-    expect(capSrc).toContain("course_distribution_corrections");
-    expect(capSrc).toContain("course_distribution_artifacts");
-  });
-
-  it("constructs exact timetable_course_eligibility batch upsert payloads with zero non-DB keys", () => {
-    const payloads = buildFacultyBatchUpsertPayloads(" ebh ", [
-      { courseCode: "cse-3101", checked: true, priority: 1 },
-      { courseCode: "CSE-3102", checked: false, priority: 2 },
-      { courseCode: "CSE-3101", checked: true, priority: 3 }, // duplicate ignored
-      { courseCode: "CSE-4101", checked: true, priority: null },
-    ]);
-
-    expect(payloads).toEqual([
-      {
-        acronym: "EBH",
-        course_code: "CSE-3101",
-        is_eligible: true,
-        priority: 1,
-        preferred_sections: [],
-        section_constraint_mode: "none",
-      },
-      {
-        acronym: "EBH",
-        course_code: "CSE-4101",
-        is_eligible: true,
-        priority: null,
-        preferred_sections: [],
-        section_constraint_mode: "none",
-      },
-    ]);
-    for (const p of payloads) {
-      expect(Object.keys(p).sort()).toEqual([
-        "acronym",
-        "course_code",
-        "is_eligible",
-        "preferred_sections",
-        "priority",
-        "section_constraint_mode",
-      ]);
-    }
-  });
-
   it("verifies single-row whitelist delete invokes delete mutation through ConfirmDialog", async () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -229,54 +169,5 @@ describe("Consolidated Staging Bug Fixes & Phase 4B Cohesion", () => {
     expect(mockDeleteWhitelist.mock.calls[0]?.[0]).toEqual([
       "stage-teacher@example.com",
     ]);
-  });
-
-  it("updates Row 19 title dynamically on resolve, aligns Stage 5 to Batch 58-61, and removes filler Verified/Baseline pills", () => {
-    useSchedulingWorkbenchStore.getState().resetWorkbench();
-    const store = useSchedulingWorkbenchStore.getState();
-    store.setMode("preview");
-
-    const beforeRow19 = useSchedulingWorkbenchStore
-      .getState()
-      .previewReadinessItems.find((i) => i.id === "chk-teacher-pending");
-    expect(beforeRow19?.title).toBe(
-      "Unassigned Lab Instructor on Row 19 (CSE-2202)",
-    );
-
-    store.savePreviewCorrection({
-      row: 19,
-      column: "I",
-      effectiveValue: "NJ",
-      reason: "Assign lab instructor",
-    });
-
-    const afterRow19 = useSchedulingWorkbenchStore
-      .getState()
-      .previewReadinessItems.find((i) => i.id === "chk-teacher-pending");
-    expect(afterRow19?.isResolved).toBe(true);
-    expect(afterRow19?.title).toBe(
-      "Lab Instructor Assigned on Row 19 (CSE-2202)",
-    );
-
-    const batches = new Set(PREVIEW_CANDIDATE_ROWS.map((r) => r.batch));
-    expect(batches).toEqual(new Set(["58", "59", "60", "61"]));
-
-    const policySrc = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../src/features/scheduling/components/PolicyStudioStage.tsx",
-      ),
-      "utf8",
-    );
-    expect(policySrc).not.toContain('<Badge tone={overridden ? "joint" : "lab"}');
-
-    const readinessSrc = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        "../../src/features/scheduling/components/PreflightReadinessStage.tsx",
-      ),
-      "utf8",
-    );
-    expect(readinessSrc).not.toContain('"Verified"');
   });
 });

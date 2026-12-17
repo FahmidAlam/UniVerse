@@ -15,7 +15,7 @@ export interface ValidationCounterDescriptor {
 }
 
 /**
- * Exact 20 blocking validation counters mirrored 1:1 from
+ * The blocking validation counters mirrored 1:1 from
  * `blockingValidationErrorFor` in `lib/features/admin/controllers/timetable_gen_controller.dart`.
  */
 export const BLOCKING_VALIDATION_COUNTERS: readonly ValidationCounterDescriptor[] =
@@ -61,12 +61,6 @@ export const BLOCKING_VALIDATION_COUNTERS: readonly ValidationCounterDescriptor[
       label: "Same-Day Sessions",
       formatProblem: (n) =>
         `${n} course(s) scheduled twice on the same day`,
-    },
-    {
-      key: "ineligible_assignments",
-      label: "Ineligible Assignments",
-      formatProblem: (n) =>
-        `${n} class(es) assigned to a teacher who is not eligible for that course`,
     },
     {
       key: "dayoff_violations",
@@ -355,11 +349,6 @@ export function assessBaselineConfigForPublish(
   }
   if (!counts.hasSettings) {
     blockingReasons.push("Timetable Settings have not been saved yet.");
-  }
-  if (counts.eligibility === 0) {
-    warnings.push(
-      "0 course eligibility rules configured; faculty qualification checks are relaxed until rules are added.",
-    );
   }
 
   return {

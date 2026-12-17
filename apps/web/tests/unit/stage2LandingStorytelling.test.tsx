@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { LandingPage } from "@/features/auth/pages/LandingPage";
+import { BLOCKING_VALIDATION_COUNTERS } from "@/features/routine/services/validationGate";
 import { TEAM_ATTRIBUTION } from "@/features/onboarding/data/teamAttribution";
 import { ThemeProvider } from "@/shared/theme/ThemeProvider";
 
@@ -178,14 +179,14 @@ describe("Stage 2 Public Landing Page (5-Act Storyboard & Pass 2 Craft)", () => 
     expect(caption.textContent).toContain("Rooms & Lab Pools:");
   });
 
-  it("renders BentoGauge inside Act IV #workflow with verified 20/20 validation checks", () => {
+  it("renders BentoGauge inside Act IV #workflow with the number of blocking validation checks", () => {
     const { container } = renderLanding();
 
     const workflow = container.querySelector("#workflow");
     expect(workflow).not.toBeNull();
 
     const gauge = screen.getByTestId("bento-validation-gauge");
-    expect(gauge.getAttribute("aria-valuetext")).toBe("20/20");
+    expect(gauge.getAttribute("aria-valuetext")).toBe(`${BLOCKING_VALIDATION_COUNTERS.length}/${BLOCKING_VALIDATION_COUNTERS.length}`);
     expect(gauge.textContent).toContain("Validation Checks");
     expect(workflow?.textContent).toContain("16");
     expect(workflow?.textContent).toContain("Committee rules");

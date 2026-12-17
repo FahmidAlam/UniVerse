@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { addAssignment, addCourseAndSection } from "./assignments";
 
 const SPEC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SCREENSHOT_DIR = path.resolve(
@@ -81,7 +82,7 @@ async function expectNoHorizontalOverflow(page: Page, contextLabel: string) {
 }
 
 test.describe("UniVerse Academic Ledger — Admin UX Cohesion & Phase 4B Fixes", () => {
-  test("Verifies collapsible sidebar, upgraded Dashboard, Rooms/Faculty/Eligibility/Settings UX, Staged Catalogs, and Stage 5 7-day matrix across 1440/1024/390", async ({
+  test("Verifies collapsible sidebar, upgraded Dashboard, Rooms/Faculty/Course Assignments/Settings UX, Staged Catalogs, and Stage 5 7-day matrix across 1440/1024/390", async ({
     browser,
   }) => {
     test.setTimeout(90_000);
@@ -165,26 +166,19 @@ test.describe("UniVerse Academic Ledger — Admin UX Cohesion & Phase 4B Fixes",
     await expect(page.getByTestId("faculty-offday-strip").first()).toBeVisible();
     await saveScreenshot(page, "04_faculty_offday_strips_1440x900.png");
 
-    // 5. Course Eligibility: assign a teacher directly in the course matrix
+    // 5. Course Assignments: give a section of a course to the teacher, then see it in Faculty
+    await addCourseAndSection(page, "CSE-2105", "66", "A");
+    await addAssignment(page, { course: "CSE-2105", batch: "66", section: "A", teacher: "TFA" });
+    await saveScreenshot(page, "03_course_assignments_1440x900.png");
     await page
       .locator("aside nav")
       .first()
-      .getByRole("link", { name: "Course Eligibility", exact: true })
+      .getByRole("link", { name: "Faculty", exact: true })
       .click();
-    await expect(page.getByTestId("eligibility-coverage-strip")).toBeVisible();
-    const matrixRow = page
-      .getByTestId("distribution-board-table")
-      .locator("tbody tr")
-      .first();
-    await page.getByTestId("add-matrix-row-button").click();
-    await matrixRow.getByLabel(/^Batch for/).fill("66");
-    await matrixRow.getByLabel(/^Section for/).fill("A");
-    await matrixRow.getByLabel(/^Course code for/).fill("CSE-1101");
-    await matrixRow.getByLabel(/^Teacher for/).selectOption("TFA");
-    await expect(matrixRow).toContainText("Ready to Save");
-    await saveScreenshot(page, "03_eligibility_course_matrix_1440x900.png");
-    await page.getByTestId("resolve-distribution-button").click();
-    await expect(matrixRow.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("section-assignments-TFA")).toHaveText("1");
+    await page.getByTestId("section-assignments-TFA").click();
+    await expect(page.getByTestId("faculty-section-assignment")).toHaveCount(1);
+    await saveScreenshot(page, "03_faculty_section_assignments_1440x900.png");
 
     // 6. Timetable Settings: Visual Daily Timeline Strip + Proportional Weight Bars
     await page.goto("/admin/timetable/settings?preview=admin", {
@@ -209,27 +203,12 @@ test.describe("UniVerse Academic Ledger — Admin UX Cohesion & Phase 4B Fixes",
     await expect(page.getByTestId("live-section-policies-page")).toBeVisible();
     await expect(page.getByTestId("add-section-policy-btn")).toBeVisible();
 
-    // 8. Workbench Phase 4B Fixes: zero filler Verified pills, Row 19 dynamic title, Stage 5 7-day matrix
-    await page.goto("/admin/scheduling?preview=admin&workbench=sample", {
+    // 8. Committee Rules: one page, no Workbench stages
+    await page.goto("/admin/scheduling?preview=admin", {
       waitUntil: "networkidle",
     });
-    await expect(page.getByText("Verified", { exact: true })).toHaveCount(0);
-    await saveScreenshot(page, "07_workbench_stage1_no_filler_1440x900.png");
-
-    await page.getByTestId("workbench-stage-readiness").click();
-    await expect(
-      page.getByTestId("readiness-item-chk-teacher-pending"),
-    ).toContainText("Unassigned Lab Instructor on Row 19 (CSE-2202)");
-    await saveScreenshot(page, "08_workbench_stage3_readiness_1440x900.png");
-
-    await page.getByTestId("workbench-stage-review").click();
-    await expect(page.getByTestId("stage5-candidate-matrix")).toBeVisible();
-    await expect(page.getByTestId("stage5-candidate-matrix")).toContainText("Sun");
-    await expect(page.getByTestId("stage5-candidate-matrix")).toContainText("Sat");
-    await expect(page.getByTestId("open-publish-gate-btn")).toContainText(
-      "Preview Publish Flow (Simulated)",
-    );
-    await saveScreenshot(page, "09_workbench_stage5_7day_matrix_1440x900.png");
+    await expect(page.getByRole("heading", { level: 1, name: "Committee Rules" })).toBeVisible();
+    await saveScreenshot(page, "07_committee_rules_1440x900.png");
     await expectNoHorizontalOverflow(page, "Cohesion 1440x900");
 
     // 9. Responsive 1024x768 & 390x844 checks

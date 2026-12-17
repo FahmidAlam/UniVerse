@@ -37,8 +37,8 @@ Before adding or modifying any data-bound control in `apps/web/src/features/` or
   - CSE lab theory overflow (`allow_theory_in_cse_labs`, default `false`) strictly prioritizes sessionals before allowing CSE theory spillover.
   - Credit & block rules: `1.0cr lab -> 1/wk`, `1.5cr -> 2/wk`, `2.0cr -> 3/wk` (`R12`, optional `allow_sessional_across_break` D5 default `false`); `R13` 2-credit CSE theory controlled by `low_credit_cse_theory_consecutive` + per-course `theory_slot_mode` (`default | consecutive_pair | single_slot`) + committee ML exception; 3-credit theory spread (`three_credit_theory_spread`).
   - 100% daytime exhaustion + last-resort online slot minimization (adaptive 2-phase solve + post-solve pull-in; labs never online).
-- **Course Distribution, Eligibility & Non-Numeric Cohorts (`CD1`, Cols `A`–`L`):**
-  - Immutable `.xlsx` SHA-256 provenance, `B+C` joint sections, co-teacher `teacher_codes[]`, formula vs. cached value inspection on `J` & `L` (`engine/distribution.py`), red-row & non-timetabled project exclusion, persistent board snapshots (`timetable_distribution_boards`), section-scoped eligibility (`preferred_sections`, `section_constraint_mode`), and `schedule_external_cohorts` toggle.
+- **Course Assignments & Non-Numeric Cohorts (`CD1`, Cols `A`–`L`):**
+  - Immutable `.xlsx` SHA-256 provenance, `B+C` joint sections, co-teacher `teacher_codes[]`, the workbook's No. Of Classes, Class Duration and Class/Week columns ignored (classes per week come from Settings or the course), red-row & non-timetabled project exclusion, Course Assignments (`timetable_distribution_boards`, written by both file import and in-app edits, with no separate eligibility list), and `schedule_external_cohorts` toggle.
 
 ## 4. Verification Protocol
 - **React Web (`apps/web/`):** `npm --prefix apps/web run typecheck` + `npm --prefix apps/web test` (verify exact DB payload contracts and WCAG AA tokens).

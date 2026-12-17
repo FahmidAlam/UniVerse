@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { toEligibilityWritePayload } from "@/features/admin/services/eligibilityService";
 import {
   FACULTY_SELECT_COLUMNS,
   toFacultyWritePayload,
@@ -61,7 +60,7 @@ describe("Phase 2A PostgreSQL baseline payload contracts", () => {
     expect("declared_window_matrix" in payload).toBe(false);
   });
 
-  it("emits strictly the 8 guaranteed baseline columns in faculty select and 7 writable columns in payload", () => {
+  it("reads 7 faculty columns, writes 6, and never touches the old department or course codes", () => {
     expect(FACULTY_SELECT_COLUMNS.split(",").map((s) => s.trim())).toEqual([
       "id",
       "acronym",
@@ -70,7 +69,6 @@ describe("Phase 2A PostgreSQL baseline payload contracts", () => {
       "designation",
       "off_days",
       "is_active",
-      "courses",
     ]);
 
     const dirtyInput = {
@@ -89,8 +87,6 @@ describe("Phase 2A PostgreSQL baseline payload contracts", () => {
     const payload = toFacultyWritePayload(dirtyInput);
     expect(Object.keys(payload).sort()).toEqual([
       "acronym",
-      "courses",
-      "dept",
       "designation",
       "full_name",
       "is_active",
@@ -99,41 +95,12 @@ describe("Phase 2A PostgreSQL baseline payload contracts", () => {
     expect(payload).toEqual({
       acronym: "MHK",
       full_name: "Mahbub Hasan",
-      dept: "CSE",
       designation: "Lecturer",
       off_days: ["Tuesday", "Friday"],
       is_active: true,
-      courses: ["CSE-2101"],
     });
     expect("home_department_id" in payload).toBe(false);
     expect("employment_type" in payload).toBe(false);
     expect("slot_matrix" in payload).toBe(false);
-  });
-
-  it("normalizes course eligibility payloads cleanly", () => {
-    expect(
-      toEligibilityWritePayload({
-        acronym: " mhk ",
-        course_code: " cse-2101 ",
-        is_eligible: true,
-        priority: 2.9,
-      }),
-    ).toEqual({
-      acronym: "MHK",
-      course_code: "CSE-2101",
-      is_eligible: true,
-      priority: 2,
-      preferred_sections: [],
-      section_constraint_mode: "none",
-    });
-
-    expect(
-      toEligibilityWritePayload({
-        acronym: "abc",
-        course_code: "cse-1101",
-        is_eligible: false,
-        priority: 0,
-      }).priority,
-    ).toBeNull();
   });
 });

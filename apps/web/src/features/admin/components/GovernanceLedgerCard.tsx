@@ -10,7 +10,6 @@ import { Badge } from "@/components/ui/Badge";
 import { MagicCard } from "@/components/ui/MagicCard";
 import { RollingNumber } from "@/components/ui/RollingNumber";
 import type { AdminDashboardCounts } from "@/features/admin/services/adminDashboardService";
-import type { SchedulingGateState } from "@/features/scheduling/types";
 import { isCoarsePointer } from "@/shared/lib/touch";
 
 function formatRunTimestamp(iso: string): string {
@@ -28,7 +27,6 @@ function formatRunTimestamp(iso: string): string {
 
 export interface GovernanceLedgerCardProps {
   data: AdminDashboardCounts;
-  liveGates?: SchedulingGateState | null;
 }
 
 /**

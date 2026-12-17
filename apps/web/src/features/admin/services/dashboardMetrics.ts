@@ -1,3 +1,5 @@
+import { isSpecialBatch } from "@/core/utils/specialCourses";
+
 export interface RoomLoadDatum {
   room: string;
   classes: number;
@@ -17,6 +19,14 @@ export interface RoutineRowLike {
   day?: unknown;
   is_active?: unknown;
 }
+
+/** Special courses are placed by hand and always counted apart (CRS-09). */
+export const isSpecial = (row: { batch?: unknown }): boolean =>
+  typeof row.batch === "string" && isSpecialBatch(row.batch);
+
+/** A class of one of our batches: what the dashboard's main numbers count. */
+export const isOwnClass = (row: { batch?: unknown; is_service?: unknown }): boolean =>
+  !row.is_service && !isSpecial(row);
 
 export type BaselineCategoryStatus = "present" | "advisory" | "missing";
 
@@ -44,6 +54,23 @@ export function normalizeNonTbaRoom(raw: unknown): string | null {
   }
   return trimmed;
 }
+
+/** Rooms set aside for other departments (SEC-06) never host one of our classes. */
+export const isOurRoom = (room: { room_pool_role?: string | null }): boolean =>
+  room.room_pool_role !== "other";
+
+/**
+ * A class for another department that uses none of our rooms. Routines made before
+ * such classes got rooms of their own say "External" instead.
+ */
+export const isOutsideOurRooms = (
+  row: { is_service?: unknown; room?: unknown },
+  roomsSetAside: ReadonlySet<string> = new Set(),
+): boolean => {
+  if (!row.is_service) return false;
+  const room = normalizeNonTbaRoom(row.room)?.toUpperCase();
+  return room === "EXTERNAL" || (room !== undefined && roomsSetAside.has(room));
+};
 
 /**
  * Derives Room Coverage (presence >= 1x in active routine vs. configured rooms)
@@ -195,7 +222,7 @@ export interface CatalogRoomMeta {
 export interface CatalogFacultyMeta {
   acronym: string;
   full_name?: string | null;
-  dept?: string | null;
+  employment_dept?: string | null;
   designation?: string | null;
   off_days?: string[] | null;
   is_active?: boolean | null;
@@ -215,6 +242,8 @@ export type RoomCategoryKind = "theory" | "lab" | "gallery";
 export interface FullRoomLoadDatum {
   room: string;
   classes: number;
+  /** The part of `classes` that is Special, such as ACM (CRS-09). */
+  specialClasses?: number;
   category: RoomCategoryKind;
   activeDays: number;
   dayCounts: Record<string, number>;
@@ -239,7 +268,13 @@ export function computeFullRoomLoad(
 
   const byKey = new Map<
     string,
-    { display: string; classes: number; dayCounts: Record<string, number>; category: RoomCategoryKind }
+    {
+      display: string;
+      classes: number;
+      specialClasses: number;
+      dayCounts: Record<string, number>;
+      category: RoomCategoryKind;
+    }
   >();
 
   for (const row of routines) {
@@ -258,12 +293,14 @@ export function computeFullRoomLoad(
       entry = {
         display: meta?.name ?? norm,
         classes: 0,
+        specialClasses: 0,
         dayCounts: emptyDayCounts(),
         category,
       };
       byKey.set(key, entry);
     }
     entry.classes += 1;
+    if (isSpecial(row)) entry.specialClasses += 1;
     if (typeof row.day === "string" && row.day in entry.dayCounts) {
       entry.dayCounts[row.day] = (entry.dayCounts[row.day] ?? 0) + 1;
     }
@@ -275,6 +312,7 @@ export function computeFullRoomLoad(
     result.push({
       room: entry.display,
       classes: entry.classes,
+      ...(entry.specialClasses > 0 ? { specialClasses: entry.specialClasses } : {}),
       category: entry.category,
       activeDays,
       dayCounts: entry.dayCounts,
@@ -306,7 +344,13 @@ export interface TeacherWeeklyLoadDatum {
   code: string;
   fullName: string | null;
   dept: string | null;
+  /** Classes for CSE batches. Days, theory and lab counts below cover only these. */
   totalClasses: number;
+  /** Classes a week for other departments, and which ones. */
+  otherClasses?: number;
+  otherDepartments?: string[];
+  /** Special classes placed by hand, such as ACM practice. */
+  specialClasses?: number;
   theoryCount: number;
   labCount: number;
   jointCount: number;
@@ -317,16 +361,28 @@ export interface TeacherWeeklyLoadDatum {
 
 export interface TeacherWeeklyLoadResult {
   teachers: TeacherWeeklyLoadDatum[];
+  /** Mean of everything taught, so it compares with the full length of each bar. */
   departmentMean: number;
 }
 
+export const fullWeeklyLoad = (t: TeacherWeeklyLoadDatum): number =>
+  t.totalClasses + (t.otherClasses ?? 0) + (t.specialClasses ?? 0);
+
 /**
  * Computes full-roster weekly teaching load for every teacher in active routines.
+ *
+ * Classes for other departments are counted apart. They come from the routine when
+ * it has any, and otherwise from the saved distribution, because a routine normally
+ * leaves them out.
  */
 export function computeTeacherWeeklyLoad(
   routines: ReadonlyArray<FullRoutineRowLike>,
   catalogFaculty: ReadonlyArray<CatalogFacultyMeta> = [],
   catalogRooms: ReadonlyArray<CatalogRoomMeta> = [],
+  taughtElsewhere: ReadonlyMap<
+    string,
+    { courses: ReadonlyArray<{ department: string; classesPerWeek: number }> }
+  > = new Map(),
 ): TeacherWeeklyLoadResult {
   const facultyByCode = new Map<string, CatalogFacultyMeta>();
   for (const f of catalogFaculty) {
@@ -349,20 +405,40 @@ export function computeTeacherWeeklyLoad(
       theoryCount: number;
       labCount: number;
       jointCount: number;
+      otherClasses: number;
+      specialClasses: number;
+      otherDepartments: Set<string>;
       dayCounts: Record<string, number>;
       configuredOffDays: string[];
     }
   >();
+  const entryFor = (code: string, rowTeacherName: string | null) => {
+    let entry = byCode.get(code);
+    if (!entry) {
+      const meta = facultyByCode.get(code);
+      entry = {
+        code,
+        fullName: meta?.full_name ?? rowTeacherName,
+        dept: meta?.employment_dept ?? null,
+        totalClasses: 0,
+        theoryCount: 0,
+        labCount: 0,
+        jointCount: 0,
+        otherClasses: 0,
+        specialClasses: 0,
+        otherDepartments: new Set(),
+        dayCounts: emptyDayCounts(),
+        configuredOffDays: Array.isArray(meta?.off_days) ? [...meta.off_days] : [],
+      };
+      byCode.set(code, entry);
+    }
+    return entry;
+  };
+  let routineHasThem = false;
 
   for (const row of routines) {
     if (row.is_active === false) continue;
-    const rawTeacher = typeof row.teacher_code === "string" ? row.teacher_code.trim() : "";
-    if (!rawTeacher || /^tba$/i.test(rawTeacher)) continue;
-
-    const codes = rawTeacher
-      .split(/[,/&;+]+/)
-      .map((s) => s.trim().toUpperCase())
-      .filter((s) => s.length > 0 && s !== "TBA");
+    const codes = extractTeacherCodes(row);
     if (codes.length === 0) continue;
 
     const lab = isLabEntry(row, labRoomNames);
@@ -373,21 +449,17 @@ export function computeTeacherWeeklyLoad(
         : null;
 
     for (const code of codes) {
-      let entry = byCode.get(code);
-      if (!entry) {
-        const meta = facultyByCode.get(code);
-        entry = {
-          code,
-          fullName: meta?.full_name ?? rowTeacherName,
-          dept: meta?.dept ?? null,
-          totalClasses: 0,
-          theoryCount: 0,
-          labCount: 0,
-          jointCount: 0,
-          dayCounts: emptyDayCounts(),
-          configuredOffDays: Array.isArray(meta?.off_days) ? [...meta.off_days] : [],
-        };
-        byCode.set(code, entry);
+      const entry = entryFor(code, rowTeacherName);
+      if (row.is_service) {
+        routineHasThem = true;
+        entry.otherClasses += 1;
+        const department = String(row.batch ?? "").trim();
+        if (department) entry.otherDepartments.add(department);
+        continue;
+      }
+      if (isSpecial(row)) {
+        entry.specialClasses += 1;
+        continue;
       }
       entry.totalClasses += 1;
       if (lab) entry.labCount += 1;
@@ -399,17 +471,29 @@ export function computeTeacherWeeklyLoad(
     }
   }
 
+  if (!routineHasThem && byCode.size > 0) {
+    for (const [code, { courses }] of taughtElsewhere) {
+      if (!byCode.has(code) && !facultyByCode.has(code)) continue;
+      const entry = entryFor(code, null);
+      for (const course of courses) {
+        entry.otherClasses += course.classesPerWeek;
+        entry.otherDepartments.add(course.department);
+      }
+    }
+  }
+
   const teachers: TeacherWeeklyLoadDatum[] = Array.from(byCode.values())
     .map((entry) => ({
       ...entry,
+      otherDepartments: [...entry.otherDepartments].sort(),
       activeDays: WEEK_DAYS.filter((d) => (entry.dayCounts[d] ?? 0) > 0).length,
     }))
-    .sort((a, b) => b.totalClasses - a.totalClasses || a.code.localeCompare(b.code));
+    .sort((a, b) => fullWeeklyLoad(b) - fullWeeklyLoad(a) || a.code.localeCompare(b.code));
 
   const departmentMean =
     teachers.length > 0
       ? Math.round(
-          (teachers.reduce((sum, t) => sum + t.totalClasses, 0) / teachers.length) * 10,
+          (teachers.reduce((sum, t) => sum + fullWeeklyLoad(t), 0) / teachers.length) * 10,
         ) / 10
       : 0;
 
@@ -694,6 +778,9 @@ export interface HealthRoutineRowLike extends FullRoutineRowLike {
 export interface HealthRoomMeta extends CatalogRoomMeta {
   room_pool_role?: string | null;
   available_slots?: ReadonlyArray<{ day?: string; period_idx?: number | null }> | null;
+  booked_slots?: ReadonlyArray<{ day?: string; period_idx?: number | null }> | null;
+  unavailable_days?: ReadonlyArray<string> | null;
+  calendar_pool?: string | null;
 }
 
 export interface HealthSettingsMeta {
@@ -705,6 +792,52 @@ export interface HealthSettingsMeta {
   allow_online_periods?: boolean;
 }
 
+/**
+ * The day and slot pairs in which a room can host a class: blocked periods, the
+ * room's own opening slots, its unavailable days and its booked slots considered.
+ */
+export function roomOpenSlots(
+  room: HealthRoomMeta,
+  workingDays: ReadonlyArray<string>,
+  periodIdxs: ReadonlyArray<number>,
+  blocked: Record<string, ReadonlyArray<number>>,
+): Array<{ day: string; idx: number }> {
+  const windows = room.available_slots ?? [];
+  const role = String(room.room_pool_role ?? "").trim().toLowerCase();
+  // ECL and Physics are open only in the slots listed for them.
+  if (
+    Array.isArray(room.available_slots) &&
+    windows.length === 0 &&
+    (role === "ecl_lab" || role === "physics_lab")
+  ) {
+    return [];
+  }
+  const covers = (
+    slots: ReadonlyArray<{ day?: string; period_idx?: number | null }>,
+    day: string,
+    idx: number,
+  ) =>
+    slots.some(
+      (w) =>
+        typeof w.day === "string" &&
+        w.day.trim().toLowerCase() === day.toLowerCase() &&
+        (w.period_idx === null || w.period_idx === undefined || w.period_idx === idx),
+    );
+  const closedDays = new Set((room.unavailable_days ?? []).map((d) => d.toLowerCase()));
+  return workingDays
+    .filter((day) => !closedDays.has(day.toLowerCase()))
+    .flatMap((day) =>
+      periodIdxs
+        .filter(
+          (idx) =>
+            !(blocked[day] ?? []).includes(idx) &&
+            (windows.length === 0 || covers(windows, day, idx)) &&
+            !covers(room.booked_slots ?? [], day, idx),
+        )
+        .map((idx) => ({ day, idx })),
+    );
+}
+
 export interface DeriveSchedulingHealthInput {
   routines?: ReadonlyArray<HealthRoutineRowLike>;
   catalogRooms?: ReadonlyArray<HealthRoomMeta>;
@@ -712,7 +845,7 @@ export interface DeriveSchedulingHealthInput {
   activeVersionValidation?: Record<string, unknown> | null;
   r7AdvisoryCount?: number;
   timetableFacultyCount?: number;
-  timetableCourseEligibilityCount?: number;
+  courseAssignmentCount?: number;
   fallbackCounts?: {
     activeEntriesCount?: number;
     distinctNonTbaRooms?: number;
@@ -792,7 +925,12 @@ export function deriveSchedulingHealth(
   input: DeriveSchedulingHealthInput,
 ): SchedulingHealthSummary {
   const routines = (input.routines ?? []).filter((r) => r.is_active !== false);
-  const catalogRooms = input.catalogRooms ?? [];
+  const setAside = new Set(
+    (input.catalogRooms ?? [])
+      .filter((r) => !isOurRoom(r))
+      .map((r) => String(r.name ?? "").trim().toUpperCase()),
+  );
+  const catalogRooms = (input.catalogRooms ?? []).filter(isOurRoom);
   const activeCatalogRooms = catalogRooms.filter((r) => r.is_active !== false);
   const fallback = input.fallbackCounts ?? {};
 
@@ -803,7 +941,10 @@ export function deriveSchedulingHealth(
 
   const hasRawRows = routines.length > 0;
   const coverageFromRows = hasRawRows
-    ? deriveRoomCoverageMetrics(routines, activeRoomsCount)
+    ? deriveRoomCoverageMetrics(
+        routines.filter((r) => !isOutsideOurRooms(r, setAside)),
+        activeRoomsCount,
+      )
     : null;
 
   const activeEntriesCount = hasRawRows
@@ -832,8 +973,8 @@ export function deriveSchedulingHealth(
     missingBaselineCount += 1;
   }
   if (
-    typeof input.timetableCourseEligibilityCount === "number" &&
-    input.timetableCourseEligibilityCount === 0
+    typeof input.courseAssignmentCount === "number" &&
+    input.courseAssignmentCount === 0
   ) {
     missingBaselineCount += 1;
   }
@@ -865,33 +1006,12 @@ export function deriveSchedulingHealth(
     if (activeCatalogRooms.length > 0 && usablePeriods.length > 0) {
       let openSlots = 0;
       for (const room of activeCatalogRooms) {
-        const hasAvailArray = Array.isArray(room.available_slots);
-        const availList = hasAvailArray ? room.available_slots! : [];
-        const role = String(room.room_pool_role ?? "").trim().toLowerCase();
-        const isClosedSpecialized =
-          hasAvailArray &&
-          availList.length === 0 &&
-          (role === "ecl_lab" || role === "physics_lab");
-        if (isClosedSpecialized) continue;
-
-        for (const day of workingDays) {
-          const dayBlocked = new Set(blocked[day] ?? []);
-          for (const p of usablePeriods) {
-            if (dayBlocked.has(p.idx)) continue;
-            if (availList.length > 0) {
-              const matches = availList.some(
-                (w) =>
-                  typeof w.day === "string" &&
-                  w.day.trim().toLowerCase() === day.toLowerCase() &&
-                  (w.period_idx === null ||
-                    w.period_idx === undefined ||
-                    w.period_idx === p.idx),
-              );
-              if (!matches) continue;
-            }
-            openSlots += 1;
-          }
-        }
+        openSlots += roomOpenSlots(
+          room,
+          workingDays,
+          usablePeriods.map((p) => p.idx),
+          blocked,
+        ).length;
       }
       availableRoomSlots = openSlots;
     }
@@ -931,10 +1051,9 @@ export function deriveSchedulingHealth(
     const day = typeof row.day === "string" ? row.day.trim() : "";
     const startHm = normalizeClockHm(row.time_start);
     const normRoom = normalizeNonTbaRoom(row.room);
-    const isExternalBusyOnly =
-      Boolean(row.is_service) && normRoom?.toUpperCase() === "EXTERNAL";
+    const isElsewhere = isOutsideOurRooms(row, setAside);
 
-    if (normRoom && !isExternalBusyOnly) {
+    if (normRoom && !isElsewhere) {
       occupiedRoomSlots += 1;
       const roomUpper = normRoom.toUpperCase();
       if (day && startHm) {
@@ -951,7 +1070,7 @@ export function deriveSchedulingHealth(
       }
     }
 
-    if (!isExternalBusyOnly) {
+    if (!isElsewhere) {
       if (isLabEntry(row, labRoomNames)) hasLabEntries = true;
       else hasTheoryEntries = true;
     }
@@ -968,7 +1087,7 @@ export function deriveSchedulingHealth(
       }
     }
 
-    if (!row.is_service) {
+    if (isOwnClass(row)) {
       const atomicSecs = expandAtomicSections(row.batch, row.section);
       for (const sec of atomicSecs) {
         sectionTotalCounts.set(sec, (sectionTotalCounts.get(sec) ?? 0) + 1);

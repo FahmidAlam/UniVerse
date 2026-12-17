@@ -14,7 +14,7 @@ import {
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -29,37 +29,32 @@ import {
   DialogTitle,
 } from "@/components/ui/Dialog";
 import { HoldToConfirmButton } from "@/components/ui/HoldToConfirmButton";
-import { MagicCard } from "@/components/ui/MagicCard";
-import { RollingNumber } from "@/components/ui/RollingNumber";
 import { celebrateMilestone } from "@/shared/lib/celebrateMilestone";
 import { RulerSlider } from "@/components/ui/RulerSlider";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
+import { ImportAssignmentsDialog } from "@/features/admin/components/ImportAssignmentsDialog";
 import {
-  boardRowsToOfferingRows,
+  readAssignmentFile,
+  type UploadedAssignments,
+} from "@/features/admin/services/assignmentImport";
+import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
+import { countAssignments } from "@/features/admin/services/courseAssignments";
+import { saveAssignments } from "@/features/admin/services/saveAssignments";
+import type { DistributionBoardRow } from "@/features/routine/services/workbookCourseScanner";
+import {
   fetchDistributionBoardSnapshot,
-} from "@/features/admin/services/eligibilityService";
+} from "@/features/admin/services/courseAssignmentsService";
+import { otherSemesterNote } from "@/features/admin/services/semesterReviewService";
 import { fetchFaculty } from "@/features/admin/services/facultyService";
-import { CourseRoomPoolReviewModal } from "@/features/routine/components/CourseRoomPoolReviewModal";
-import { ImportMissingFacultyModal } from "@/features/routine/components/ImportMissingFacultyModal";
+import { ReadyCheckPanel } from "@/features/routine/components/ReadyCheckPanel";
+import { SemesterReviewCard } from "@/features/routine/components/SemesterReviewCard";
 import { SolverExecutionConduit } from "@/features/routine/components/SolverExecutionConduit";
 import { fetchBaselineConfigAndBuild } from "@/features/routine/services/buildEngineConfig";
 import {
-  classifyScannedCourses,
-  scanCoursesFromDistributionRows,
-  scanCoursesFromRowMap,
-  summarizeCourseRoomPools,
-  type ScannedWorkbookCourse,
-} from "@/features/routine/services/workbookCourseScanner";
-import {
-  diffScannedTeachersAgainstFaculty,
-  parseCourseDistributionXlsxRows,
-  scanTeachersFromDistributionRows,
-  scanTeachersFromRowMap,
-  type ScannedWorkbookTeacher,
-} from "@/features/routine/services/workbookFacultyScanner";
-import { detectSemesterLabelFromXlsxBytes } from "@/features/routine/services/workbookSemesterScanner";
-import { buildCourseDistributionXlsx } from "@/features/routine/services/distributionXlsxBuilder";
+  OTHER_DEPARTMENTS_TITLE,
+  otherDepartmentsStatus,
+} from "@/features/routine/services/otherDepartments";
 import {
   buildRoutineDraftPayload,
   parseGenerationProfile,
@@ -70,12 +65,15 @@ import {
   isRoutineTeacherCodesLive,
 } from "@/features/routine/services/routineService";
 import {
+  checkReadiness,
   downloadJobWorkbook,
   EngineJobError,
   extractOutcomeDiagnostics,
   fetchJobResult,
+  fingerprintInput,
   pollJobStatus,
   publishRoutinePipeline,
+  resumeJob,
   retryRecordTimetableRun,
   runResilientJobPolling,
   submitGenerationJob,
@@ -84,22 +82,29 @@ import {
 } from "@/features/routine/services/timetableEngineService";
 import {
   assessBaselineConfigForPublish,
+  BLOCKING_VALIDATION_COUNTERS,
   blockingValidationErrorFor,
   extractRowTeacherCodes,
   findCoTeacherBlockers,
   inspectPolicyCounters,
   inspectValidationCounters,
 } from "@/features/routine/services/validationGate";
+import {
+  distributionWorkbook,
+  readyCheckKey,
+  readyCheckSource,
+  savedMatrixLabel,
+  savedMatrixOfferings,
+} from "@/features/routine/services/savedDistribution";
 import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
 import {
-  hasCommitteeDraftRows,
-  useDistributionDraftStore,
-} from "@/features/routine/store/distributionDraftStore";
-import {
+  persistSessionJobId,
   readSessionJobId,
   useRoutineOperationsStore,
 } from "@/features/routine/store/routineOperationsStore";
-import type { EngineJobState } from "@/features/routine/types";
+import type {
+  EngineJobState,
+} from "@/features/routine/types";
 import { cn } from "@/lib/utils";
 
 const SOLVER_STAGES: readonly {
@@ -136,23 +141,30 @@ function stageIndexOf(state: EngineJobState | null): number {
   return SOLVER_STAGES.findIndex((s) => s.state === state);
 }
 
+interface CheckInput {
+  /** Which distribution this is, so one file's answer is never shown for another. */
+  source: string;
+  fingerprint: string | null;
+  key: string;
+  file: File;
+  configJson: string;
+}
+
+/** Wait for the saved data to settle before asking the engine. */
+const READY_CHECK_DELAY_MS = 600;
+
 export function GenerateRoutineTab({
   onInspectInGrid,
-  onOpenDistributionSheet,
+  onOpenAssignments,
 }: {
   onInspectInGrid: () => void;
-  onOpenDistributionSheet?: () => void;
+  onOpenAssignments?: () => void;
 }) {
   const { isDevPreview, profile } = useAuth();
   const queryClient = useQueryClient();
   const xlsxInputRef = useRef<HTMLInputElement>(null);
   const profileInputRef = useRef<HTMLInputElement>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
-
-  const {
-    rows: draftRows,
-    termLabel: draftTermLabel,
-  } = useDistributionDraftStore();
 
   const {
     generateInputMode,
@@ -174,6 +186,9 @@ export function GenerateRoutineTab({
     errorKind,
     errorMessage,
     solverDiagnostics,
+    canResume,
+    resumeCount,
+    survivesRestart,
     candidateResult,
     candidateWorkbookBlob,
     candidateConfigSnapshot,
@@ -203,27 +218,6 @@ export function GenerateRoutineTab({
   const [timeLimitS, setTimeLimitS] = useState<number>(
     UI_DEFAULT_SOLVE_TIME_LIMIT_S,
   );
-  const [scheduleExternalCohortsOverride, setScheduleExternalCohortsOverride] =
-    useState<boolean | null>(null);
-  const [allowTheoryInCseLabsOverride, setAllowTheoryInCseLabsOverride] =
-    useState<boolean | null>(null);
-  const [lowCreditConsecutiveOverride, setLowCreditConsecutiveOverride] =
-    useState<boolean | null>(null);
-  const [guestPendingModeOverride, setGuestPendingModeOverride] = useState<
-    "strict_whitelist" | "open_until_declared" | null
-  >(null);
-  const [semesterLabelInput, setSemesterLabelInput] = useState<string>("");
-  const [autoDetectedSemester, setAutoDetectedSemester] = useState<string | null>(null);
-  const [semesterSource, setSemesterSource] = useState<"auto" | "custom" | "none">("none");
-  const [importFacultyModalOpen, setImportFacultyModalOpen] = useState(false);
-  const [roomPoolModalOpen, setRoomPoolModalOpen] = useState(false);
-  const [scannedWorkbookTeachers, setScannedWorkbookTeachers] = useState<
-    ScannedWorkbookTeacher[]
-  >([]);
-  const [scannedWorkbookCourses, setScannedWorkbookCourses] = useState<
-    ScannedWorkbookCourse[]
-  >([]);
-
   const [rehearsalOpen, setRehearsalOpen] = useState(false);
   const [validationExpanded, setValidationExpanded] = useState(false);
   const [isDraggingXlsx, setIsDraggingXlsx] = useState(false);
@@ -261,162 +255,36 @@ export function GenerateRoutineTab({
     retry: false,
   });
 
-  const savedScheduleExternalCohorts = Boolean(
-    baselineQuery.data?.settings?.schedule_external_cohorts,
+  const sectionsQuery = useQuery({
+    queryKey: ["admin-section-policies", isDevPreview],
+    queryFn: () => fetchSectionPolicies(isDevPreview),
+    retry: false,
+  });
+  const savedAssignments = useMemo(
+    () => countAssignments(savedMatrixQuery.data?.rows ?? []),
+    [savedMatrixQuery.data],
   );
-  const scheduleExternalCohorts =
-    scheduleExternalCohortsOverride ?? savedScheduleExternalCohorts;
-  const isExternalCohortsOverridden =
-    scheduleExternalCohortsOverride !== null &&
-    scheduleExternalCohortsOverride !== savedScheduleExternalCohorts;
-
-  const savedAllowTheoryInCseLabs = Boolean(
-    baselineQuery.data?.settings?.allow_theory_in_cse_labs,
-  );
-  const allowTheoryInCseLabs =
-    allowTheoryInCseLabsOverride ?? savedAllowTheoryInCseLabs;
-  const isCseLabOverflowOverridden =
-    allowTheoryInCseLabsOverride !== null &&
-    allowTheoryInCseLabsOverride !== savedAllowTheoryInCseLabs;
-
-  const savedLowCreditConsecutive =
-    baselineQuery.data?.settings?.low_credit_cse_theory_consecutive !== false;
-  const lowCreditConsecutive =
-    lowCreditConsecutiveOverride ?? savedLowCreditConsecutive;
-  const isLowCreditConsecutiveOverridden =
-    lowCreditConsecutiveOverride !== null &&
-    lowCreditConsecutiveOverride !== savedLowCreditConsecutive;
-
-  const savedGuestPendingMode: "strict_whitelist" | "open_until_declared" =
-    baselineQuery.data?.settings?.guest_pending_availability_mode ===
-    "open_until_declared"
-      ? "open_until_declared"
-      : "strict_whitelist";
-  const guestPendingMode = guestPendingModeOverride ?? savedGuestPendingMode;
-  const isGuestPendingModeOverridden =
-    guestPendingModeOverride !== null &&
-    guestPendingModeOverride !== savedGuestPendingMode;
+  const [uploadToSave, setUploadToSave] = useState<UploadedAssignments | null>(null);
 
   const savedMatrixRows = useMemo(
     () =>
-      boardRowsToOfferingRows(
-        savedMatrixQuery.data?.rows ?? [],
-        baselineQuery.data?.settings?.weeks_in_term ?? 14,
-        {
-          lowCreditCseTheoryConsecutive: lowCreditConsecutive,
-          catalogCourses: catalogCoursesQuery.data?.courses ?? [],
-        },
+      savedMatrixOfferings(
+        savedMatrixQuery.data,
+        baselineQuery.data?.settings,
+        catalogCoursesQuery.data?.courses ?? [],
       ),
     [
-      savedMatrixQuery.data?.rows,
-      baselineQuery.data?.settings?.weeks_in_term,
+      savedMatrixQuery.data,
+      baselineQuery.data?.settings,
       catalogCoursesQuery.data?.courses,
-      lowCreditConsecutive,
     ],
   );
 
-  const hasCustomDraftRows = useMemo(
-    () => hasCommitteeDraftRows(draftRows),
-    [draftRows],
+  const assignmentsLabel = savedMatrixLabel(
+    savedMatrixQuery.data,
+    baselineQuery.data?.settings,
   );
-  const usingSavedCourseMatrix = savedMatrixRows.length > 0;
-  const effectiveSheetRows = useMemo(
-    () =>
-      usingSavedCourseMatrix
-        ? savedMatrixRows
-        : hasCustomDraftRows
-          ? draftRows
-          : [],
-    [usingSavedCourseMatrix, savedMatrixRows, hasCustomDraftRows, draftRows],
-  );
-  const effectiveSheetLabel = usingSavedCourseMatrix
-    ? savedMatrixQuery.data?.sourceName ||
-      baselineQuery.data?.settings?.semester_label ||
-      "Saved Course Matrix"
-    : hasCustomDraftRows
-      ? draftTermLabel
-      : "Saved Course Matrix";
-
-  useEffect(() => {
-    if (generateInputMode !== "sheet") return;
-    setScannedWorkbookTeachers(
-      scanTeachersFromDistributionRows(effectiveSheetRows),
-    );
-    setScannedWorkbookCourses(
-      scanCoursesFromDistributionRows(effectiveSheetRows),
-    );
-  }, [generateInputMode, effectiveSheetRows]);
-
-  useEffect(() => {
-    if (generateInputMode !== "upload") return;
-    let cancelled = false;
-    if (!selectedWorkbookBytes) {
-      setScannedWorkbookTeachers([]);
-      setScannedWorkbookCourses([]);
-      return;
-    }
-    void parseCourseDistributionXlsxRows(selectedWorkbookBytes)
-      .then((rowMap) => {
-        if (cancelled) return;
-        if (!rowMap) {
-          setScannedWorkbookTeachers([]);
-          setScannedWorkbookCourses([]);
-          return;
-        }
-        setScannedWorkbookTeachers(scanTeachersFromRowMap(rowMap));
-        setScannedWorkbookCourses(scanCoursesFromRowMap(rowMap));
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setScannedWorkbookTeachers([]);
-          setScannedWorkbookCourses([]);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [generateInputMode, selectedWorkbookBytes]);
-
-  const classifiedCourses = useMemo(() => {
-    const rawPhysics =
-      baselineQuery.data?.config.policy_snapshot?.physics_lab_course_codes;
-    const physicsCodes = Array.isArray(rawPhysics)
-      ? rawPhysics.map((c) => String(c))
-      : [];
-    return classifyScannedCourses(
-      scannedWorkbookCourses,
-      catalogCoursesQuery.data?.courses ?? [],
-      physicsCodes,
-    );
-  }, [
-    scannedWorkbookCourses,
-    catalogCoursesQuery.data?.courses,
-    baselineQuery.data?.config.policy_snapshot?.physics_lab_course_codes,
-  ]);
-
-  const courseRoomPoolSummary = useMemo(
-    () => summarizeCourseRoomPools(classifiedCourses),
-    [classifiedCourses],
-  );
-  const serviceOnlyOfferingCount = useMemo(
-    () =>
-      scannedWorkbookCourses.reduce(
-        (total, course) => total + course.serviceOfferingCount,
-        0,
-      ),
-    [scannedWorkbookCourses],
-  );
-
-  const facultyDiff = useMemo(
-    () =>
-      diffScannedTeachersAgainstFaculty(
-        scannedWorkbookTeachers,
-        facultyQuery.data ?? [],
-      ),
-    [scannedWorkbookTeachers, facultyQuery.data],
-  );
-  const unresolvedFacultyCount =
-    facultyDiff.missing.length + facultyDiff.inactive.length;
+  const savedSemester = baselineQuery.data?.settings?.semester_label?.trim() || null;
 
   const liveRoutinesQuery = useQuery({
     queryKey: ["admin-routines", isDevPreview],
@@ -433,6 +301,75 @@ export function GenerateRoutineTab({
   const coTeacherStorageLive = coTeacherLiveQuery.data ?? false;
 
   const isBusy = solverPhase === "submitting" || solverPhase === "polling";
+
+  const sheetWorkbook = useMemo(
+    () => distributionWorkbook(savedMatrixRows, assignmentsLabel),
+    [savedMatrixRows, assignmentsLabel],
+  );
+
+  const usesProfile = generateInputMode === "upload" && loadedProfile !== null;
+  /** An uploaded distribution becomes Course Assignments before anything is solved. */
+  const needsSaving = generateInputMode === "upload" && !usesProfile;
+  const checkConfigJson = useMemo(() => {
+    if (usesProfile) return JSON.stringify(loadedProfile?.config);
+    if (!baselineQuery.data) return null;
+    return baselineQuery.data.configJson;
+  }, [usesProfile, loadedProfile, baselineQuery.data]);
+
+  // ── Ready check: the solver's own input checks, whenever the input changes ──
+  const [checkInput, setCheckInput] = useState<CheckInput | null>(null);
+  const checkFile =
+    generateInputMode === "sheet" ? sheetWorkbook?.file : selectedWorkbookFile;
+  const checkBytes =
+    generateInputMode === "sheet" ? sheetWorkbook?.bytes : selectedWorkbookBytes;
+  useEffect(() => {
+    if (!checkFile || !checkBytes || !checkConfigJson || profileError) {
+      setCheckInput(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const source = readyCheckSource(generateInputMode, checkFile);
+      void fingerprintInput(checkConfigJson, checkBytes).then((fingerprint) => {
+        if (cancelled) return;
+        setCheckInput({
+          source,
+          fingerprint,
+          key: fingerprint ?? `${source}:${checkConfigJson}`,
+          file: checkFile,
+          configJson: checkConfigJson,
+        });
+      });
+    }, READY_CHECK_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [checkFile, checkBytes, checkConfigJson, generateInputMode, profileError]);
+
+  const readyQuery = useQuery({
+    queryKey: readyCheckKey(checkInput?.source ?? "", checkInput?.key ?? ""),
+    enabled: checkInput !== null && !isBusy,
+    queryFn: ({ signal }) =>
+      checkReadiness({
+        file: checkInput!.file,
+        configJson: checkInput!.configJson,
+        signal,
+      }),
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+    placeholderData: (previous, query) =>
+      query?.queryKey[1] === checkInput?.source ? keepPreviousData(previous) : undefined,
+  });
+  const settingsUnreadable =
+    baselineQuery.isError && !usesProfile
+      ? baselineQuery.error instanceof Error
+        ? baselineQuery.error.message
+        : "The saved rules could not be read."
+      : null;
+  const readyReport = checkInput ? (readyQuery.data ?? null) : null;
+  const openProblems =
+    readyReport && !readyQuery.isPlaceholderData ? readyReport.blockers.length : 0;
 
   useEffect(() => {
     if (!isBusy) return;
@@ -560,50 +497,19 @@ export function GenerateRoutineTab({
 
   const handleClearWorkbook = () => {
     clearWorkbook();
-    setSemesterLabelInput("");
-    setAutoDetectedSemester(null);
-    setSemesterSource("none");
     if (xlsxInputRef.current) {
       xlsxInputRef.current.value = "";
     }
   };
 
-  const handleSwitchInputMode = (nextMode: "upload" | "sheet") => {
-    if (nextMode === generateInputMode) return;
-    setGenerateInputMode(nextMode);
-    setAutoDetectedSemester(null);
-    if (nextMode === "sheet") {
-      const cleanTerm = usingSavedCourseMatrix
-        ? (baselineQuery.data?.settings?.semester_label?.trim() ?? "")
-        : hasCustomDraftRows
-          ? draftTermLabel.trim()
-          : "";
-      setSemesterLabelInput(cleanTerm);
-      setSemesterSource(cleanTerm ? "auto" : "none");
-    } else {
-      setSemesterLabelInput("");
-      setSemesterSource("none");
-    }
-  };
-
   const handleWorkbookFile = async (file: File | undefined) => {
     if (!file) return;
-    if (!/\.(xlsx|xls)$/i.test(file.name)) {
+    if (!/\.xlsx$/i.test(file.name)) {
       toast.error("Upload a Course Distribution .xlsx workbook.");
       return;
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     setWorkbook(file, bytes);
-    const detected = await detectSemesterLabelFromXlsxBytes(bytes, file.name);
-    if (detected) {
-      setAutoDetectedSemester(detected);
-      setSemesterLabelInput(detected);
-      setSemesterSource("auto");
-    } else {
-      setAutoDetectedSemester(null);
-      setSemesterLabelInput("");
-      setSemesterSource("none");
-    }
     if (loadedProfile) {
       try {
         verifyGenerationProfileSource(loadedProfile, bytes);
@@ -615,6 +521,46 @@ export function GenerateRoutineTab({
       }
     }
   };
+
+  const reviewUpload = async () => {
+    if (!selectedWorkbookBytes || !selectedWorkbookName) return;
+    try {
+      setUploadToSave(await readAssignmentFile(selectedWorkbookName, selectedWorkbookBytes));
+    } catch (err) {
+      toast.error("Could not read the file", {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+  };
+
+  const saveUploadMutation = useMutation({
+    mutationFn: ({ upload, rows }: { upload: UploadedAssignments; rows: DistributionBoardRow[] }) =>
+      saveAssignments(
+        {
+          id: savedMatrixQuery.data?.id ?? null,
+          sourceName: upload.fileName,
+          sourceHash: upload.sourceHash,
+          sheetName: "Course Distribution",
+          rows,
+          basedOn: savedMatrixQuery.data?.updatedAt ?? null,
+        },
+        isDevPreview,
+      ),
+    onSuccess: (snapshot) => {
+      queryClient.setQueryData(["admin-distribution-board", isDevPreview], snapshot);
+      void queryClient.invalidateQueries({ queryKey: ["admin-dashboard-counts"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-timetable-faculty"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-engine-baseline-config"] });
+      setUploadToSave(null);
+      setGenerateInputMode("sheet");
+      toast.success(`Saved ${snapshot.rowCount} rows to Course Assignments.`);
+    },
+    onError: (err) => {
+      toast.error("Could not save the file", {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    },
+  });
 
   const handleProfileFile = async (file: File | undefined) => {
     if (!file) return;
@@ -639,23 +585,14 @@ export function GenerateRoutineTab({
     let activeBytes: Uint8Array | null = selectedWorkbookBytes;
 
     if (generateInputMode === "sheet") {
-      if (effectiveSheetRows.length === 0) {
-        toast.error(
-          "Save courses in Course Eligibility (Course Matrix) or add rows to the Distribution Sheet first.",
-        );
+      if (savedMatrixRows.length === 0) {
+        toast.error("Add Course Assignments or import the distribution file first.");
         return;
       }
-      const safeTerm =
-        effectiveSheetLabel.trim().replace(/[^A-Za-z0-9_-]+/g, "_") || "Matrix";
-      activeBytes = buildCourseDistributionXlsx(effectiveSheetRows, {
-        termLabel: effectiveSheetLabel,
-      });
-      const copy = new Uint8Array(activeBytes.byteLength);
-      copy.set(activeBytes);
-      activeFile = new File([copy.buffer], `Course_Distribution_${safeTerm}.xlsx`, {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      });
-    } else if (!activeFile || !activeBytes) {
+      activeBytes = sheetWorkbook?.bytes ?? null;
+      activeFile = sheetWorkbook?.file ?? null;
+    }
+    if (!activeFile || !activeBytes) {
       toast.error("Select a Course Distribution .xlsx file first.");
       return;
     }
@@ -674,7 +611,6 @@ export function GenerateRoutineTab({
     try {
       let configObj: Record<string, unknown>;
       let semesterLabel: string | null = null;
-      const explicitSemester = semesterLabelInput.trim() || null;
       if (loadedProfile && generateInputMode === "upload") {
         verifyGenerationProfileSource(loadedProfile, activeBytes);
         configObj = loadedProfile.config as unknown as Record<string, unknown>;
@@ -682,48 +618,27 @@ export function GenerateRoutineTab({
           | Record<string, unknown>
           | undefined;
         semesterLabel =
-          explicitSemester ??
-          (typeof rawSettings?.semester_label === "string"
+          typeof rawSettings?.semester_label === "string"
             ? rawSettings.semester_label
-            : loadedProfile.label);
+            : loadedProfile.label;
       } else {
         const assembled =
           baselineQuery.data ?? (await fetchBaselineConfigAndBuild(isDevPreview));
-        const runConfig = structuredClone(assembled.config);
-        runConfig.schedule_external_cohorts = scheduleExternalCohorts;
-        runConfig.settings.schedule_external_cohorts = scheduleExternalCohorts;
-        runConfig.allow_theory_in_cse_labs = allowTheoryInCseLabs;
-        runConfig.settings.allow_theory_in_cse_labs = allowTheoryInCseLabs;
-        runConfig.low_credit_cse_theory_consecutive = lowCreditConsecutive;
-        runConfig.settings.low_credit_cse_theory_consecutive =
-          lowCreditConsecutive;
-        runConfig.guest_pending_availability_mode = guestPendingMode;
-        runConfig.settings.guest_pending_availability_mode = guestPendingMode;
-        if (runConfig.policy_snapshot) {
-          runConfig.policy_snapshot.allow_theory_in_cse_labs = allowTheoryInCseLabs;
-          runConfig.policy_snapshot.low_credit_cse_theory_consecutive =
-            lowCreditConsecutive;
-          runConfig.policy_snapshot.guest_pending_availability_mode =
-            guestPendingMode;
-        }
-        configObj = runConfig as unknown as Record<string, unknown>;
-        semesterLabel =
-          explicitSemester ??
-          (assembled.config.settings.semester_label || draftTermLabel);
+        configObj = assembled.config as unknown as Record<string, unknown>;
+        semesterLabel = assembled.config.settings.semester_label || null;
       }
 
       const configJson = JSON.stringify(configObj);
-      const { job_id } = await submitGenerationJob({
+      const { job_id, survives_restart } = await submitGenerationJob({
         file: activeFile,
         configJson,
         timeLimitS,
-        semesterLabel:
-          explicitSemester ??
-          (generateInputMode === "sheet" ? draftTermLabel : null),
+        semesterLabel,
+        inputFingerprint: await fingerprintInput(configJson, activeBytes),
         signal: abortCtrl.signal,
       });
 
-      setPollingJob(job_id);
+      setPollingJob(job_id, Boolean(survives_restart));
       setPendingSessionJobId(null);
 
       const result = await runResilientJobPolling({
@@ -742,7 +657,12 @@ export function GenerateRoutineTab({
               : null,
           ),
         onStatus: (st) =>
-          updateJobProgress(st.state, st.progress, st.progress_detail ?? null),
+          updateJobProgress(
+            st.state,
+            st.progress,
+            st.progress_detail ?? null,
+            st.resume_count,
+          ),
       });
 
       completeSolve({
@@ -763,12 +683,12 @@ export function GenerateRoutineTab({
         err instanceof Error
           ? err.message
           : "Timetable generation failed unexpectedly.";
-      failSolve(kind, msg, diagnostics);
+      failSolve(kind, msg, diagnostics, err instanceof EngineJobError && err.canResume);
       toast.error("Solver run stopped", { description: msg });
     }
   };
 
-  const handleReconnectJob = async (explicitJobId?: string) => {
+  const handleReconnectJob = async (explicitJobId?: string, quiet = false) => {
     const targetId = explicitJobId ?? jobId ?? pendingSessionJobId;
     if (!targetId) return;
 
@@ -782,7 +702,7 @@ export function GenerateRoutineTab({
         baselineQuery.data ?? (await fetchBaselineConfigAndBuild(isDevPreview));
       const configObj = assembled.config as unknown as Record<string, unknown>;
       const semesterLabel =
-        assembled.config.settings.semester_label || draftTermLabel;
+        assembled.config.settings.semester_label || null;
 
       const status = await pollJobStatus(targetId, abortCtrl.signal);
       setPendingSessionJobId(null);
@@ -814,16 +734,18 @@ export function GenerateRoutineTab({
           isRestart ? "engine-restart" : "solver-failed",
           msg,
           isRestart ? null : diagnostics,
+          Boolean(status.can_resume),
         );
         toast.error("Job ended on server", { description: msg });
         return;
       }
 
-      setPollingJob(targetId);
+      setPollingJob(targetId, survivesRestart);
       updateJobProgress(
         status.state,
         status.progress,
         status.progress_detail ?? null,
+        status.resume_count,
       );
       toast.message(`Reconnected to active Job ${targetId}`);
 
@@ -843,7 +765,12 @@ export function GenerateRoutineTab({
               : null,
           ),
         onStatus: (st) =>
-          updateJobProgress(st.state, st.progress, st.progress_detail ?? null),
+          updateJobProgress(
+            st.state,
+            st.progress,
+            st.progress_detail ?? null,
+            st.resume_count,
+          ),
       });
 
       completeSolve({
@@ -863,12 +790,63 @@ export function GenerateRoutineTab({
         err instanceof Error
           ? err.message
           : "Could not reconnect to solver job.";
-      failSolve(kind, msg, diagnostics);
-      toast.error("Reconnect failed", { description: msg });
+      if (quiet && kind === "engine-restart") {
+        // An old routine the server no longer knows about: nothing to show.
+        persistSessionJobId(null);
+        setPendingSessionJobId(null);
+        return;
+      }
+      failSolve(kind, msg, diagnostics, err instanceof EngineJobError && err.canResume);
+      if (!quiet) toast.error("Reconnect failed", { description: msg });
     } finally {
       setIsCheckingJobStatus(false);
     }
   };
+
+  const handleResumeJob = async (startOver: boolean) => {
+    if (!jobId) return;
+    setIsCheckingJobStatus(true);
+    try {
+      await resumeJob(jobId, {
+        startOver,
+        inputFingerprint: checkInput?.fingerprint,
+      });
+    } catch (err) {
+      toast.error(startOver ? "Could not start over" : "Could not resume", {
+        description: err instanceof Error ? err.message : undefined,
+      });
+      setIsCheckingJobStatus(false);
+      return;
+    }
+    await handleReconnectJob(jobId);
+  };
+
+  // Come back to a running routine without a click: after a reload, and when the
+  // network or the tab wakes up again.
+  const reconnectRef = useRef(handleReconnectJob);
+  useEffect(() => {
+    reconnectRef.current = handleReconnectJob;
+  });
+  const triedOnLoad = useRef(false);
+  useEffect(() => {
+    if (triedOnLoad.current || !pendingSessionJobId || solverPhase !== "idle") return;
+    triedOnLoad.current = true;
+    void reconnectRef.current(pendingSessionJobId, true);
+  }, [pendingSessionJobId, solverPhase]);
+  const lostConnection =
+    solverPhase === "error" && (errorKind === "network" || errorKind === "timeout");
+  useEffect(() => {
+    if (!lostConnection || !jobId) return;
+    const again = () => {
+      if (document.visibilityState === "visible") void reconnectRef.current(jobId, true);
+    };
+    window.addEventListener("online", again);
+    document.addEventListener("visibilitychange", again);
+    return () => {
+      window.removeEventListener("online", again);
+      document.removeEventListener("visibilitychange", again);
+    };
+  }, [lostConnection, jobId]);
 
   const handleDownloadWorkbook = async () => {
     if (!jobId) return;
@@ -946,9 +924,6 @@ export function GenerateRoutineTab({
       void queryClient.invalidateQueries({
         queryKey: ["admin-dynamic-courses"],
       });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-eligibility-sections"],
-      });
       if (outcome.secondaryAuditError) {
         toast.warning("Routine published with audit log warning", {
           description: outcome.secondaryAuditError,
@@ -990,6 +965,20 @@ export function GenerateRoutineTab({
   };
 
   const counts = baselineQuery.data?.baselineCounts;
+  const settings = baselineQuery.data?.settings;
+  const settingsSummary: [string, string][] = [
+    ["Semester", savedSemester ?? "Not set"],
+    ["Online classes", settings?.allow_online_periods ? "Allowed" : "Off"],
+    [OTHER_DEPARTMENTS_TITLE, otherDepartmentsStatus(Boolean(settings?.schedule_external_cohorts))],
+    ["Theory in spare CSE labs", settings?.allow_theory_in_cse_labs ? "Allowed" : "Off"],
+    [
+      "Guests without slots yet",
+      settings?.guest_pending_availability_mode === "open_until_declared"
+        ? "Any free slot"
+        : "Not scheduled",
+    ],
+    ["Match rooms to student numbers", settings?.match_room_sizes ? "On" : "Off"],
+  ];
   const gateCSummary = baselineQuery.data?.gateCSummary;
   const activeStageIdx = stageIndexOf(activeJobState);
 
@@ -1051,14 +1040,14 @@ export function GenerateRoutineTab({
           </Link>
 
           <Link
-            to="/admin/timetable/course-eligibility"
+            to="/admin/timetable/course-assignments"
             className="flex flex-col gap-1 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 no-underline hover:bg-[var(--surface-hover)]"
           >
             <span className="text-[11.5px] text-[var(--ink-secondary)]">
-              Eligibility Rules
+              Course Assignments
             </span>
             <span className="font-mono-tabular text-[16px] font-semibold text-[var(--ink-primary)]">
-              {counts?.eligibility ?? 0}
+              {savedAssignments}
             </span>
           </Link>
 
@@ -1137,7 +1126,7 @@ export function GenerateRoutineTab({
               to="/admin/scheduling"
               className="inline-flex items-center gap-1 font-medium text-[var(--accent-brand)] no-underline hover:underline"
             >
-              <span>Policy Studio</span>
+              <span>Committee Rules</span>
               <ArrowRight size={13} aria-hidden="true" />
             </Link>
           </div>
@@ -1155,10 +1144,8 @@ export function GenerateRoutineTab({
               Course Distribution Input
             </h2>
             <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-              Generate directly from the in-browser Distribution Sheet or upload
-              a Leading University{" "}
-              <code className="font-mono-tabular">.xlsx</code> workbook (180s
-              budget).
+              The routine is made from Course Assignments. A distribution file
+              you upload here is saved there first.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1176,7 +1163,7 @@ export function GenerateRoutineTab({
               <button
                 type="button"
                 data-testid="input-mode-sheet"
-                onClick={() => handleSwitchInputMode("sheet")}
+                onClick={() => setGenerateInputMode("sheet")}
                 className={cn(
                   "h-[30px] rounded-[calc(var(--r-control)-2px)] border px-2.5 text-[12px] font-medium transition-colors",
                   generateInputMode === "sheet"
@@ -1184,14 +1171,12 @@ export function GenerateRoutineTab({
                     : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                 )}
               >
-                {usingSavedCourseMatrix || !hasCustomDraftRows
-                  ? `Saved Course Matrix (${effectiveSheetRows.length})`
-                  : `In-App Distribution Sheet (${effectiveSheetRows.length})`}
+                {`Course Assignments (${savedMatrixRows.length})`}
               </button>
               <button
                 type="button"
                 data-testid="input-mode-upload"
-                onClick={() => handleSwitchInputMode("upload")}
+                onClick={() => setGenerateInputMode("upload")}
                 className={cn(
                   "h-[30px] rounded-[calc(var(--r-control)-2px)] border px-2.5 text-[12px] font-medium transition-colors",
                   generateInputMode === "upload"
@@ -1199,7 +1184,7 @@ export function GenerateRoutineTab({
                     : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                 )}
               >
-                Upload External .xlsx File
+                Upload File
               </button>
             </div>
           </div>
@@ -1213,33 +1198,26 @@ export function GenerateRoutineTab({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono-tabular text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                  {effectiveSheetRows.length > 0
-                    ? `${effectiveSheetLabel} · ${effectiveSheetRows.length} offerings ready`
-                    : "Saved Course Matrix · No offerings saved yet"}
+                  {savedMatrixRows.length > 0
+                    ? `${assignmentsLabel} · ${savedMatrixRows.length} rows ready`
+                    : "No course assignments saved yet"}
                 </span>
-                {effectiveSheetRows.length > 0 && (
-                  <Badge tone="lab" mono>
-                    Course Matrix Synced
-                  </Badge>
-                )}
               </div>
               <p className="text-[12.5px] text-[var(--ink-secondary)]">
-                {effectiveSheetRows.length > 0
-                  ? "Builds a standard Course Distribution workbook directly from your saved Course Eligibility Matrix and submits it to the schedule solver."
-                  : "Save your semester courses in Course Eligibility first, or switch to Upload External .xlsx File to generate directly from a spreadsheet."}
+                {savedMatrixRows.length > 0
+                  ? "Uses exactly the teachers, courses and sections saved in Course Assignments."
+                  : "Add them in Course Assignments, or switch to Upload File to import the distribution."}
               </p>
             </div>
-            {onOpenDistributionSheet && (
+            {onOpenAssignments && (
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={onOpenDistributionSheet}
+                onClick={onOpenAssignments}
               >
                 <span>
-                  {usingSavedCourseMatrix || !hasCustomDraftRows
-                    ? "Edit Course Matrix"
-                    : "Edit Sheet"}
+                  Open Course Assignments
                 </span>
               </Button>
             )}
@@ -1269,7 +1247,7 @@ export function GenerateRoutineTab({
           <input
             ref={xlsxInputRef}
             type="file"
-            accept=".xlsx,.xls"
+            accept=".xlsx"
             aria-label="Select Course Distribution .xlsx file"
             data-testid="workbook-file-input"
             className="sr-only"
@@ -1290,8 +1268,8 @@ export function GenerateRoutineTab({
                     {middleTruncateFilename(selectedWorkbookName)}
                   </div>
                   <div className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
-                    {((selectedWorkbookSize ?? 0) / 1024).toFixed(1)} KB · Ready
-                    for CP-SAT ingestion
+                    {((selectedWorkbookSize ?? 0) / 1024).toFixed(1)} KB · Not
+                    saved yet
                   </div>
                 </>
               ) : (
@@ -1423,54 +1401,30 @@ export function GenerateRoutineTab({
         )}
 
         <div className="grid gap-3 md:grid-cols-2">
-          <div className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2">
+          <div
+            data-testid="generate-saved-settings"
+            className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label
-                htmlFor="semester-label-input"
-                className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+              <h3 className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                From Settings
+              </h3>
+              <Link
+                to="/admin/timetable/settings"
+                className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent-brand)] no-underline hover:underline"
               >
-                Semester / Session Title
-              </label>
-              {semesterSource === "auto" && (
-                <Badge tone="lab" data-testid="semester-source-badge" className="text-[11px]">
-                  Auto-detected from workbook
-                </Badge>
-              )}
-              {semesterSource === "custom" && (
-                <Badge tone="joint" data-testid="semester-source-badge" className="text-[11px]">
-                  Custom override
-                </Badge>
-              )}
+                <span>Change in Settings</span>
+                <ArrowRight size={13} aria-hidden="true" />
+              </Link>
             </div>
-            <input
-              id="semester-label-input"
-              data-testid="semester-label-input"
-              type="text"
-              disabled={isBusy}
-              value={semesterLabelInput}
-              placeholder={
-                generateInputMode === "sheet"
-                  ? draftTermLabel || "e.g. Spring-2026"
-                  : "e.g. Spring-2026 (auto-detected if blank)"
-              }
-              onChange={(e) => {
-                const next = e.target.value;
-                setSemesterLabelInput(next);
-                const trimmed = next.trim();
-                if (!trimmed) {
-                  setSemesterSource("none");
-                } else if (autoDetectedSemester && trimmed === autoDetectedSemester) {
-                  setSemesterSource("auto");
-                } else {
-                  setSemesterSource("custom");
-                }
-              }}
-              className="h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 font-mono-tabular text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-brand)] focus:outline-none disabled:opacity-60"
-            />
-            <p className="text-[11.5px] text-[var(--ink-muted)]">
-              Printed on all 7 day-sheet banners and summary sheets in the generated{" "}
-              <code className="font-mono-tabular">.xlsx</code>.
-            </p>
+            <dl className="mt-2 divide-y divide-[var(--border-subtle)] text-[12.5px]">
+              {settingsSummary.map(([term, value]) => (
+                <div key={term} className="flex items-baseline justify-between gap-3 py-1.5">
+                  <dt className="text-[var(--ink-secondary)]">{term}</dt>
+                  <dd className="text-right font-medium text-[var(--ink-primary)]">{value}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
 
           <div className="space-y-3 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
@@ -1479,9 +1433,9 @@ export function GenerateRoutineTab({
               label="Solver Time Limit"
               unit="sec"
               min={60}
-              max={1200}
-              step={30}
-              majorEvery={5}
+              max={3600}
+              step={60}
+              majorEvery={10}
               value={timeLimitS}
               disabled={isBusy}
               onChange={setTimeLimitS}
@@ -1496,7 +1450,8 @@ export function GenerateRoutineTab({
                 { sec: 360, label: "Balanced · 6m" },
                 { sec: 600, label: "Deep 100% · 10m" },
                 { sec: 900, label: "Extended · 15m" },
-                { sec: 1200, label: "Max · 20m" },
+                { sec: 1200, label: "20m" },
+                { sec: 2700, label: "Free server · 45m" },
               ].map((preset) => {
                 const active = timeLimitS === preset.sec;
                 return (
@@ -1520,341 +1475,63 @@ export function GenerateRoutineTab({
               })}
             </div>
             <p className="text-[11.5px] leading-snug text-[var(--ink-muted)]">
-              On cloud single-core workers, 10–15m gives Phase 1 room to exhaust
-              100% of daytime CSE rooms &amp; labs before Phase 2 polishes 2–5
-              daily bounds and left/right packing. The solver exits early as soon
-              as optimal is proven.
+              The most time one run may use. It stops earlier once the routine is
+              good enough. The free server is slow, so give it 45 minutes.
             </p>
           </div>
         </div>
 
-        {/* Plain-English Non-Numeric & Retake Cohort Scheduling Toggle */}
-        <div
-          data-testid="generate-external-cohorts-card"
-          className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                  Schedule Non-Numeric &amp; Retake Cohorts
-                </h3>
-                <RuleBadge rule="SEC-06" />
-                <Badge
-                  tone={scheduleExternalCohorts ? "lab" : "neutral"}
-                  data-testid="generate-external-cohorts-status-badge"
-                  className="text-[11px]"
-                >
-                  {scheduleExternalCohorts
-                    ? "Schedule Classes & Rooms"
-                    : "Only Mark Teacher Busy"}
-                </Badge>
-                {isExternalCohortsOverridden && (
-                  <Badge
-                    tone="joint"
-                    data-testid="generate-external-cohorts-override-badge"
-                    className="text-[11px]"
-                  >
-                    This run only
-                  </Badge>
-                )}
-              </div>
-              <p className="text-[12px] text-[var(--ink-secondary)]">
-                Choose whether the engine schedules class times and rooms for
-                non-numeric or Retake groups taught by CSE faculty (like ARCH,
-                EEE, or Retake), or only marks the teacher busy.
-              </p>
-            </div>
-            <Link
-              to="/admin/timetable/settings"
-              className="shrink-0 text-[11.5px] font-medium text-[var(--accent-brand)] hover:underline"
-            >
-              Change saved default
-            </Link>
-          </div>
+      </section>
 
-          <div
-            role="group"
-            aria-label="Schedule Non-Numeric & Retake Cohorts"
-            className="grid gap-2.5 md:grid-cols-2"
-          >
-            {[
-              {
-                value: false,
-                testId: "generate-external-cohorts-busy-only-btn",
-                title: "Only Mark Teacher Busy (Default)",
-                desc: "Blocks the CSE teacher's time for these rows without assigning rooms or class slots for the group.",
-              },
-              {
-                value: true,
-                testId: "generate-external-cohorts-schedule-btn",
-                title: "Schedule Classes & Rooms",
-                desc: "Assigns time slots and rooms for these non-numeric and Retake groups alongside regular classes.",
-              },
-            ].map((opt) => {
-              const selected = scheduleExternalCohorts === opt.value;
-              return (
-                <button
-                  key={String(opt.value)}
-                  type="button"
-                  disabled={isBusy || (generateInputMode === "upload" && loadedProfile !== null)}
-                  data-testid={opt.testId}
-                  aria-pressed={selected}
-                  onClick={() => setScheduleExternalCohortsOverride(opt.value)}
-                  className={cn(
-                    "rounded-[var(--r-control)] border p-3 text-left transition-colors disabled:opacity-60",
-                    selected
-                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
-                  )}
-                >
-                  <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                    {opt.title}
-                  </div>
-                  <p className="mt-0.5 text-[11.5px] leading-[1.4] text-[var(--ink-secondary)]">
-                    {opt.desc}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+      {generateInputMode === "sheet" && (
+        <SemesterReviewCard isDevPreview={isDevPreview} />
+      )}
 
-        {/* Plain-English CSE Theory Overflow in CSE Labs Toggle */}
-        <div
-          data-testid="generate-cse-lab-overflow-card"
-          className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                  CSE Theory Overflow in CSE Labs
-                </h3>
-                <RuleBadge rule="RM-06" />
-                <Badge
-                  tone={allowTheoryInCseLabs ? "lab" : "neutral"}
-                  data-testid="generate-cse-lab-overflow-status-badge"
-                  className="text-[11px]"
-                >
-                  {allowTheoryInCseLabs ? "Overflow Enabled" : "Classrooms Only"}
-                </Badge>
-                {isCseLabOverflowOverridden && (
-                  <Badge
-                    tone="joint"
-                    data-testid="generate-cse-lab-overflow-override-badge"
-                    className="text-[11px]"
-                  >
-                    This run only
-                  </Badge>
-                )}
-              </div>
-              <p className="text-[12px] text-[var(--ink-secondary)]">
-                Optionally let CSE theory courses use leftover free slots in CSE
-                labs strictly after all sessional/lab demands are placed.
-              </p>
-            </div>
-            <Link
-              to="/admin/timetable/settings"
-              className="shrink-0 text-[11.5px] font-medium text-[var(--accent-brand)] hover:underline"
-            >
-              Change saved default
-            </Link>
-          </div>
+      <ReadyCheckPanel
+        report={readyReport}
+        isChecking={readyQuery.isFetching}
+        error={
+          settingsUnreadable ??
+          (checkInput && readyQuery.isError && !readyQuery.isFetching
+            ? readyQuery.error instanceof Error
+              ? readyQuery.error.message
+              : "The engine did not answer."
+            : null)
+        }
+        canRunAnyway={!settingsUnreadable}
+        onRecheck={() => {
+          void baselineQuery.refetch();
+          void readyQuery.refetch();
+        }}
+      />
 
-          <div
-            role="group"
-            aria-label="CSE Theory Overflow in CSE Labs"
-            className="grid gap-2.5 md:grid-cols-2"
-          >
-            {[
-              {
-                value: false,
-                testId: "generate-cse-lab-overflow-off-btn",
-                title: "Classrooms Only (Default)",
-                desc: "Keep CSE theory strictly in general classrooms and gallery halls.",
-              },
-              {
-                value: true,
-                testId: "generate-cse-lab-overflow-on-btn",
-                title: "Allow Overflow into Free CSE Labs",
-                desc: "Reserve CSE labs for sessionals first; place CSE theory in remaining free slots only.",
-              },
-            ].map((opt) => {
-              const selected = allowTheoryInCseLabs === opt.value;
-              return (
-                <button
-                  key={String(opt.value)}
-                  type="button"
-                  disabled={
-                    isBusy ||
-                    (generateInputMode === "upload" && loadedProfile !== null)
-                  }
-                  data-testid={opt.testId}
-                  aria-pressed={selected}
-                  onClick={() => setAllowTheoryInCseLabsOverride(opt.value)}
-                  className={cn(
-                    "rounded-[var(--r-control)] border p-3 text-left transition-colors disabled:opacity-60",
-                    selected
-                      ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
-                  )}
-                >
-                  <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                    {opt.title}
-                  </div>
-                  <p className="mt-0.5 text-[11.5px] leading-[1.4] text-[var(--ink-secondary)]">
-                    {opt.desc}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Compact Per-Run Overrides: 2-Credit Theory Mode & Pending Guest Availability */}
-        <div className="grid gap-3 md:grid-cols-2">
-          <div
-            data-testid="generate-low-credit-theory-card"
-            className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                  2-Credit CSE Theory
-                </h3>
-                <RuleBadge rule="CRS-02" />
-                {isLowCreditConsecutiveOverridden && (
-                  <Badge tone="joint" className="text-[10.5px]">
-                    This run only
-                  </Badge>
-                )}
-              </div>
-              <Badge
-                tone={lowCreditConsecutive ? "theory" : "joint"}
-                data-testid="generate-low-credit-theory-badge"
-                className="text-[11px]"
-              >
-                {lowCreditConsecutive ? "2 Consecutive Slots" : "1 Slot / Class"}
-              </Badge>
-            </div>
-            <div
-              role="group"
-              aria-label="2-Credit CSE Theory Mode"
-              className="grid grid-cols-2 gap-1.5"
-            >
-              {[
-                { value: true, testId: "generate-r13-consecutive-btn", label: "2 Consecutive" },
-                { value: false, testId: "generate-r13-single-btn", label: "1 Slot / Class" },
-              ].map((opt) => {
-                const selected = lowCreditConsecutive === opt.value;
-                return (
-                  <button
-                    key={String(opt.value)}
-                    type="button"
-                    disabled={
-                      isBusy ||
-                      (generateInputMode === "upload" && loadedProfile !== null)
-                    }
-                    data-testid={opt.testId}
-                    aria-pressed={selected}
-                    onClick={() => setLowCreditConsecutiveOverride(opt.value)}
-                    className={cn(
-                      "rounded-[var(--r-control)] border px-2.5 py-2 text-[12px] font-medium transition-colors disabled:opacity-60",
-                      selected
-                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div
-            data-testid="generate-guest-pending-card"
-            className="rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <h3 className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                  Pending Guest Faculty
-                </h3>
-                <RuleBadge rule="FAC-02" />
-                {isGuestPendingModeOverridden && (
-                  <Badge tone="joint" className="text-[10.5px]">
-                    This run only
-                  </Badge>
-                )}
-              </div>
-              <Badge
-                tone={
-                  guestPendingMode === "open_until_declared" ? "joint" : "neutral"
-                }
-                data-testid="generate-guest-pending-badge"
-                className="text-[11px]"
-              >
-                {guestPendingMode === "open_until_declared"
-                  ? "Open Until Declared"
-                  : "Strict Whitelist"}
-              </Badge>
-            </div>
-            <div
-              role="group"
-              aria-label="Pending Guest Faculty Availability Mode"
-              className="grid grid-cols-2 gap-1.5"
-            >
-              {[
-                {
-                  value: "strict_whitelist" as const,
-                  testId: "generate-guest-strict-btn",
-                  label: "Strict Whitelist",
-                },
-                {
-                  value: "open_until_declared" as const,
-                  testId: "generate-guest-open-btn",
-                  label: "Open Until Declared",
-                },
-              ].map((opt) => {
-                const selected = guestPendingMode === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    disabled={
-                      isBusy ||
-                      (generateInputMode === "upload" && loadedProfile !== null)
-                    }
-                    data-testid={opt.testId}
-                    aria-pressed={selected}
-                    onClick={() => setGuestPendingModeOverride(opt.value)}
-                    className={cn(
-                      "rounded-[var(--r-control)] border px-2.5 py-2 text-[12px] font-medium transition-colors disabled:opacity-60",
-                      selected
-                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+      <section
+        aria-label="Make the routine"
+        className="ledger-card px-5 py-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="font-mono-tabular text-[12px] text-[var(--ink-muted)]">
-            {generateInputMode === "sheet"
-              ? usingSavedCourseMatrix
-                ? `Using Saved Course Matrix (${effectiveSheetRows.length} offerings) + live baseline config`
-                : `Using In-App Distribution Sheet (${effectiveSheetRows.length} offerings) + live baseline config`
-              : loadedProfile
-                ? `Using rehearsal profile "${loadedProfile.label}" (${loadedProfile.provenance})`
-                : "Using live baseline rooms, faculty, eligibility & settings"}
+            {openProblems > 0 && !needsSaving
+              ? "Fix the problems in the Ready check first."
+              : usesProfile
+                ? `Using rehearsal profile "${loadedProfile?.label}". Private: nothing is saved.`
+                : generateInputMode === "sheet"
+                  ? `Using ${savedMatrixRows.length} Course Assignments rows and the saved rules`
+                  : "Saving replaces Course Assignments. You can correct rows there before making the routine."}
           </div>
+          {needsSaving ? (
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              data-testid="review-save-assignments-btn"
+              disabled={isBusy || !selectedWorkbookBytes || !savedMatrixQuery.isSuccess}
+              onClick={() => void reviewUpload()}
+            >
+              <UploadSimple size={16} aria-hidden="true" />
+              <span>Review and Save Assignments</span>
+            </Button>
+          ) : (
           <Button
             type="button"
             variant="primary"
@@ -1862,8 +1539,10 @@ export function GenerateRoutineTab({
             data-testid="run-cpsat-solver-btn"
             disabled={
               isBusy ||
+              openProblems > 0 ||
+              settingsUnreadable !== null ||
               (generateInputMode === "sheet"
-                ? effectiveSheetRows.length === 0
+                ? savedMatrixRows.length === 0
                 : !selectedWorkbookFile || Boolean(profileError))
             }
             onClick={() => void handleRunSolver()}
@@ -1879,235 +1558,25 @@ export function GenerateRoutineTab({
             )}
             <span>{isBusy ? "Solver Running..." : "Run CP-SAT Solver"}</span>
           </Button>
+          )}
         </div>
       </section>
 
-      {/* Missing / Inactive Faculty Preflight Banner (1-Click Review & Import) */}
-      {unresolvedFacultyCount > 0 && (
-        <section
-          role="status"
-          data-testid="missing-faculty-preflight-banner"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] px-4 py-3 text-[12.5px] text-[var(--sem-joint-ink)]"
-        >
-          <div className="flex min-w-0 items-start gap-2.5">
-            <WarningCircle
-              size={17}
-              className="mt-0.5 shrink-0"
-              aria-hidden="true"
-            />
-            <div className="space-y-0.5">
-              <div className="font-semibold">
-                {unresolvedFacultyCount} teacher acronym
-                {unresolvedFacultyCount === 1 ? "" : "s"} in this workbook{" "}
-                {unresolvedFacultyCount === 1 ? "is" : "are"} missing or inactive
-                in Faculty
-              </div>
-              <p className="leading-[1.45]">
-                (
-                {[
-                  ...facultyDiff.missing.map((m) => m.acronym),
-                  ...facultyDiff.inactive.map((i) => i.acronym),
-                ]
-                  .slice(0, 6)
-                  .join(", ")}
-                {unresolvedFacultyCount > 6 ? ", …" : ""}). Add or reactivate
-                them now to prevent{" "}
-                <span className="font-semibold">Unresolved Teachers</span>{" "}
-                validation blocks.
-              </p>
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            data-testid="review-import-faculty-btn"
-            disabled={isDevPreview || isBusy}
-            title={
-              isDevPreview
-                ? "Disabled in Dev Preview mode"
-                : "Review and import missing or inactive faculty"
-            }
-            onClick={() => setImportFacultyModalOpen(true)}
-          >
-            <span>Review &amp; Import Faculty</span>
-          </Button>
-        </section>
+      {uploadToSave && (
+        <ImportAssignmentsDialog
+          upload={uploadToSave}
+          saved={savedMatrixQuery.data?.rows ?? []}
+          references={{
+            courses: catalogCoursesQuery.data?.live ? catalogCoursesQuery.data.courses : null,
+            sections: sectionsQuery.data?.live ? sectionsQuery.data.sections : null,
+            faculty: facultyQuery.data ?? null,
+          }}
+          semesterNote={otherSemesterNote(uploadToSave.fileName, savedSemester)}
+          isSaving={saveUploadMutation.isPending}
+          onCancel={() => setUploadToSave(null)}
+          onConfirm={(rows) => saveUploadMutation.mutate({ upload: uploadToSave, rows })}
+        />
       )}
-
-      <ImportMissingFacultyModal
-        open={importFacultyModalOpen}
-        onOpenChange={setImportFacultyModalOpen}
-        missing={facultyDiff.missing}
-        inactive={facultyDiff.inactive}
-        isDevPreview={isDevPreview}
-        onImported={({ addedCount, reactivatedCount }) => {
-          const parts: string[] = [];
-          if (addedCount > 0) parts.push(`Added ${addedCount}`);
-          if (reactivatedCount > 0) parts.push(`reactivated ${reactivatedCount}`);
-          if (parts.length > 0) {
-            toast.success(`${parts.join(" and ")} faculty`);
-          }
-          void queryClient.invalidateQueries({
-            queryKey: ["admin-timetable-faculty"],
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ["admin-engine-baseline-config"],
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ["admin-dashboard-counts"],
-          });
-        }}
-      />
-
-      {/* Course Room-Pool Preflight Strip */}
-      {(courseRoomPoolSummary.total > 0 || serviceOnlyOfferingCount > 0) && (
-        <MagicCard
-          intensity="subtle"
-          className="observatory-sheen rounded-[var(--r-card)] border border-[var(--border-default)] bg-[var(--bg-surface)]"
-        >
-          <section
-            role="status"
-            data-testid="course-room-pool-preflight-strip"
-            className="space-y-2.5 px-4 py-3 text-[12.5px] text-[var(--ink-secondary)]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="font-mono-tabular text-[13px] font-semibold text-[var(--ink-primary)]">
-                  <RollingNumber
-                    value={courseRoomPoolSummary.total}
-                    data-testid="preflight-total-courses"
-                  />{" "}
-                  courses scanned
-                </span>
-                <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                  ·
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="h-2 w-2 rounded-full bg-[var(--chart-1)]"
-                  />
-                  <span>{courseRoomPoolSummary.theory} Theory</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="h-2 w-2 rounded-full bg-[var(--chart-2)]"
-                  />
-                  <span>{courseRoomPoolSummary.cseLab} CSE Labs</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="h-2 w-2 rounded-full bg-[var(--chart-3)]"
-                  />
-                  <span>{courseRoomPoolSummary.eclLab} ECL</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    aria-hidden="true"
-                    className="h-2 w-2 rounded-full bg-[var(--ink-muted)]"
-                  />
-                  <span>{courseRoomPoolSummary.physicsLab} Physics Lab</span>
-                </span>
-                {courseRoomPoolSummary.needsReviewCount > 0 && (
-                  <Badge
-                    tone="joint"
-                    data-testid="borderline-courses-pill"
-                    className="ml-0.5 text-[11px]"
-                  >
-                    {courseRoomPoolSummary.needsReviewCount} course
-                    {courseRoomPoolSummary.needsReviewCount === 1 ? "" : "s"} need review
-                  </Badge>
-                )}
-                {serviceOnlyOfferingCount > 0 && (
-                  <Badge
-                    tone={scheduleExternalCohorts ? "lab" : "neutral"}
-                    data-testid="service-only-offerings-pill"
-                    className="ml-0.5 text-[11px]"
-                  >
-                    {serviceOnlyOfferingCount} non-numeric / Retake{" "}
-                    {serviceOnlyOfferingCount === 1 ? "offering" : "offerings"}{" "}
-                    {scheduleExternalCohorts
-                      ? "scheduled with rooms"
-                      : "teacher-busy only"}
-                  </Badge>
-                )}
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-testid="review-room-pools-btn"
-                disabled={isBusy}
-                onClick={() => setRoomPoolModalOpen(true)}
-              >
-                <span>Review Room Pools</span>
-              </Button>
-            </div>
-
-            {/* 6px Proportional Multi-Segment Composition Bar */}
-            {courseRoomPoolSummary.total > 0 && <div
-              aria-hidden="true"
-              data-testid="course-pool-composition-bar"
-              className="flex h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]"
-            >
-              {courseRoomPoolSummary.theory > 0 && (
-                <div
-                  style={{
-                    width: `${(courseRoomPoolSummary.theory / courseRoomPoolSummary.total) * 100}%`,
-                  }}
-                  className="h-full bg-[var(--chart-1)] transition-all"
-                />
-              )}
-              {courseRoomPoolSummary.cseLab > 0 && (
-                <div
-                  style={{
-                    width: `${(courseRoomPoolSummary.cseLab / courseRoomPoolSummary.total) * 100}%`,
-                  }}
-                  className="h-full bg-[var(--chart-2)] transition-all"
-                />
-              )}
-              {courseRoomPoolSummary.eclLab > 0 && (
-                <div
-                  style={{
-                    width: `${(courseRoomPoolSummary.eclLab / courseRoomPoolSummary.total) * 100}%`,
-                  }}
-                  className="h-full bg-[var(--chart-3)] transition-all"
-                />
-              )}
-              {courseRoomPoolSummary.physicsLab > 0 && (
-                <div
-                  style={{
-                    width: `${(courseRoomPoolSummary.physicsLab / courseRoomPoolSummary.total) * 100}%`,
-                  }}
-                  className="h-full bg-[var(--ink-muted)] transition-all"
-                />
-              )}
-            </div>}
-          </section>
-        </MagicCard>
-      )}
-
-      <CourseRoomPoolReviewModal
-        open={roomPoolModalOpen}
-        onOpenChange={setRoomPoolModalOpen}
-        courses={classifiedCourses}
-        isDevPreview={isDevPreview}
-        onSaved={({ savedCount }) => {
-          toast.success(
-            `Saved ${savedCount} course room-pool override${savedCount === 1 ? "" : "s"}`,
-          );
-          void queryClient.invalidateQueries({
-            queryKey: ["admin-catalog-courses"],
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ["admin-engine-baseline-config"],
-          });
-        }}
-      />
-
       {/* Recoverable Durable Job Banner (after browser reload / tab close) */}
       {solverPhase === "idle" && pendingSessionJobId && (
         <section
@@ -2146,11 +1615,7 @@ export function GenerateRoutineTab({
               size="sm"
               onClick={() => {
                 setPendingSessionJobId(null);
-                try {
-                  window.sessionStorage.removeItem("universe-active-solver-job");
-                } catch {
-                  // Ignore storage errors
-                }
+                persistSessionJobId(null);
               }}
               aria-label="Dismiss previous job notice"
             >
@@ -2173,6 +1638,8 @@ export function GenerateRoutineTab({
           elapsedText={formatElapsedMs(elapsedMs)}
           progress={progress}
           progressDetail={progressDetail}
+          resumeCount={resumeCount}
+          survivesRestart={survivesRestart}
           timeLimitS={timeLimitS}
           isRateLimitedBackoff={isRateLimitedBackoff}
           reconnectingInfo={reconnectingInfo}
@@ -2181,6 +1648,38 @@ export function GenerateRoutineTab({
           {/* Service Recovery / Structured Diagnostics on Solve Failure */}
           {solverPhase === "error" && (
             <div className="space-y-3">
+              {canResume && (
+                <div
+                  data-testid="resume-routine-card"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] px-4 py-3 text-[12.5px] text-[var(--sem-joint-ink)]"
+                >
+                  <div className="max-w-[70ch] space-y-0.5">
+                    <p className="font-semibold">The finished steps are saved</p>
+                    <p className="leading-[1.45]">
+                      Resume continues from the last finished step, with the distribution
+                      and settings this routine was started with.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={isCheckingJobStatus}
+                      onClick={() => void handleResumeJob(false)}
+                    >
+                      Resume
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isCheckingJobStatus}
+                      onClick={() => void handleResumeJob(true)}
+                    >
+                      Start Over
+                    </Button>
+                  </div>
+                </div>
+              )}
               {solverDiagnostics ? (
                 <>
                   <SolverDiagnosticsPanel diagnostics={solverDiagnostics} />
@@ -2209,7 +1708,7 @@ export function GenerateRoutineTab({
                     <div className="flex items-center gap-2 font-semibold">
                       <WarningCircle size={17} aria-hidden="true" />
                       <span>
-                        {errorKind === "engine-restart"
+                        {errorKind === "engine-restart" && !canResume
                           ? "Engine restarted mid-solve — re-submit workbook"
                           : "Timetable generation interrupted"}
                       </span>
@@ -2265,7 +1764,7 @@ export function GenerateRoutineTab({
         </SolverExecutionConduit>
       )}
 
-      {/* Section 4: Candidate Results, 20-Counter Validation Ledger & Guarded Publish Bar */}
+      {/* Section 4: Candidate Results, Validation Ledger & Guarded Publish Bar */}
       {candidateResult && (
         <section
           aria-label="Candidate timetable results and validation"
@@ -2278,7 +1777,7 @@ export function GenerateRoutineTab({
                 Candidate Schedule &amp; Validation Ledger
               </h3>
               <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                Review solver metrics, 20-counter distribution validation, and
+                Review solver metrics, distribution validation, and
                 storage guards before publishing.
               </p>
             </div>
@@ -2287,7 +1786,7 @@ export function GenerateRoutineTab({
               mono
               data-testid="validation-verdict-badge"
             >
-              {validationError ? "Blocked · Validation Failed" : "Passed (20/20)"}
+              {validationError ? "Blocked · Validation Failed" : `Passed (${BLOCKING_VALIDATION_COUNTERS.length}/${BLOCKING_VALIDATION_COUNTERS.length})`}
             </Badge>
           </div>
 

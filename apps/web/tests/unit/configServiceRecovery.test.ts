@@ -5,7 +5,7 @@ describe("Phase 2A Supabase error transparency (zero silent failure)", () => {
     vi.doUnmock("@/services/supabase");
   });
 
-  it("surfaces 400/403/409/500 errors from rooms, faculty, eligibility, and settings services", async () => {
+  it("surfaces 400/403/409/500 errors from rooms, faculty, course assignments, and settings services", async () => {
     vi.resetModules();
 
     vi.doMock("@/services/supabase", () => ({
@@ -42,13 +42,15 @@ describe("Phase 2A Supabase error transparency (zero silent failure)", () => {
               }),
             };
           }
-          if (table === "timetable_course_eligibility") {
+          if (table === "timetable_distribution_boards") {
             return {
-              upsert: () => ({
-                select: () => ({
-                  single: async () => ({
-                    data: null,
-                    error: { status: 400, message: "invalid priority constraint" },
+              select: () => ({
+                order: () => ({
+                  limit: () => ({
+                    maybeSingle: async () => ({
+                      data: null,
+                      error: { status: 403, message: "RLS policy denied board select" },
+                    }),
                   }),
                 }),
               }),
@@ -70,7 +72,7 @@ describe("Phase 2A Supabase error transparency (zero silent failure)", () => {
 
     const roomsMod = await import("@/features/admin/services/roomsService");
     const facultyMod = await import("@/features/admin/services/facultyService");
-    const eligMod = await import("@/features/admin/services/eligibilityService");
+    const boardMod = await import("@/features/admin/services/courseAssignmentsService");
     const settingsMod = await import("@/features/admin/services/settingsService");
 
     await expect(roomsMod.fetchRooms(false)).rejects.toThrow(
@@ -87,12 +89,10 @@ describe("Phase 2A Supabase error transparency (zero silent failure)", () => {
       /database connection reset/i,
     );
 
-    await expect(
-      eligMod.upsertEligibilityRecord(
-        { acronym: "MHK", course_code: "CSE-2101", is_eligible: true },
-        false,
-      ),
-    ).rejects.toThrow(/invalid priority constraint/i);
+    // An unread list must never look like an empty one.
+    await expect(boardMod.fetchDistributionBoardSnapshot(false)).rejects.toThrow(
+      /RLS policy denied board select/i,
+    );
 
     await expect(settingsMod.fetchTimetableSettings(false)).rejects.toThrow(
       /settings read failed/i,

@@ -153,7 +153,7 @@ class _ShowcaseState extends State<RoutineConvergenceShowcase>
                                 const SizedBox(height: 4),
                                 Text(
                                     [
-                                      'Rm 302 · MSR',
+                                      'Rm 302 · MSA',
                                       'ACL-1 · Sec B1',
                                       'Rm 401 · JR'
                                     ][(r + c) % 3],
@@ -175,7 +175,7 @@ class _ShowcaseState extends State<RoutineConvergenceShowcase>
               child: FadeTransition(
                   opacity: _sourceMotions[1],
                   child: card('Faculty Windows & Off-Days',
-                      'MSR · JR · SJK\nOff-Day Constraints', AppColors.info,
+                      'MSA · JR · SJK\nOff-Day Constraints', AppColors.info,
                       icon: Icons.person_outline))),
           const SizedBox(width: 8),
           Expanded(
@@ -278,7 +278,7 @@ class _ShowcaseState extends State<RoutineConvergenceShowcase>
                 child: const SizedBox.expand())),
         card(
             'Room & Faculty lookup',
-            'Schedule-Derived Room & Faculty Lookup\nRm 302 · Free Now   /   ACL-1 · In Lab   /   MSR · In 302',
+            'Schedule-Derived Room & Faculty Lookup\nRm 302 · Free Now   /   ACL-1 · In Lab   /   MSA · In 302',
             AppColors.success,
             icon: Icons.search),
         const SizedBox(height: 16),

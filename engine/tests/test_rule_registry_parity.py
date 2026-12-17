@@ -70,6 +70,10 @@ def _emitted_policy_violation_keys() -> set[str]:
                     values |= _strings(node.value)
         assert values, f"Cannot resolve violation key at policy_constraints.py:{call.lineno}"
         keys |= values
+    for call in _calls(_tree("committee_checks.py"), "record"):
+        values = _strings(call.args[0])
+        assert values, f"Cannot resolve violation key at committee_checks.py:{call.lineno}"
+        keys |= values
     return keys
 
 
@@ -98,7 +102,7 @@ def _subscript_assignments(module: str, variable: str) -> set[str]:
 
 def test_ids_are_valid_unique_and_grouped_by_domain():
     ids = [r.id for r in rr.RULES]
-    assert len(ids) == len(set(ids)) == 45
+    assert len(ids) == len(set(ids)) == 55
     assert all(rr.RULE_ID_PATTERN.match(i) for i in ids)
     assert [d.prefix for d in rr.DOMAINS] == ["CAL", "SEC", "FAC", "CRS", "RM", "ING", "GOV"]
     for domain in rr.DOMAINS:
@@ -113,7 +117,7 @@ def test_ids_are_valid_unique_and_grouped_by_domain():
 def test_every_policy_violation_key_is_registered():
     emitted = _emitted_policy_violation_keys()
     assert emitted == set(rr.POLICY_VIOLATION_KEYS)
-    assert len(rr.POLICY_VIOLATION_KEYS) == 19
+    assert len(rr.POLICY_VIOLATION_KEYS) == 27
     for key in emitted:
         assert rr.rule_for_violation_key(key), key
 
@@ -139,7 +143,16 @@ def test_every_soft_metric_is_registered():
         n.value for n in ast.walk(fn)
         if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "soft_metrics"
     )
-    emitted = {k.value for k in metrics.keys}
+    emitted = {k.value for k in metrics.keys if k is not None}
+    checks = _tree("committee_checks.py")
+    for function in ("_check_teachers", "_check_sections"):
+        emitted |= _returned_dict_keys("committee_checks.py", function)
+    emitted |= {
+        t.slice.value
+        for n in ast.walk(checks) if isinstance(n, ast.Assign)
+        for t in n.targets
+        if isinstance(t, ast.Subscript) and getattr(t.value, "id", None) == "soft"
+    }
     assert emitted <= {k for r in rr.RULES for k in r.soft_metric_keys}
 
 
@@ -158,7 +171,7 @@ def test_every_preflight_check_uses_its_registered_rule():
 
 def test_every_conflict_code_is_registered():
     emitted: set[str] = set()
-    for module in ("policy_constraints.py", "solver.py"):
+    for module in ("policy_constraints.py", "solver.py", "committee_solver.py", "readiness.py"):
         for call in _calls(_tree(module), "make_conflict"):
             codes = _strings(_kwarg(call, "code"))
             rule_ids = _strings(_kwarg(call, "rule_id"))
@@ -201,7 +214,7 @@ def test_preflight_report_carries_canonical_and_legacy_references():
 
 def test_legacy_ids_resolve_without_loss():
     historical = [f"R{n}" for n in range(1, 17)] + [f"D{n}" for n in range(1, 7)] + [
-        "CD1", "COURSE_ELIGIBILITY", "FACULTY_DAILY_CAP", "SECTION_DAILY_CAP",
+        "CD1", "FACULTY_DAILY_CAP", "SECTION_DAILY_CAP",
     ]
     for legacy_id in historical:
         rule = rr.resolve_legacy_rule(legacy_id)

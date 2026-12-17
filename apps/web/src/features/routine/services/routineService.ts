@@ -16,6 +16,8 @@ export const ROUTINE_EXTENDED_SELECT_COLUMNS = `${ROUTINE_SELECT_COLUMNS}, teach
 export const ROUTINE_VERSION_SELECT_COLUMNS =
   "id, semester_label, source, is_active, row_count, stats, validation, notes, published_at, published_by, created_at";
 
+const PAGE_SIZE = 1000;
+
 const DAY_ORDER: Record<string, number> = {
   Sunday: 0,
   Monday: 1,
@@ -141,9 +143,10 @@ function timesOverlap(
   return a0 < b1 && b0 < a1;
 }
 
-function normalizedTeacherCodes(row: {
+/** Every teacher named on a class, in order and once each. */
+export function teacherCodesOf(row: {
   teacher_code?: string | null;
-  teacher_codes?: string[];
+  teacher_codes?: string[] | null;
   teachers?: string[];
 }): string[] {
   const raw = [
@@ -185,7 +188,7 @@ export function detectRoutineClashes(
 ): RoutineClash[] {
   const clashes: RoutineClash[] = [];
   const candDay = candidate.day.trim().toLowerCase();
-  const candTeachers = normalizedTeacherCodes({
+  const candTeachers = teacherCodesOf({
     teacher_code: candidate.teacher_code,
     teachers: candidate.teachers,
     teacher_codes: candidate.teacher_codes ?? undefined,
@@ -205,7 +208,7 @@ export function detectRoutineClashes(
       continue;
     }
 
-    const rowTeachers = normalizedTeacherCodes(row);
+    const rowTeachers = teacherCodesOf(row);
     const sharedTeacher = candTeachers.find((t) => rowTeachers.includes(t));
     if (sharedTeacher) {
       clashes.push({
@@ -281,7 +284,7 @@ const initialDevPreviewRoutines: RoutineRow[] = [
     subject: "Database Management Systems Sessional",
     subject_code: "CSE-3102",
     teacher_name: "Mohammad Shoaib Rahman",
-    teacher_code: "MSR",
+    teacher_code: "MSA",
     room: "ACL-1",
     batch: "58",
     section: "B",
@@ -299,7 +302,7 @@ const initialDevPreviewRoutines: RoutineRow[] = [
     subject: "Database Management Systems Sessional",
     subject_code: "CSE-3102",
     teacher_name: "Mohammad Shoaib Rahman",
-    teacher_code: "MSR",
+    teacher_code: "MSA",
     room: "ACL-1",
     batch: "58",
     section: "C",
@@ -369,7 +372,7 @@ const initialDevPreviewRoutines: RoutineRow[] = [
     subject: "Physics for Computing",
     subject_code: "PHY-1101",
     teacher_name: "Md. Rashidul Hasan",
-    teacher_code: "MRH",
+    teacher_code: "MMH",
     room: "PHY LAB",
     batch: "61",
     section: "A",
@@ -491,7 +494,7 @@ const initialDevPreviewRoutines: RoutineRow[] = [
     subject: "Operating Systems Sessional",
     subject_code: "CSE-3202",
     teacher_name: "Mohammad Shoaib Rahman",
-    teacher_code: "MSR",
+    teacher_code: "MSA",
     room: "ACL-1",
     batch: "58",
     section: "C",
@@ -552,29 +555,46 @@ export async function fetchRoutines(
     );
   }
 
-  let { data, error } = await supabase
-    .from("routines")
-    .select(ROUTINE_EXTENDED_SELECT_COLUMNS)
-    .eq("is_active", true)
-    .order("day")
-    .order("time_start");
+  const client = supabase;
+  const read = async (columns: string) => {
+    const rows: RoutineRow[] = [];
+    // The database answers with at most 1000 rows at a time.
+    for (;;) {
+      const { data, error } = await client
+        .from("routines")
+        .select(columns)
+        .eq("is_active", true)
+        .order("day")
+        .order("time_start")
+        .order("id")
+        .range(rows.length, rows.length + PAGE_SIZE - 1);
+      if (error) return { rows, error };
+      const page = (data ?? []) as unknown as RoutineRow[];
+      rows.push(...page);
+      if (page.length < PAGE_SIZE) return { rows, error: null };
+    }
+  };
 
-  if (error && isMissingTeacherCodesColumnError(error)) {
-    const fallback = await supabase
-      .from("routines")
-      .select(ROUTINE_SELECT_COLUMNS)
-      .eq("is_active", true)
-      .order("day")
-      .order("time_start");
-    data = fallback.data as typeof data;
-    error = fallback.error;
+  let result = await read(ROUTINE_EXTENDED_SELECT_COLUMNS);
+  if (result.error && isMissingTeacherCodesColumnError(result.error)) {
+    result = await read(ROUTINE_SELECT_COLUMNS);
   }
+  if (result.error) throw new Error(result.error.message);
+  return sortRoutineRows(result.rows);
+}
 
-  if (error) {
-    throw new Error(error.message);
+/** Hands preview classes to another teacher, as `appoint_teacher` does in the database. */
+export function setPreviewRoutineTeachers(
+  changes: readonly (Pick<RoutineRow, "id" | "teacher_code" | "teacher_codes" | "teacher_name">)[],
+): void {
+  for (const change of changes) {
+    const row = devPreviewRoutinesStore.find((r) => r.id === change.id);
+    if (row) {
+      row.teacher_code = change.teacher_code;
+      row.teacher_codes = change.teacher_codes;
+      row.teacher_name = change.teacher_name;
+    }
   }
-
-  return sortRoutineRows((data ?? []) as RoutineRow[]);
 }
 
 export async function fetchActiveRoutineVersion(

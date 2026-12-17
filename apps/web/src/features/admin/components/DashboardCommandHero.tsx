@@ -116,10 +116,10 @@ export function DashboardCommandHero({
       icon: Buildings,
     },
     {
-      label: "Course Eligibility Rules",
-      value: data.timetableCourseEligibility,
-      sub: "Approved faculty-course links",
-      to: "/admin/timetable/course-eligibility",
+      label: "Course Assignments",
+      value: data.courseAssignments,
+      sub: "Teacher, course and section",
+      to: "/admin/timetable/course-assignments",
       icon: ListChecks,
     },
   ] as const;

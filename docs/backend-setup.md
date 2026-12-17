@@ -17,7 +17,7 @@ For exhaustive table schemas, RLS matrices, functions, and environment diffs, se
 - **Stage 5A Gate C (`20261127120000_stage_5a_gate_c_catalogs_and_policy.sql`):** `catalog_courses`, `section_policies`, `policy_snapshots`, extended `timetable_faculty` / `timetable_rooms` / `course_distribution_artifacts`, and Gate C RPCs (`read_active_policy_snapshot`, `save_policy_snapshot`, `save_validation_report_artifact`).
 - **Stage 5C Gate D (`20261127180000_stage_5c_gate_d_durable_jobs_and_archiving_publish.sql`):** `public.solver_jobs`, `routines.teacher_codes text[]` (+ GIN index), `routine_versions.snapshot_rows`/`storage_path`/`restored_from_version_id`, 12-param non-destructive archiving `publish_routine()`, and 1-click `restore_routine_version()`.
 - **Committee Matrix & Eligibility Extensions (`20261201000000`–`20261215000000`):**
-  - `20261201000000_course_eligibility_section_rules.sql` (`preferred_sections text[]`, `section_constraint_mode`)
+  - `20261201000000_course_eligibility_section_rules.sql` (`preferred_sections text[]`, `section_constraint_mode`; the table is dropped by `20261218000000`)
   - `20261202000000_dynamic_friday_jummah_period.sql` (`timetable_settings.friday_jummah_period`)
   - `20261205000000_course_distribution_board_snapshots.sql` (`public.timetable_distribution_boards` snapshots)
   - `20261206000000_schedule_external_cohorts_setting.sql` (`timetable_settings.schedule_external_cohorts`)
@@ -36,7 +36,7 @@ For exhaustive table schemas, RLS matrices, functions, and environment diffs, se
    - `supabase/tests/supabase_security_and_parity_verification.sql`
 3. **Idempotent Rollback Scripts:** Stored in `supabase/reconciliation/rollback_*.sql` (covering Phase 5B, Stage 5A, Stage 5C, Security Parity, and Dec 2026 migrations).
 4. **Staging/Local Clean Reset & Seed Scripts (`supabase/seed/`):**
-   - `supabase/seed/reset_and_seed_spring_2027.sql` + `supabase/seed/seed_spring_2027_eligibility_and_matrix.sql` (generated from local workbook + committee PDFs via `engine/tools/generate_spring_2027_seed.py`). Strictly for Staging/Local SQL Editor — never execute against Production without explicit owner authorization.
+   - `supabase/seed/private/clean_start_spring_2027_part_*.sql` (kept out of Git; replaces all semester data). Staging first; on Production only by the owner, after a backup.
 5. **Edge Function Tests (Deno):**
    ```powershell
    deno test supabase/functions/send-push/webhook_auth_test.js supabase/functions/send-push/audience_test.js

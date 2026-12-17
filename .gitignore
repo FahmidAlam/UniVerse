@@ -76,3 +76,8 @@ test/failures/
 test-results/
 playwright-report/
 project_structure*.txt
+
+# Committee documents name staff; this repository is public.
+routine committe docs/
+# One-off data files that name staff.
+supabase/seed/private/

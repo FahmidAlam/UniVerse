@@ -1,3 +1,4 @@
+import type { ClassesPerWeekTable } from "@/core/utils/classesPerWeek";
 export type AcademicDay =
   | "Sunday"
   | "Monday"
@@ -86,7 +87,6 @@ export interface BaselineConfigCounts {
   activeRooms: number;
   faculty: number;
   activeFaculty: number;
-  eligibility: number;
   hasSettings: boolean;
 }
 
@@ -104,7 +104,8 @@ export interface EngineConfigPayload {
   friday_jummah_period?: number | null;
   schedule_external_cohorts?: boolean;
   allow_theory_in_cse_labs?: boolean;
-  low_credit_cse_theory_consecutive?: boolean;
+  classes_per_week?: ClassesPerWeekTable;
+  match_room_sizes?: boolean;
   guest_pending_availability_mode?: "strict_whitelist" | "open_until_declared";
   consecutive_theory_course_codes?: string[];
   rooms: Array<{
@@ -130,16 +131,10 @@ export interface EngineConfigPayload {
     available_slots?: EngineSlotWindow[];
     preferred_slots?: EngineSlotWindow[];
     avoided_slots?: EngineSlotWindow[];
-    preferred_slots_mode?: "soft" | "strict";
+    preferred_slots_mode?: "inherit" | "soft" | "strict" | "strict_days";
     pending_availability_mode?: "inherit" | "strict_whitelist" | "open_until_declared";
-  }>;
-  eligibility: Array<{
-    acronym: string;
-    course_code: string;
-    eligible: boolean;
-    priority: number | null;
-    preferred_sections: string[];
-    section_constraint_mode: "none" | "preferred" | "required";
+    max_classes_per_day?: number;
+    employment_type_confirmed?: boolean;
   }>;
   days?: string[];
   room_aliases?: Record<string, string>;
@@ -150,6 +145,8 @@ export interface EngineConfigPayload {
     calendar_system: string;
     weekend_override_days: string[] | null;
     student_count: number | null;
+    avoid_days?: string[];
+    avoid_day_rank?: number | null;
   }>;
   courses?: Array<{
     code: string;
@@ -161,6 +158,8 @@ export interface EngineConfigPayload {
     is_physics_lab: boolean;
     default_weekly_sessions: number | null;
     theory_slot_mode?: "default" | "consecutive_pair" | "single_slot";
+    fixed_rooms?: string[];
+    lab_layout?: "inherit" | "off" | "one_beside_one_other_day";
     notes?: string | null;
   }>;
   settings: {
@@ -174,8 +173,6 @@ export interface EngineConfigPayload {
       end: string;
       col: string;
     }>;
-    weeks_in_term: number;
-    fixed_sessions_per_week?: number | null;
     blocked_periods: Record<string, number[]>;
     online_periods: number[];
     allow_online_periods: boolean;
@@ -186,7 +183,6 @@ export interface EngineConfigPayload {
     service_scope: "resource_only" | "ignore";
     schedule_external_cohorts?: boolean;
     allow_theory_in_cse_labs?: boolean;
-    low_credit_cse_theory_consecutive?: boolean;
     guest_pending_availability_mode?: "strict_whitelist" | "open_until_declared";
     weights: {
       different_days: number;
@@ -233,7 +229,7 @@ export type ConflictEntityType =
   | "settings";
 
 export interface SolverConflictItem {
-  /** Historical tag (`R7`, `COURSE_ELIGIBILITY`), kept for stored runs. */
+  /** Historical tag (`R7`), kept for stored runs. */
   rule: string;
   /** Canonical registry ID (`FAC-04`); missing on runs stored by older engines. */
   rule_id?: string;
@@ -245,7 +241,6 @@ export interface SolverConflictItem {
   entity_id: string;
   message: string;
   suggested_route?: string;
-  conflict_kind?: string;
   teacher?: string;
   course_code?: string;
   section?: string;
@@ -267,6 +262,9 @@ export interface SolverProgressDetail {
   online_floor?: number | null;
   online_current?: number | null;
   daytime_utilization_pct?: number | null;
+  /** Teaching days already finished and saved. */
+  days_done?: number;
+  days_total?: number;
 }
 
 export interface SolverSoftMetrics {
@@ -294,8 +292,9 @@ export interface SolverSoftMetrics {
   };
   r6_adjunct_workload?: Array<{
     teacher: string;
-    distinct_courses: string[];
-    distinct_course_count: number;
+    /** "CSE-2231 68-A": one course in one section. A joint class counts once. */
+    section_assignments: string[];
+    section_assignment_count: number;
     active_days: number;
     target_band: [number, number] | null;
     in_band: boolean;
@@ -393,7 +392,6 @@ export interface EngineValidation {
   cohort_clashes?: number;
   room_clashes?: number;
   same_day_sessions?: number;
-  ineligible_assignments?: number;
   dayoff_violations?: number;
   blocked_period_violations?: number;
   lab_room_violations?: number;
@@ -443,6 +441,49 @@ export interface EngineStatusResponse {
   validation?: EngineValidation;
   source_contract?: EngineSourceContract | null;
   error?: string;
+  /** How often the engine picked this routine up again after an interruption. */
+  resume_count?: number;
+  /** The input and the finished steps are saved, so it can be continued. */
+  can_resume?: boolean;
+}
+
+/** One line of the Ready check: a problem, a warning or a note. */
+export interface ReadinessItem extends SolverConflictItem {
+  teachers?: string[];
+  changed?: Array<{
+    course_code: string;
+    section: string;
+    before: string;
+    now: string[];
+  }>;
+  sections?: number;
+}
+
+export interface ReadinessCapacity {
+  kind: string;
+  label: string;
+  needed: number;
+  available: number;
+  spare: number;
+  /** Whose classes need the slots. Older engines do not send it. */
+  by_calendar?: { bi: number; tri: number; other: number };
+  rooms: Array<{ name: string; slots: number }>;
+  may_use_labs: number;
+}
+
+export interface ReadinessReport {
+  ready: boolean;
+  blockers: ReadinessItem[];
+  warnings: ReadinessItem[];
+  notes: ReadinessItem[];
+  capacity: ReadinessCapacity[];
+  totals: {
+    courses: number;
+    classes: number;
+    teachers: number;
+    /** Taught by our teachers outside our rooms. */
+    other_department_classes?: number;
+  };
 }
 
 export interface EngineResultResponse {
@@ -494,7 +535,6 @@ export interface UploadValidationPolicy {
   check_settings_blocked_periods: boolean;
   check_teacher_off_days: boolean;
   check_room_and_lab_rules: boolean;
-  check_course_eligibility: boolean;
 }
 
 export interface ParsedRenderedWorkbookResponse {

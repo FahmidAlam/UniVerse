@@ -17,12 +17,24 @@ import {
   computeTeacherWeeklyLoad,
   deriveRoomCoverageMetrics,
   deriveSchedulingHealth,
+  isOurRoom,
+  isOutsideOurRooms,
+  isOwnClass,
+  isSpecial,
   type BatchSectionBreakdownResult,
   type FullRoomLoadDatum,
   type RoomLoadDatum,
   type SchedulingHealthSummary,
   type TeacherWeeklyLoadResult,
 } from "@/features/admin/services/dashboardMetrics";
+import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
+import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
+import { countAssignments } from "@/features/admin/services/courseAssignments";
+import { fetchDistributionBoardSnapshot } from "@/features/admin/services/courseAssignmentsService";
+import { deriveRoomUse, type RoomUse } from "@/features/admin/services/roomUse";
+import { previewRoomUse } from "@/features/admin/services/roomUsePreview";
+import { fetchRoutines } from "@/features/routine/services/routineService";
+import { otherDepartmentTeaching } from "@/features/routine/services/otherDepartments";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 export interface BatchLoadDatum {
@@ -34,6 +46,8 @@ export interface DailySlotLoadDatum {
   day: string;
   shortDay: string;
   slots: number;
+  /** Special classes that day, not part of `slots`. */
+  special?: number;
 }
 
 export interface RoomCategoryDatum {
@@ -57,7 +71,8 @@ export interface AdminDashboardCounts {
   notifications: number;
   timetableRooms: number;
   timetableFaculty: number;
-  timetableCourseEligibility: number;
+  /** Distinct teacher, course and section combinations (CRS-05). */
+  courseAssignments: number;
   activeVersionLabel: string | null;
   checkedAt: string;
   source: "supabase" | "dev-preview";
@@ -67,12 +82,18 @@ export interface AdminDashboardCounts {
   r7AdvisoryCount?: number;
   /** Configured Friday Jummah period; null when disabled, undefined when settings are unavailable. */
   fridayJummahPeriod?: number | null;
+  /** Active classes of CSE batches. Other departments are counted apart. */
   activeRoutineEntries?: number;
+  otherDepartmentEntries?: number;
+  /** Special classes placed by hand, such as ACM practice (CRS-09). */
+  specialEntries?: number;
   activeRoomsCount?: number;
   distinctNonTbaRooms?: number;
   tbaRoomEntriesCount?: number;
   roomCoveragePct?: number | null;
   schedulingHealth?: SchedulingHealthSummary;
+  /** Null when there is no active routine or the batch and course data is unreadable. */
+  roomUse?: RoomUse | null;
   roomLoadSummary?: RoomLoadDatum[];
   fullRoomLoad?: FullRoomLoadDatum[];
   teacherWeeklyLoad?: TeacherWeeklyLoadResult;
@@ -82,6 +103,16 @@ export interface AdminDashboardCounts {
   latestSolverRun?: LatestSolverRunSummary | null;
 }
 
+const PREVIEW_DAILY: DailySlotLoadDatum[] = [
+  { day: "Sunday", shortDay: "Sun", slots: 138 },
+  { day: "Monday", shortDay: "Mon", slots: 142 },
+  { day: "Tuesday", shortDay: "Tue", slots: 134 },
+  { day: "Wednesday", shortDay: "Wed", slots: 128 },
+  { day: "Thursday", shortDay: "Thu", slots: 118 },
+  { day: "Friday", shortDay: "Fri", slots: 48 },
+  { day: "Saturday", shortDay: "Sat", slots: 88 },
+];
+
 export function getDevPreviewCounts(): AdminDashboardCounts {
   return {
     profiles: 148,
@@ -89,7 +120,7 @@ export function getDevPreviewCounts(): AdminDashboardCounts {
     notifications: 18,
     timetableRooms: 0,
     timetableFaculty: 0,
-    timetableCourseEligibility: 0,
+    courseAssignments: 0,
     activeVersionLabel: "Spring 2026 · v2026.2",
     checkedAt: new Date().toISOString(),
     source: "dev-preview",
@@ -102,15 +133,8 @@ export function getDevPreviewCounts(): AdminDashboardCounts {
       { batch: "Batch 61", slots: 154 },
     ],
     roomCategorySummary: [],
-    dailySlotLoadSummary: [
-      { day: "Sunday", shortDay: "Sun", slots: 138 },
-      { day: "Monday", shortDay: "Mon", slots: 142 },
-      { day: "Tuesday", shortDay: "Tue", slots: 134 },
-      { day: "Wednesday", shortDay: "Wed", slots: 128 },
-      { day: "Thursday", shortDay: "Thu", slots: 118 },
-      { day: "Friday", shortDay: "Fri", slots: 48 },
-      { day: "Saturday", shortDay: "Sat", slots: 88 },
-    ],
+    dailySlotLoadSummary: PREVIEW_DAILY,
+    roomUse: previewRoomUse(PREVIEW_DAILY),
     r7AdvisoryCount: 0,
     fridayJummahPeriod: resolveEffectiveFridayJummahPeriod(getDefaultSettings()),
     activeRoutineEntries: 796,
@@ -140,12 +164,12 @@ export function getDevPreviewCounts(): AdminDashboardCounts {
       { room: "ACL-3", classes: 20, category: "lab", activeDays: 4, dayCounts: { Sunday: 5, Monday: 5, Tuesday: 5, Wednesday: 5, Thursday: 0, Friday: 0, Saturday: 0 }, isUnscheduled: false },
     ],
     teacherWeeklyLoad: {
-      departmentMean: 12.5,
+      departmentMean: 13.5,
       teachers: [
         { code: "EBH", fullName: "Dr. Ehsanul Bari", dept: "CSE", totalClasses: 16, theoryCount: 10, labCount: 6, jointCount: 2, activeDays: 5, dayCounts: { Sunday: 4, Monday: 3, Tuesday: 3, Wednesday: 3, Thursday: 3, Friday: 0, Saturday: 0 }, configuredOffDays: ["Friday", "Saturday"] },
-        { code: "STA", fullName: "Sadia Tasnim", dept: "CSE", totalClasses: 14, theoryCount: 8, labCount: 6, jointCount: 0, activeDays: 4, dayCounts: { Sunday: 4, Monday: 4, Tuesday: 3, Wednesday: 3, Thursday: 0, Friday: 0, Saturday: 0 }, configuredOffDays: ["Thursday", "Friday"] },
+        { code: "SMD", fullName: "Sadia Tasnim", dept: "CSE", totalClasses: 14, otherClasses: 4, otherDepartments: ["CE", "EEE"], theoryCount: 8, labCount: 6, jointCount: 0, activeDays: 4, dayCounts: { Sunday: 4, Monday: 4, Tuesday: 3, Wednesday: 3, Thursday: 0, Friday: 0, Saturday: 0 }, configuredOffDays: ["Thursday", "Friday"] },
         { code: "KJH", fullName: "Kamrul Hasan", dept: "CSE", totalClasses: 12, theoryCount: 12, labCount: 0, jointCount: 2, activeDays: 4, dayCounts: { Sunday: 3, Monday: 3, Tuesday: 3, Wednesday: 0, Thursday: 3, Friday: 0, Saturday: 0 }, configuredOffDays: ["Friday", "Saturday"] },
-        { code: "NSD", fullName: "Nafisa Sultana", dept: "GED", totalClasses: 8, theoryCount: 8, labCount: 0, jointCount: 0, activeDays: 3, dayCounts: { Sunday: 3, Monday: 3, Tuesday: 2, Wednesday: 0, Thursday: 0, Friday: 0, Saturday: 0 }, configuredOffDays: ["Friday", "Saturday"] },
+        { code: "SZR", fullName: "Nafisa Sultana", dept: "GED", totalClasses: 8, theoryCount: 8, labCount: 0, jointCount: 0, activeDays: 3, dayCounts: { Sunday: 3, Monday: 3, Tuesday: 2, Wednesday: 0, Thursday: 0, Friday: 0, Saturday: 0 }, configuredOffDays: ["Friday", "Saturday"] },
       ],
     },
     batchSectionBreakdown: {
@@ -176,6 +200,7 @@ export function getDevPreviewCounts(): AdminDashboardCounts {
 
 export function aggregateDailySlotLoad(
   rows: ReadonlyArray<{ day?: unknown; is_active?: unknown }>,
+  specialRows: ReadonlyArray<{ day?: unknown }> = [],
 ): DailySlotLoadDatum[] {
   const activeRows = rows.filter((r) => r.is_active !== false);
   if (activeRows.length === 0) return [];
@@ -186,11 +211,15 @@ export function aggregateDailySlotLoad(
       counts.set(row.day, (counts.get(row.day) ?? 0) + 1);
     }
   }
-  return ACADEMIC_WEEK_DAYS.map((day) => ({
-    day,
-    shortDay: day.slice(0, 3),
-    slots: counts.get(day) ?? 0,
-  }));
+  return ACADEMIC_WEEK_DAYS.map((day) => {
+    const special = specialRows.filter((r) => r.day === day).length;
+    return {
+      day,
+      shortDay: day.slice(0, 3),
+      slots: counts.get(day) ?? 0,
+      ...(special > 0 ? { special } : {}),
+    };
+  });
 }
 
 export function countR7Advisories(
@@ -328,20 +357,21 @@ export async function fetchAdminDashboardCounts(
     profiles,
     routines,
     notifications,
-    timetableCourseEligibility,
     activeVerResp,
-    routinesLoadResp,
+    allRoutineRows,
     catalogRooms,
     catalogFaculty,
     timetableSettings,
     whitelists,
     resources,
     latestSolverRun,
+    sectionPolicies,
+    catalogCourses,
+    distributionBoard,
   ] = await Promise.all([
     countTable("profiles"),
     countTable("routines"),
     countTable("notifications"),
-    countTable("timetable_course_eligibility"),
     supabase
       .from("routine_versions")
       .select("semester_label, validation, stats, row_count, source")
@@ -349,30 +379,38 @@ export async function fetchAdminDashboardCounts(
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
-    supabase
-      .from("routines")
-      .select("day, time_start, time_end, batch, section, room, teacher_code, teacher_name, subject_code, subject, is_service, is_active")
-      .eq("is_active", true),
+    fetchRoutines(false),
     fetchRooms(false),
     fetchFaculty(false),
     fetchTimetableSettings(false).catch(() => null),
     safeCountTable("whitelists"),
     safeCountTable("resources"),
     fetchLatestSolverRunSafe(),
+    // Null, not empty: without them bi- and tri-semester cannot be told apart.
+    fetchSectionPolicies(false).catch(() => null),
+    fetchCatalogCourses(false).catch(() => null),
+    fetchDistributionBoardSnapshot(false),
   ]);
 
   if (activeVerResp.error) {
     throw new Error(`routine_versions: ${activeVerResp.error.message}`);
   }
-  if (routinesLoadResp.error) {
-    throw new Error(`routines: ${routinesLoadResp.error.message}`);
-  }
 
-  const activeRoutineRows = routinesLoadResp.data ?? [];
+  const activeRoutineRows = allRoutineRows.filter((r) => r.is_active !== false);
+  // Rooms set aside for other departments never host our classes (SEC-06).
+  const ourRooms = catalogRooms.filter(isOurRoom);
+  const roomsSetAside = new Set(
+    catalogRooms.filter((r) => !isOurRoom(r)).map((r) => r.name.trim().toUpperCase()),
+  );
   const timetableRooms = catalogRooms.length;
   const timetableFaculty = catalogFaculty.length;
-  const activeRoomsCount = catalogRooms.filter((r) => r.is_active).length;
-  const coverage = deriveRoomCoverageMetrics(activeRoutineRows, activeRoomsCount);
+  const activeRoomsCount = ourRooms.filter((r) => r.is_active).length;
+  // The dashboard is about CSE batches. Rooms and teachers keep everything that
+  // really uses them, so no busy slot or workload is hidden.
+  const cseRows = activeRoutineRows.filter(isOwnClass);
+  const specialRows = activeRoutineRows.filter(isSpecial);
+  const ourRoomRows = activeRoutineRows.filter((r) => !isOutsideOurRooms(r, roomsSetAside));
+  const coverage = deriveRoomCoverageMetrics(cseRows, activeRoomsCount);
   const r7AdvisoryCount = countR7Advisories(catalogFaculty);
   const activeVersionValidation =
     activeVerResp.data &&
@@ -380,6 +418,7 @@ export async function fetchAdminDashboardCounts(
     activeVerResp.data.validation !== null
       ? (activeVerResp.data.validation as Record<string, unknown>)
       : null;
+  const courseAssignments = countAssignments(distributionBoard?.rows ?? []);
   const schedulingHealth = deriveSchedulingHealth({
     routines: activeRoutineRows,
     catalogRooms,
@@ -387,7 +426,7 @@ export async function fetchAdminDashboardCounts(
     activeVersionValidation,
     r7AdvisoryCount,
     timetableFacultyCount: timetableFaculty,
-    timetableCourseEligibilityCount: timetableCourseEligibility,
+    courseAssignmentCount: courseAssignments,
   });
 
   return {
@@ -397,29 +436,50 @@ export async function fetchAdminDashboardCounts(
     timetableRooms,
     activeRoomsCount,
     timetableFaculty,
-    timetableCourseEligibility,
+    courseAssignments,
     activeVersionLabel:
       typeof activeVerResp.data?.semester_label === "string"
         ? activeVerResp.data.semester_label
         : null,
     checkedAt: new Date().toISOString(),
     source: "supabase",
-    batchLoadSummary: aggregateBatchLoad(activeRoutineRows),
-    roomCategorySummary: aggregateRoomCategories(catalogRooms),
-    dailySlotLoadSummary: aggregateDailySlotLoad(activeRoutineRows),
+    batchLoadSummary: aggregateBatchLoad(cseRows),
+    roomCategorySummary: aggregateRoomCategories(ourRooms),
+    dailySlotLoadSummary: aggregateDailySlotLoad(cseRows, specialRows),
     r7AdvisoryCount,
     fridayJummahPeriod: timetableSettings
       ? resolveEffectiveFridayJummahPeriod(timetableSettings)
       : undefined,
     activeRoutineEntries: coverage.activeEntriesCount,
+    otherDepartmentEntries: activeRoutineRows.length - cseRows.length - specialRows.length,
+    specialEntries: specialRows.length,
     distinctNonTbaRooms: coverage.distinctNonTbaRooms,
     tbaRoomEntriesCount: coverage.tbaRoomEntriesCount,
     roomCoveragePct: coverage.roomCoveragePct,
     schedulingHealth,
-    roomLoadSummary: aggregateRoomLoad(activeRoutineRows),
-    fullRoomLoad: computeFullRoomLoad(activeRoutineRows, catalogRooms),
-    teacherWeeklyLoad: computeTeacherWeeklyLoad(activeRoutineRows, catalogFaculty, catalogRooms),
-    batchSectionBreakdown: computeBatchSectionBreakdown(activeRoutineRows, catalogRooms),
+    roomUse:
+      timetableSettings && sectionPolicies && catalogCourses && activeRoutineRows.length > 0
+        ? deriveRoomUse({
+            routines: activeRoutineRows,
+            rooms: catalogRooms,
+            settings: timetableSettings,
+            sections: sectionPolicies.sections,
+            courses: catalogCourses.courses,
+          })
+        : null,
+    roomLoadSummary: aggregateRoomLoad(ourRoomRows),
+    fullRoomLoad: computeFullRoomLoad(ourRoomRows, ourRooms),
+    teacherWeeklyLoad: computeTeacherWeeklyLoad(
+      activeRoutineRows,
+      catalogFaculty,
+      catalogRooms,
+      otherDepartmentTeaching(
+        distributionBoard,
+        timetableSettings,
+        catalogCourses?.courses ?? [],
+      ),
+    ),
+    batchSectionBreakdown: computeBatchSectionBreakdown(cseRows, catalogRooms),
     whitelists,
     resources,
     latestSolverRun,

@@ -26,8 +26,7 @@ FAST = 10.0
 
 def run(rows, time_limit=FAST, **cfg_kw):
     cfg = solver.load_config(override=make_config(**cfg_kw))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     return ds, cfg, solver.solve(ds, cfg, time_limit_s=time_limit)
 
 
@@ -47,7 +46,7 @@ def same_day_pairs(res):
 # ── the rule itself ──────────────────────────────────────────────────────
 
 def test_two_sessions_of_one_course_land_on_different_days():
-    ds, cfg, res = run([make_row(code="CSE-1101", teacher="AAA", classes=28)])
+    ds, cfg, res = run([make_row(code="CSE-1101", teacher="AAA")])
     d = days_of(res, "66-A", "CSE-1101")
     assert len(d) == 2
     assert len(set(d)) == 2
@@ -55,7 +54,7 @@ def test_two_sessions_of_one_course_land_on_different_days():
 
 
 def test_three_sessions_use_three_different_days():
-    ds, cfg, res = run([make_row(code="CSE-4116", teacher="AAA", classes=38)])
+    ds, cfg, res = run([make_row(code="CSE-4116", teacher="AAA", weekly=3)])
     d = days_of(res, "66-A", "CSE-4116")
     assert len(d) == 3
     assert len(set(d)) == 3
@@ -70,7 +69,7 @@ def test_the_rule_holds_when_the_grid_is_tight():
     of quietly producing an invalid routine.
     """
     try:
-        _, _, res = run([make_row(code="CSE-1101", teacher="AAA", classes=28)],
+        _, _, res = run([make_row(code="CSE-1101", teacher="AAA")],
                         days=["Sunday"])
     except RuntimeError as e:
         assert "CSE-1101" in str(e) or "feasible" in str(e).lower()
@@ -85,7 +84,7 @@ def test_a_squeezed_solve_still_obeys_the_rule():
     when the old soft penalty went unpaid. A hard constraint holds regardless
     of how much search time it got.
     """
-    rows = [make_row(batch="66", section=s, code=c, teacher=t, classes=28)
+    rows = [make_row(batch="66", section=s, code=c, teacher=t)
             for s in ("A", "B", "C", "D")
             for c, t in (("CSE-1101", "AAA"), ("CSE-1103", "BBB"),
                          ("CSE-1105", "CCC"))]
@@ -99,8 +98,8 @@ def test_a_squeezed_solve_still_obeys_the_rule():
 def test_a_lab_still_shares_its_theory_day_and_the_next_period():
     """CSE-1101 + CSE-1102 are different offerings, so the same-day rule does
     not apply between them — only within each one."""
-    rows = [make_row(code="CSE-1101", teacher="AAA", classes=28),
-            make_row(code="CSE-1102", teacher="AAA", classes=28)]
+    rows = [make_row(code="CSE-1101", teacher="AAA"),
+            make_row(code="CSE-1102", teacher="AAA")]
     _, _, res = run(rows)
     v = res["validation"]
     assert v["lab_theory_pairs"] == 2
@@ -127,8 +126,7 @@ def _rows_on_one_day(cfg):
 def _dataset_for_one_course():
     cfg = solver.load_config(override=make_config())
     ds = ingest.ingest_bytes(
-        build_workbook([make_row(code="CSE-1101", teacher="AAA", classes=28)]),
-        weeks_in_term=cfg["weeks_in_term"])
+        build_workbook([make_row(code="CSE-1101", teacher="AAA")]))
     return ds, cfg
 
 
@@ -181,7 +179,7 @@ def test_a_single_course_can_be_exempted_without_relaxing_the_rest():
 def test_an_exempt_course_may_actually_be_scheduled_twice_in_a_day():
     """The exemption reaches the model, not just the validator: one teaching
     day is only solvable for a two-session course when it is exempt."""
-    _, _, res = run([make_row(code="CSE-1101", teacher="AAA", classes=28)],
+    _, _, res = run([make_row(code="CSE-1101", teacher="AAA")],
                     days=["Sunday"], same_day_exempt_courses=["CSE-1101"])
     assert len(days_of(res, "66-A", "CSE-1101")) == 2
     assert res["validation"]["ok"] is True

@@ -250,7 +250,7 @@ class AppDrawer extends StatelessWidget {
           const _DrawerEntry(PhosphorIconsRegular.usersThree, 'Faculty',
               RouteNames.manageFaculty, push: true),
           const _DrawerEntry(PhosphorIconsRegular.checkSquare,
-              'Course Assignments', RouteNames.manageCourseEligibility,
+              'Course Assignments', RouteNames.manageCourseAssignments,
               push: true),
           const _DrawerEntry(PhosphorIconsRegular.sliders,
               'Timetable Settings', RouteNames.timetableSettings, push: true),

@@ -23,14 +23,13 @@ FAST = 10.0
 
 def shape(spec, courses=(("CSE-1101", "T1"), ("CSE-1103", "T2")), **cfg_kw):
     """`spec` is {batch: [sections]}. Returns (dataset, cfg, result)."""
-    rows = [make_row(batch=b, section=s, code=c, teacher=t, classes=28)
+    rows = [make_row(batch=b, section=s, code=c, teacher=t)
             for b, sections in spec.items()
             for s in sections
             for c, t in courses]
     teachers = sorted({t for _, t in courses})
     cfg = solver.load_config(override=make_config(teachers=teachers, **cfg_kw))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     return ds, cfg, solver.solve(ds, cfg, time_limit_s=FAST)
 
 
@@ -84,12 +83,11 @@ def test_a_single_section_batch_is_its_own_group():
 def test_a_three_session_course_still_gets_three_days():
     ds, cfg, res = shape({"70": ["A"]},
                          courses=(("CSE-4116", "T1"),))
-    # 28 classes / 14 weeks = 2 by default; override to the 38-class case
+    # A 2-credit lab meets three times a week
     rows = [make_row(batch="70", section="A", code="CSE-4116",
-                     teacher="T1", classes=38)]
+                     teacher="T1", weekly=3)]
     cfg = solver.load_config(override=make_config(teachers=["T1"]))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=FAST)
     days = [r["day"] for r in res["rows"]]
     assert len(days) == 3 and len(set(days)) == 3
@@ -97,12 +95,11 @@ def test_a_three_session_course_still_gets_three_days():
 
 def test_a_split_offering_on_a_new_batch_is_still_one_offering():
     rows = [make_row(batch="70", section="A", code="CSE-2111",
-                     teacher="T1", classes=14),
+                     teacher="T1"),
             make_row(batch="70", section="A", code="CSE-2111",
-                     teacher="T2", classes=14)]
+                     teacher="T2")]
     cfg = solver.load_config(override=make_config(teachers=["T1", "T2"]))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=FAST)
     assert len(res["rows"]) == 2
     assert res["validation"]["over_scheduled"] == 0
@@ -116,8 +113,7 @@ def test_one_teacher_taking_a_cse_and_a_ged_course_is_never_double_booked():
     rows = [make_row(batch="70", section="A", code="CSE-1101", teacher="T1"),
             make_row(batch="70", section="B", code="GED-1201", teacher="T1")]
     cfg = solver.load_config(override=make_config(teachers=["T1"]))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=FAST)
     slots = [(r["day"], r["period"]) for r in res["rows"] + res["service_rows"]]
     assert len(slots) == len(set(slots))
@@ -130,9 +126,12 @@ def test_a_service_class_holds_the_same_teacher_time_as_a_cse_class():
     rows = [make_row(batch="70", section="A", code="CSE-1101", teacher="T1"),
             make_row(batch="BuA", section="GED A", code="GED-1122",
                      teacher="T1")]
-    cfg = solver.load_config(override=make_config(teachers=["T1"]))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    raw = make_config(teachers=["T1"])
+    # Placed only when asked for, and only in a room of their own (SEC-06).
+    raw["schedule_external_cohorts"] = True
+    raw["rooms"] = [*raw["rooms"], {"name": "OUT-1", "is_lab": False, "room_pool_role": "other"}]
+    cfg = solver.load_config(override=raw)
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=FAST)
     assert len(res["rows"]) == 2          # only the CSE cohort is rendered
     assert len(res["service_rows"]) == 2  # but the service class exists
@@ -148,8 +147,7 @@ def test_course_ownership_is_kept_separate_from_who_is_served():
     rows = [make_row(batch="70", section="A", code="GED-1201", teacher="T1",
                      dept="GED")]
     cfg = solver.load_config(override=make_config(teachers=["T1"]))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     off = ds["offerings"][0]
     assert off["course_dept"] == "GED"
     assert off["is_service"] is False
@@ -162,8 +160,7 @@ def test_a_new_faculty_member_needs_no_code_change():
     rows = [make_row(batch="70", section="A", code="CSE-1101",
                      teacher="NEWBIE")]
     cfg = solver.load_config(override=make_config(teachers=["NEWBIE"]))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=FAST)
     assert {r["teacher_code"] for r in res["rows"]} == {"NEWBIE"}
     assert res["validation"]["ok"] is True
@@ -177,8 +174,7 @@ def test_a_teacher_absent_from_the_faculty_list_is_retained_but_not_certified():
     rows = [make_row(batch="70", section="A", code="CSE-1101",
                      teacher="GONE")]
     cfg = solver.load_config(override=make_config(teachers=["T1"]))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=FAST)
     assert res["validation"]["missing_courses"] == 0
     assert {r['teacher_code'] for r in res['rows']} == {'GONE'}
@@ -201,8 +197,7 @@ def test_no_theory_room_at_all_is_a_clear_failure_not_a_silent_tba():
     rows = [make_row(batch="70", section="A", code="CSE-1101", teacher="T1")]
     cfg = solver.load_config(
         override=make_config(teachers=["T1"], n_lab=1, n_theory=0))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     with pytest.raises(RuntimeError) as e:
         solver.solve(ds, cfg, time_limit_s=FAST)
     # Structural, and the message must say so rather than printing INFEASIBLE.

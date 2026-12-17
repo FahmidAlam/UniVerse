@@ -34,8 +34,8 @@ description: Apply product-level UX reasoning to UniVerse journeys, forms, navig
   - Primary Bottom Bar: `Today (/teacher/dashboard) | Teaching (/teacher/routine) | Campus (/rooms) | Class Tools (/teacher/manage-classes) | Alerts (/notifications)`.
   - Priority: Frictionless access to today's teaching slots, date-scoped class updates via modal bottom sheets (`220ms Curves.easeInOutCubic`), and right-hand class action inspectors on wide viewports.
 - **Administrator UX Journey (Standalone React Web `apps/web/`):**
-  - Desktop Shell: Command Center (`/admin/dashboard`), Routine Operations (`/admin/routine?tab=generate|upload|manage|archive`), Timetable Grid (`/admin/timetable/grid`), Timetable Configuration (`/admin/timetable/{rooms,faculty,course-eligibility,courses,batches,settings}`), and the 5-Stage Committee Scheduling Workbench (`/admin/scheduling` — live Gates A–D when promoted, with explicit `PREVIEW` banner only in sandbox/preview mode).
-  - Priority: Dense data scanning, stable column alignment, explicit revision selection, and truthful capability gates (Gates A–D) for backend execution.
+  - Desktop Shell: Command Center (`/admin/dashboard`), Routine Operations (`/admin/routine?tab=generate|upload|manage|archive`), Timetable Grid (`/admin/timetable/grid`), Timetable Configuration (`/admin/timetable/{rooms,faculty,course-assignments,courses,batches,settings}`), and the 5-Stage Committee Scheduling Workbench (`/admin/scheduling` — live Gates A–D when promoted, with explicit `PREVIEW` banner only in sandbox/preview mode).
+  - Priority: Dense data scanning, stable column alignment, explicit revision selection, and truthful capability checks for backend execution.
 
 ## 4. The 6 Mandatory Unglamorous States (Psychology of Premium Apps)
 

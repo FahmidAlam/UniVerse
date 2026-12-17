@@ -45,8 +45,8 @@ abstract class RouteNames {
   static const String manageBatches = '/admin/timetable/batches';
   static const String manageRooms = '/admin/timetable/rooms';
   static const String manageFaculty = '/admin/timetable/faculty';
-  static const String manageCourseEligibility =
-      '/admin/timetable/course-eligibility';
+  static const String manageCourseAssignments =
+      '/admin/timetable/course-assignments';
   static const String timetableSettings = '/admin/timetable/settings';
   static const String timetableGrid = '/admin/timetable/grid';
   // PHASE 1: URI encoding preserves identifiers containing spaces, ampersands or slashes.

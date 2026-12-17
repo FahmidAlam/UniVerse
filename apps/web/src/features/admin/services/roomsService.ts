@@ -37,7 +37,7 @@ export const ROOM_POOL_ROLE_LABELS: Record<RoomPoolRole, string> = {
   ecl_lab: "ECL Lab (EEE-Shared)",
   physics_lab: "Physics Lab",
   gallery: "Gallery Hall",
-  other: "Other / Special",
+  other: "Other Departments",
 };
 
 export interface TimetableRoomRecord {
@@ -199,8 +199,12 @@ export function toExtendedRoomWritePayload(
     is_gallery: base.is_gallery,
     room_pool_role: input.room_pool_role,
   });
+  // Another department's room can be a lab or a classroom, so its own switch decides.
   const isLabRole =
-    role === "cse_lab" || role === "ecl_lab" || role === "physics_lab";
+    role === "cse_lab" ||
+    role === "ecl_lab" ||
+    role === "physics_lab" ||
+    (role === "other" && base.is_lab);
   const isGalleryRole = role === "gallery";
   return {
     ...base,

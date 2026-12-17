@@ -30,7 +30,7 @@ const STAGES: StageEntry[] = [
     num: "01",
     label: "Catalog & Off-Day Policy",
     Icon: ShieldCheck,
-    detail: "20/20 Checks · Friday Jummah Protected · Off-Days Enforced",
+    detail: "19/19 Checks · Friday Jummah Protected · Off-Days Enforced",
   },
   {
     id: "validation",
@@ -208,7 +208,7 @@ export function PublicAuthLayout() {
                   </h2>
                   <p className="mt-2.5 max-w-[50ch] text-[14px] leading-[1.6] text-[var(--ink-secondary)]">
                     Authorized administrators manage room inventory, faculty
-                    off-day policies, course eligibility mappings, and semester
+                    off-day policies, course assignments, and semester
                     schedule publications from this console.
                   </p>
                 </div>
