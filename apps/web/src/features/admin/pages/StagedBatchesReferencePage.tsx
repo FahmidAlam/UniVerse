@@ -6,14 +6,19 @@ import {
   MagnifyingGlass,
   PencilSimple,
   Plus,
-  Sparkle,
   Trash,
   UsersFour,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import {
+  forwardRef,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+} from "react";
 import { Controller, useForm } from "react-hook-form";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { z } from "zod";
 import {
@@ -35,28 +40,89 @@ import {
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
+import { useNewFromUrl, useOpenFromUrl } from "@/core/hooks/useOpenFromUrl";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
+import { DayChips } from "@/features/admin/components/DayChips";
 import {
   CONSECUTIVE_WEEKEND_PAIRS,
+  bulkSetAvoidDays,
   bulkSetSectionPoliciesActive,
   createSectionPolicy,
   deleteSectionPolicies,
   fetchSectionPolicies,
-  seedSectionsFromActiveRoutine,
   updateSectionPolicy,
   type SectionPolicyRecord,
 } from "@/features/admin/services/batchesService";
+import {
+  fetchTimetableSettings,
+  saveSemesterMap,
+} from "@/features/admin/services/settingsService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { fetchRoutines } from "@/features/routine/services/routineService";
 import { cn } from "@/lib/utils";
+import {
+  COMMITTEE_RULES_LOCKED_REASON,
+  useCommitteeRulesSchema,
+} from "@/services/committeeRulesSchema";
 
-type BatchFilter = "all" | "bi_semester" | "trimester" | "overridden" | "joint";
+type BatchFilter =
+  | "all"
+  | "bi_semester"
+  | "trimester"
+  | "avoids"
+  | "overridden"
+  | "joint";
+
+const NO_SECTIONS: readonly SectionPolicyRecord[] = [];
+const sectionKeyOf = (s: SectionPolicyRecord) => `${s.batch}-${s.section}`;
+
+function ordinal(n: number): string {
+  const rule = new Intl.PluralRules("en", { type: "ordinal" }).select(n);
+  return `${n}${{ one: "st", two: "nd", few: "rd", other: "th", zero: "th", many: "th" }[rule]}`;
+}
+
+/** Blank means "last". */
+const parseRank = (value: string): number | null =>
+  value.trim() ? Number.parseInt(value.trim(), 10) : null;
+
+const isRank = (value: string) =>
+  value.trim() === "" || (/^\d{1,2}$/.test(value.trim()) && Number(value) >= 1 && Number(value) <= 98);
+
+const AvoidOrderInput = forwardRef<
+  HTMLInputElement,
+  { id: string } & ComponentPropsWithoutRef<"input">
+>(function AvoidOrderInput({ id, disabled, ...field }, ref) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
+      <label htmlFor={id}>If the day is needed, use this section</label>
+      <input
+        id={id}
+        type="number"
+        min={1}
+        max={98}
+        placeholder="Last"
+        ref={ref}
+        disabled={disabled}
+        {...field}
+        className="font-mono-tabular h-[34px] w-20 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] focus:border-[var(--accent-brand)] disabled:opacity-60"
+      />
+      <span className="text-[var(--ink-muted)]">1 = first, blank = last</span>
+    </div>
+  );
+});
 
 const sectionFormSchema = z.object({
   batch: z.string().trim().min(1, "Batch is required.").max(30),
   section: z.string().trim().min(1, "Section is required.").max(30),
   calendar_system: z.enum(["trimester", "bi_semester"]),
+  semester_number: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 12),
+      "Use 1–12, or leave blank.",
+    ),
   has_weekend_override: z.boolean(),
   weekend_pair_key: z.string(),
   student_count: z
@@ -68,6 +134,8 @@ const sectionFormSchema = z.object({
         (/^\d+$/.test(v) && Number.parseInt(v, 10) >= 1 && Number.parseInt(v, 10) <= 500),
       "Headcount must be 1–500 or blank.",
     ),
+  avoid_days: z.array(z.string()).max(5, "Choose at most 5 days."),
+  avoid_day_rank: z.string().refine(isRank, "Use 1–98, or leave blank."),
   is_active: z.boolean(),
   notes: z.string().trim().max(400).optional(),
 });
@@ -83,15 +151,21 @@ function keyToPair(key: string): string[] {
   return parts.length === 2 ? parts : ["Friday", "Saturday"];
 }
 
-function toFormValues(sec: SectionPolicyRecord | null): SectionFormValues {
+function toFormValues(
+  sec: SectionPolicyRecord | null,
+  semesterMap: Record<string, number> = {},
+): SectionFormValues {
   if (!sec) {
     return {
       batch: "",
       section: "A",
       calendar_system: "bi_semester",
+      semester_number: "",
       has_weekend_override: false,
       weekend_pair_key: "Friday|Saturday",
       student_count: "",
+      avoid_days: [],
+      avoid_day_rank: "",
       is_active: true,
       notes: "",
     };
@@ -100,11 +174,14 @@ function toFormValues(sec: SectionPolicyRecord | null): SectionFormValues {
     batch: sec.batch,
     section: sec.section,
     calendar_system: sec.calendar_system,
+    semester_number: semesterMap[sec.batch] ? String(semesterMap[sec.batch]) : "",
     has_weekend_override: Boolean(sec.weekend_override_days),
     weekend_pair_key: sec.weekend_override_days
       ? pairToKey(sec.weekend_override_days)
       : "Friday|Saturday",
     student_count: sec.student_count !== null ? String(sec.student_count) : "",
+    avoid_days: [...(sec.avoid_days ?? [])],
+    avoid_day_rank: sec.avoid_day_rank ? String(sec.avoid_day_rank) : "",
     is_active: sec.is_active,
     notes: sec.notes ?? "",
   };
@@ -115,13 +192,23 @@ export function ManageBatchesPage() {
   const queryClient = useQueryClient();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<BatchFilter>("all");
+  const [searchParams] = useSearchParams();
+  const [filter, setFilter] = useState<BatchFilter>(() => {
+    const wanted = searchParams.get("filter");
+    return wanted === "trimester" || wanted === "avoids" ? wanted : "all";
+  });
   const [legacyFilter, setLegacyFilter] = useState<"all" | "joint">("all");
   const [selectedId, setSelectedId] = useState<string | "new" | null>(null);
   const [pendingSelectId, setPendingSelectId] = useState<
     string | "new" | null | undefined
   >(undefined);
   const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
+  const [avoidDialog, setAvoidDialog] = useState<{
+    ids: string[];
+    days: string[];
+    rank: string;
+  } | null>(null);
+  const rulesLive = useCommitteeRulesSchema(isDevPreview) ?? false;
 
   const sectionsQuery = useQuery({
     queryKey: ["admin-section-policies", isDevPreview],
@@ -134,6 +221,13 @@ export function ManageBatchesPage() {
     queryFn: () => fetchRoutines(isDevPreview),
     retry: false,
   });
+
+  const settingsQuery = useQuery({
+    queryKey: ["admin-timetable-settings", isDevPreview],
+    queryFn: () => fetchTimetableSettings(isDevPreview),
+    retry: false,
+  });
+  const semesterMap = settingsQuery.data?.semester_map;
 
   const isLiveSections = sectionsQuery.data?.live ?? false;
   const sections = useMemo(
@@ -165,6 +259,11 @@ export function ManageBatchesPage() {
   } = form;
 
   const watchedHasOverride = watch("has_weekend_override");
+  const watchedAvoidDays = watch("avoid_days");
+  const watchedBatch = watch("batch");
+  const batchSize = sections.filter(
+    (s) => s.batch.toLowerCase() === watchedBatch.trim().toLowerCase(),
+  ).length;
 
   const openInspector = (target: string | "new" | null) => {
     if (isDirty && target !== selectedId) {
@@ -176,9 +275,29 @@ export function ManageBatchesPage() {
       reset(toFormValues(null));
     } else if (target) {
       const rec = sections.find((s) => s.id === target) ?? null;
-      reset(toFormValues(rec));
+      reset(toFormValues(rec, semesterMap));
     }
   };
+
+  const ready = sectionsQuery.isSuccess && !settingsQuery.isLoading;
+  useOpenFromUrl(ready ? sections : NO_SECTIONS, sectionKeyOf, (s) => openInspector(s.id));
+  useNewFromUrl(
+    ready && isLiveSections,
+    sections,
+    sectionKeyOf,
+    (s) => openInspector(s.id),
+    (params) => {
+      const batch = params.get("batch")?.trim() ?? "";
+      const sibling = sections.find((s) => s.batch === batch);
+      const fill = { shouldDirty: true } as const;
+      setSelectedId("new");
+      reset(toFormValues(null));
+      setValue("batch", batch, fill);
+      setValue("section", params.get("section")?.trim() ?? "", fill);
+      if (sibling) setValue("calendar_system", sibling.calendar_system, fill);
+      if (semesterMap?.[batch]) setValue("semester_number", String(semesterMap[batch]), fill);
+    },
+  );
 
   useWorkspaceShortcuts({
     searchInputRef,
@@ -205,15 +324,28 @@ export function ManageBatchesPage() {
         student_count: values.student_count.trim()
           ? Number.parseInt(values.student_count.trim(), 10)
           : null,
+        avoid_days: values.avoid_days,
+        avoid_day_rank: parseRank(values.avoid_day_rank),
         is_active: values.is_active,
         notes: values.notes ?? null,
       };
-      if (selectedId === "new" || !selectedId) {
-        return createSectionPolicy(input, isDevPreview);
+      const saved =
+        selectedId === "new" || !selectedId
+          ? await createSectionPolicy(input, isDevPreview)
+          : await updateSectionPolicy(selectedId, input, isDevPreview);
+      // One number for the whole batch, so it is kept once and not with every section.
+      const settings = await fetchTimetableSettings(isDevPreview);
+      const nextMap = { ...settings.semester_map };
+      const number = Number(values.semester_number);
+      // A new section says nothing about the batch when the field is left blank.
+      if (number) nextMap[saved.batch] = number;
+      else if (selectedId !== "new") delete nextMap[saved.batch];
+      if (nextMap[saved.batch] !== settings.semester_map[saved.batch]) {
+        await saveSemesterMap(nextMap, isDevPreview);
       }
-      return updateSectionPolicy(selectedId, input, isDevPreview);
+      return { saved, nextMap };
     },
-    onSuccess: (saved) => {
+    onSuccess: ({ saved, nextMap }) => {
       queryClient.setQueryData<{ live: boolean; sections: SectionPolicyRecord[] }>(
         ["admin-section-policies", isDevPreview],
         (prev) => {
@@ -234,11 +366,9 @@ export function ManageBatchesPage() {
       void queryClient.invalidateQueries({
         queryKey: ["admin-engine-baseline-config"],
       });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-eligibility-sections"],
-      });
       setSelectedId(saved.id);
-      reset(toFormValues(saved));
+      void queryClient.invalidateQueries({ queryKey: ["admin-timetable-settings"] });
+      reset(toFormValues(saved, nextMap));
       toast.success(`Saved Batch ${saved.batch}-${saved.section}`);
     },
     onError: (err) => {
@@ -268,45 +398,14 @@ export function ManageBatchesPage() {
       void queryClient.invalidateQueries({
         queryKey: ["admin-engine-baseline-config"],
       });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-eligibility-sections"],
-      });
       if (selectedId === saved.id) {
-        reset(toFormValues(saved));
+        reset(toFormValues(saved, semesterMap));
       }
       toast.success(`Reset ${saved.batch}-${saved.section} to committee weekend`);
     },
     onError: (err) => {
       toast.error("Could not reset weekend override", {
         description: err instanceof Error ? err.message : "Update failed.",
-      });
-    },
-  });
-
-  const seedMutation = useMutation({
-    mutationFn: async () => {
-      const routines = routinesQuery.data ?? (await fetchRoutines(isDevPreview));
-      return seedSectionsFromActiveRoutine(routines, sections, isDevPreview);
-    },
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-engine-baseline-config"],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-eligibility-sections"],
-      });
-      if (res.insertedCount === 0) {
-        toast.info("All active routine sections are already configured", {
-          description: `${res.skippedCount} existing section(s) preserved.`,
-        });
-      } else {
-        toast.success(`Imported ${res.insertedCount} section(s) from active routine`);
-      }
-    },
-    onError: (err) => {
-      toast.error("Could not seed sections", {
-        description: err instanceof Error ? err.message : "Import failed.",
       });
     },
   });
@@ -319,12 +418,35 @@ export function ManageBatchesPage() {
       void queryClient.invalidateQueries({
         queryKey: ["admin-engine-baseline-config"],
       });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-eligibility-sections"],
-      });
       toast.success(
         `${vars.ids.length} section(s) marked ${vars.isActive ? "active" : "inactive"}`,
       );
+    },
+  });
+
+  const avoidMutation = useMutation({
+    mutationFn: (change: { ids: string[]; days: string[]; rank: string }) =>
+      bulkSetAvoidDays(
+        change.ids,
+        { avoid_days: change.days, avoid_day_rank: parseRank(change.rank) },
+        isDevPreview,
+      ),
+    onSuccess: (_, change) => {
+      void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-engine-baseline-config"],
+      });
+      setAvoidDialog(null);
+      toast.success(
+        change.days.length > 0
+          ? `${change.ids.length} section(s) now avoid ${change.days.join(", ")}`
+          : `Cleared the days to avoid for ${change.ids.length} section(s)`,
+      );
+    },
+    onError: (err) => {
+      toast.error("Could not save the days to avoid", {
+        description: err instanceof Error ? err.message : "Update failed.",
+      });
     },
   });
 
@@ -334,9 +456,6 @@ export function ManageBatchesPage() {
       void queryClient.invalidateQueries({ queryKey: ["admin-section-policies"] });
       void queryClient.invalidateQueries({
         queryKey: ["admin-engine-baseline-config"],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-eligibility-sections"],
       });
       if (selectedId && ids.includes(selectedId)) {
         setSelectedId(null);
@@ -354,6 +473,7 @@ export function ManageBatchesPage() {
       trimester: sections.filter((s) => s.calendar_system === "trimester").length,
       overridden: sections.filter((s) => Boolean(s.weekend_override_days)).length,
       joint: sections.filter((s) => s.section.includes("+")).length,
+      avoids: sections.filter((s) => (s.avoid_days ?? []).length > 0).length,
     }),
     [sections],
   );
@@ -364,6 +484,7 @@ export function ManageBatchesPage() {
       if (filter === "bi_semester" && s.calendar_system !== "bi_semester") return false;
       if (filter === "trimester" && s.calendar_system !== "trimester") return false;
       if (filter === "overridden" && !s.weekend_override_days) return false;
+      if (filter === "avoids" && !(s.avoid_days ?? []).length) return false;
       if (filter === "joint" && !s.section.includes("+")) return false;
       if (!q) return true;
       return (
@@ -447,6 +568,24 @@ export function ManageBatchesPage() {
           </span>
         ),
     },
+    ...(rulesLive
+      ? [
+          {
+            id: "avoid_days",
+            header: "Avoids",
+            accessor: (s: SectionPolicyRecord) => (s.avoid_days ?? []).join(" "),
+            cell: (s: SectionPolicyRecord) => (
+              <span className="font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
+                {(s.avoid_days ?? []).length > 0
+                  ? `${(s.avoid_days ?? []).map((d) => d.slice(0, 3)).join(", ")} · ${
+                      s.avoid_day_rank ? `used ${ordinal(s.avoid_day_rank)}` : "used last"
+                    }`
+                  : "—"}
+              </span>
+            ),
+          },
+        ]
+      : []),
     {
       id: "is_active",
       header: "Status",
@@ -479,6 +618,17 @@ export function ManageBatchesPage() {
       disabled: bulkStatusMutation.isPending,
       onAction: (ids) => bulkStatusMutation.mutate({ ids, isActive: false }),
     },
+    ...(rulesLive
+      ? [
+          {
+            id: "avoid-days",
+            label: "Days to Avoid",
+            tone: "secondary" as const,
+            onAction: (ids: string[]) =>
+              setAvoidDialog({ ids, days: ["Friday"], rank: "" }),
+          },
+        ]
+      : []),
     {
       id: "delete",
       label: "Delete",
@@ -699,22 +849,10 @@ export function ManageBatchesPage() {
     <div className="flex flex-col gap-5" data-testid="live-section-policies-page">
       <AdminPageHeader
         title="Batches & Sections"
-        subtitle="Manage student cohorts, joint sections, calendar systems, headcounts, and section weekend overrides."
+        subtitle="Every batch and section with its calendar, semester number and days. Every other page reads them from here."
         count={sections.length}
         countLabel="sections"
         actions={
-          <>
-            <Button
-              variant="secondary"
-              size="md"
-              data-testid="seed-sections-from-routine-btn"
-              loading={seedMutation.isPending}
-              loadingText="Importing..."
-              onClick={() => seedMutation.mutate()}
-            >
-              <Sparkle size={15} aria-hidden="true" />
-              <span>Seed from Active Routine</span>
-            </Button>
             <Button
               variant="primary"
               size="md"
@@ -724,7 +862,6 @@ export function ManageBatchesPage() {
               <Plus size={15} aria-hidden="true" />
               <span>Add Section</span>
             </Button>
-          </>
         }
       />
 
@@ -757,6 +894,9 @@ export function ManageBatchesPage() {
               { value: "all", label: `All (${filterCounts.all})` },
               { value: "bi_semester", label: `Bi-Sem (${filterCounts.bi_semester})` },
               { value: "trimester", label: `Tri-Sem (${filterCounts.trimester})` },
+              ...(rulesLive
+                ? [{ value: "avoids" as const, label: `Avoids a Day (${filterCounts.avoids})` }]
+                : []),
               { value: "overridden", label: `Custom Weekend (${filterCounts.overridden})` },
               { value: "joint", label: `Joint B+C (${filterCounts.joint})` },
             ]}
@@ -774,15 +914,15 @@ export function ManageBatchesPage() {
               ? `Batch ${selectedSection.batch}-${selectedSection.section}`
               : "Section Details"
         }
-        detailSubtitle="Calendar system, headcount, and 2-day weekend policy override"
+        detailSubtitle="Calendar, semester number, headcount and days"
         master={
           sections.length === 0 ? (
             <LedgerEmptyState
               icon={<UsersFour size={20} aria-hidden="true" />}
               title="No batch or section policies configured yet"
-              description="Add sections directly or import active batches and sections from the published routine."
-              actionLabel="Seed from Active Routine"
-              onAction={() => seedMutation.mutate()}
+              description="Add a section here, or import a distribution file in Course Assignments and add the sections it lists."
+              actionLabel="Add Section"
+              onAction={() => openInspector("new")}
             />
           ) : filteredLive.length === 0 ? (
             <LedgerFilterEmpty
@@ -917,6 +1057,37 @@ export function ManageBatchesPage() {
                     </div>
                   )}
                 />
+                {batchSize > 1 && rulesLive && (
+                  <p className="text-[11.5px] text-[var(--ink-muted)]">
+                    Applies to all {batchSize} sections of batch {watchedBatch.trim()}.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="section-semester-number"
+                  className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  Semester Number
+                </label>
+                <input
+                  id="section-semester-number"
+                  type="number"
+                  min={1}
+                  max={12}
+                  placeholder="e.g. 5"
+                  {...register("semester_number")}
+                  className="font-mono-tabular h-[40px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] focus:border-[var(--accent-brand)]"
+                />
+                <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                  The same for every section of the batch. Shown in the routine file.
+                </p>
+                {errors.semester_number && (
+                  <p className="text-[12px] text-[var(--sem-conflict-ink)]">
+                    {errors.semester_number.message}
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -1016,6 +1187,44 @@ export function ManageBatchesPage() {
               )}
             </div>
 
+            <div className="flex flex-col gap-2.5">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                  Days to Avoid
+                  <RuleBadge rule="SEC-08" />
+                </div>
+                <p className="text-[11.5px] text-[var(--ink-muted)]">
+                  {rulesLive
+                    ? "Kept free when possible. Used only when the classes cannot fit otherwise."
+                    : COMMITTEE_RULES_LOCKED_REASON}
+                </p>
+              </div>
+              <Controller
+                name="avoid_days"
+                control={control}
+                render={({ field }) => (
+                  <DayChips
+                    ariaLabel="Days to avoid"
+                    value={field.value}
+                    onChange={field.onChange}
+                    disabled={!rulesLive}
+                  />
+                )}
+              />
+              {watchedAvoidDays.length > 0 && (
+                <AvoidOrderInput
+                  id="section-avoid-rank"
+                  disabled={!rulesLive}
+                  {...register("avoid_day_rank")}
+                />
+              )}
+              {(errors.avoid_days ?? errors.avoid_day_rank) && (
+                <p className="text-[12px] text-[var(--sem-conflict-ink)]">
+                  {errors.avoid_days?.message ?? errors.avoid_day_rank?.message}
+                </p>
+              )}
+            </div>
+
             <label
               htmlFor="section-is-active"
               className="flex cursor-pointer items-center justify-between gap-3 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3 text-[13px]"
@@ -1067,7 +1276,7 @@ export function ManageBatchesPage() {
                   setSelectedId(null);
                   reset(toFormValues(null));
                 } else {
-                  reset(toFormValues(selectedSection));
+                  reset(toFormValues(selectedSection, semesterMap));
                 }
               }}
             />
@@ -1092,12 +1301,43 @@ export function ManageBatchesPage() {
             reset(toFormValues(null));
           } else if (target) {
             const rec = sections.find((s) => s.id === target) ?? null;
-            reset(toFormValues(rec));
+            reset(toFormValues(rec, semesterMap));
           } else {
             reset(toFormValues(null));
           }
         }}
       />
+
+      <ConfirmDialog
+        open={avoidDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) setAvoidDialog(null);
+        }}
+        title={`Days to avoid for ${avoidDialog?.ids.length ?? 0} section(s)`}
+        description="Replaces the days already set on the selected sections. Choose no day to clear them."
+        confirmLabel="Save"
+        isPending={avoidMutation.isPending || !isRank(avoidDialog?.rank ?? "")}
+        onConfirm={() => {
+          if (avoidDialog) avoidMutation.mutate(avoidDialog);
+        }}
+      >
+        {avoidDialog && (
+          <div className="flex flex-col gap-3">
+            <DayChips
+              ariaLabel="Days to avoid for the selected sections"
+              value={avoidDialog.days}
+              onChange={(days) => setAvoidDialog({ ...avoidDialog, days })}
+            />
+            <AvoidOrderInput
+              id="bulk-avoid-rank"
+              value={avoidDialog.rank}
+              onChange={(e) =>
+                setAvoidDialog({ ...avoidDialog, rank: e.target.value })
+              }
+            />
+          </div>
+        )}
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={deleteIds !== null}

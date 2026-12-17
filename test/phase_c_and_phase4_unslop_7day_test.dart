@@ -512,7 +512,7 @@ void main() {
         'email': 'msr@lus.ac.bd',
         'department': 'CSE',
         'designation': 'Professor',
-        'teacher_code': 'MSR',
+        'teacher_code': 'MSA',
       });
 
       await tester.pumpWidget(
@@ -780,7 +780,7 @@ class _FakeProfileConfigService extends TeacherR8PreferenceService {
     final base = [
       const TimetableFaculty(
         id: 'fac-msr',
-        acronym: 'MSR',
+        acronym: 'MSA',
         fullName: 'Prof. Dr. M. S. Rahman',
         dept: 'CSE',
         designation: 'Professor',

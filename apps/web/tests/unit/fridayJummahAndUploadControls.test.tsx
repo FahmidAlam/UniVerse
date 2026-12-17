@@ -184,7 +184,6 @@ describe("Dynamic Friday Jummah Period & Intuitive Upload Validation Rules", () 
       config: {
         rooms: [{ name: "RAB-301", is_lab: false, is_gallery: false }],
         teachers: [{ acronym: "EBH", full_name: "Md. Ebrahim Hossain", dept: "CSE", off_days: [] }],
-        eligibility: [],
         settings: settingsService.getDefaultSettings(),
       },
       configJson: "{}",
@@ -193,7 +192,6 @@ describe("Dynamic Friday Jummah Period & Intuitive Upload Validation Rules", () 
         activeRooms: 1,
         faculty: 1,
         activeFaculty: 1,
-        eligibility: 0,
         hasSettings: true,
       },
       gateCSummary: {
@@ -304,7 +302,7 @@ describe("Dynamic Friday Jummah Period & Intuitive Upload Validation Rules", () 
     expect(screen.getByTestId("upload-jummah-mode-auto")).toBeTruthy();
     expect(screen.getByTestId("upload-toggle-settings-blocked")).toBeTruthy();
     expect(screen.getByTestId("upload-toggle-teacher-offdays")).toBeTruthy();
-    expect(screen.getByTestId("upload-toggle-lab-course-rules")).toBeTruthy();
+    expect(screen.getByTestId("upload-toggle-lab-rooms")).toBeTruthy();
 
     const input = screen.getByTestId("upload-routine-file-input") as HTMLInputElement;
     const file = new File(["PK\x03\x04valid"], "Fall_2026.xlsx", {
@@ -340,10 +338,11 @@ describe("Dynamic Friday Jummah Period & Intuitive Upload Validation Rules", () 
 
     wrap(<TimetableSettingsPage />);
 
-    await screen.findByTestId("settings-midday-break-controls");
+    await screen.findByTestId("slot-times-quick-setup");
 
     // Move midday break from After P3 -> After P4
-    fireEvent.click(screen.getByTestId("break-pos-4"));
+    fireEvent.change(screen.getByLabelText("Break after slot"), { target: { value: "4" } });
+    fireEvent.click(screen.getByTestId("fill-all-slots-btn"));
 
     // Open Committee Rules & Blocked Slots tab
     fireEvent.click(screen.getByRole("tab", { name: /Committee Rules & Blocked Slots/i }));

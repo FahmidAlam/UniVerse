@@ -41,7 +41,7 @@ function prefersReducedMotion(): boolean {
 
 /**
  * Fires a restrained Theme v3 confetti burst strictly for genuine user wins
- * (playground conflict-free resolution, 20/20 validation pass, or routine publish).
+ * (playground conflict-free resolution, validation pass, or routine publish).
  * Returns `false` and skips firing under `prefers-reduced-motion: reduce` or
  * non-DOM environments.
  */

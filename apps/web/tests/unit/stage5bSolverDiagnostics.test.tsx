@@ -20,28 +20,13 @@ import type {
   SolverOutcomeStatus,
 } from "@/features/routine/types";
 
-const { upsertEligibilityRecordMock, toastSuccessMock } = vi.hoisted(() => ({
-  upsertEligibilityRecordMock: vi.fn(),
-  toastSuccessMock: vi.fn(),
-}));
-
-vi.mock("@/features/admin/services/eligibilityService", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/features/admin/services/eligibilityService")
-  >("@/features/admin/services/eligibilityService");
-  return {
-    ...actual,
-    upsertEligibilityRecord: upsertEligibilityRecordMock,
-  };
-});
-
 vi.mock("@/features/auth/AuthProvider", () => ({
   useAuth: () => ({ isDevPreview: true }),
 }));
 
 vi.mock("sonner", () => ({
   toast: {
-    success: toastSuccessMock,
+    success: vi.fn(),
     error: vi.fn(),
   },
 }));
@@ -102,17 +87,6 @@ describe("Stage 5B buildEngineConfig Gate C policy assembly", () => {
           external_blocked_slots: [],
           available_slots: [],
           preferred_slots: [],
-        },
-      ],
-      eligibility: [
-        {
-          id: "elig-1",
-          acronym: "TFA",
-          course_code: "PHY -1102",
-          is_eligible: true,
-          priority: 1,
-          created_at: "2026-11-26T00:00:00Z",
-          updated_at: "2026-11-26T00:00:00Z",
         },
       ],
       catalogCourses: [
@@ -200,6 +174,7 @@ describe("Stage 5B buildEngineConfig Gate C policy assembly", () => {
           schema_version: 99,
           default_section_weekend: ["Monday", "Tuesday"],
           custom_hint: "preserved",
+          consecutive_theory_course_codes: ["CSE-1101"],
         },
       },
       includeGateCFields: true,
@@ -227,12 +202,12 @@ describe("Stage 5B buildEngineConfig Gate C policy assembly", () => {
         calendar_system: "trimester",
       },
     ]);
-    expect(snapshot.physics_lab_course_codes).toEqual(["PHY-1102", "PHY-1202"]);
-    expect(assembled.config.eligibility[0]?.course_code).toBe("PHY-1102");
+    // Courses owns the mark, so a code left in the saved rules is ignored.
+    expect(snapshot.physics_lab_course_codes).toEqual(["PHY-1102"]);
+    expect(snapshot.consecutive_theory_course_codes).toEqual([]);
     expect(assembled.config.courses?.[0]?.code).toBe("PHY-1102");
     expect(assembled.baselineCounts.activeRooms).toBe(1);
     expect(assembled.baselineCounts.activeFaculty).toBe(1);
-    expect(assembled.baselineCounts.eligibility).toBe(1);
   });
 });
 
@@ -474,7 +449,7 @@ describe("Stage 5B SolverDiagnosticsPanel D6 outcomes & deep-links", () => {
         r6_adjunct_workload: [
           {
             teacher: "ADJ1",
-            distinct_course_count: 2,
+            section_assignment_count: 2,
             active_days: 2,
             target_band: [1, 2],
             in_band: true,
@@ -501,7 +476,8 @@ describe("Stage 5B SolverDiagnosticsPanel D6 outcomes & deep-links", () => {
     expect(screen.getByText("1 hole(s)")).toBeTruthy();
 
     const links = screen.getAllByRole("link");
-    const hrefs = links.map((link) => link.getAttribute("href"));
+    // Links may also name the exact record, as in ?edit=ACRONYM.
+    const hrefs = links.map((link) => link.getAttribute("href")?.split("?")[0]);
     expect(hrefs).toContain("/admin/timetable/faculty");
     expect(hrefs).toContain("/admin/timetable/rooms");
     expect(hrefs).toContain("/admin/timetable/courses");
@@ -510,156 +486,30 @@ describe("Stage 5B SolverDiagnosticsPanel D6 outcomes & deep-links", () => {
     expect(hrefs).toContain("/admin/scheduling");
   });
 
-  it("groups course eligibility sections and links to the prefiltered eligibility page", () => {
-    const sections = ["69-D", "69-E", "69-F", "69-G", "69-H", "69-J"];
-    const diagnostics: SolverOutcomeDiagnostics = {
+  it("links to Course Assignments and offers no way to allow or block a teacher", () => {
+    renderDiagnostics({
       outcome: "INPUT_ERROR",
       raw_status: "INPUT_ERROR",
       proven_infeasible: false,
-      conflicts: sections.map((section) => ({
-        rule: "COURSE_ELIGIBILITY",
-        severity: "blocker",
-        code: "course_teacher_assignment_blocked",
-        entity_type: "faculty",
-        entity_id: "ZAA",
-        message: "Teacher ZAA is not on the Allowed list for CSE-1151.",
-        conflict_kind: "not_in_allowlist",
-        teacher: "ZAA",
-        course_code: "CSE-1151",
-        section,
-        proven: true,
-      })),
-    };
-
-    renderDiagnostics(diagnostics);
-
-    expect(
-      screen.getAllByTestId("conflict-item-COURSE_ELIGIBILITY"),
-    ).toHaveLength(1);
-    expect(screen.getByText("6 sections: 69-D, 69-E, 69-F, 69-G, 69-H, 69-J")).toBeTruthy();
-    expect(screen.queryByText("Fix in Faculty")).toBeNull();
-    expect(
-      screen.getByRole("link", { name: /Open Eligibility/ }).getAttribute("href"),
-    ).toBe(
-      "/admin/timetable/course-eligibility?faculty=ZAA&course=CSE-1151",
-    );
-    expect(
-      screen.getByRole("button", { name: "Allow ZAA for CSE-1151" }),
-    ).toBeTruthy();
-  });
-
-  it("saves an inline allow rule, keeps the ledger open, and marks the group resolved", async () => {
-    upsertEligibilityRecordMock.mockResolvedValue({});
-    const diagnostics: SolverOutcomeDiagnostics = {
-      outcome: "INPUT_ERROR",
-      raw_status: "INPUT_ERROR",
       conflicts: [
         {
-          rule: "COURSE_ELIGIBILITY",
+          rule: "CRS-05",
           severity: "blocker",
-          code: "course_teacher_assignment_blocked",
+          code: "teacher_week_over_capacity",
           entity_type: "faculty",
           entity_id: "ZAA",
-          message: "Teacher ZAA is not on the Allowed list for CSE-1151.",
-          conflict_kind: "not_in_allowlist",
+          message: "ZAA has more classes than free slots.",
+          suggested_route: "/admin/timetable/course-assignments",
           teacher: "ZAA",
-          course_code: "CSE-1151",
-          section: "69-D",
           proven: true,
         },
       ],
-    };
-    renderDiagnostics(diagnostics);
-
-    fireEvent.click(screen.getByRole("button", { name: "Allow ZAA for CSE-1151" }));
-
-    await waitFor(() => {
-      expect(upsertEligibilityRecordMock).toHaveBeenCalledWith(
-        {
-          acronym: "ZAA",
-          course_code: "CSE-1151",
-          is_eligible: true,
-          priority: null,
-          preferred_sections: [],
-          section_constraint_mode: "none",
-        },
-        true,
-      );
     });
-    expect(await screen.findByText("Resolved")).toBeTruthy();
-    expect(screen.getByTestId("solver-conflict-ledger")).toBeTruthy();
-  });
-
-  it("confirms and saves all distinct allowlist pairs in one action", async () => {
-    upsertEligibilityRecordMock.mockResolvedValue({});
-    const diagnostics: SolverOutcomeDiagnostics = {
-      outcome: "INPUT_ERROR",
-      raw_status: "INPUT_ERROR",
-      conflicts: [
-        ["ZAA", "CSE-1151", "69-D"],
-        ["ZAA", "CSE-1151", "69-E"],
-        ["FBM", "CSE-1151", "69-D"],
-      ].map(([teacher, course_code, section]) => ({
-        rule: "COURSE_ELIGIBILITY",
-        severity: "blocker",
-        code: "course_teacher_assignment_blocked",
-        entity_type: "faculty",
-        entity_id: teacher!,
-        message: `${teacher} is not on the Allowed list for ${course_code}.`,
-        conflict_kind: "not_in_allowlist",
-        teacher: teacher!,
-        course_code: course_code!,
-        section: section!,
-        proven: true,
-      })),
-    };
-    renderDiagnostics(diagnostics);
-
-    fireEvent.click(screen.getByRole("button", { name: "Allow All Flagged (2)" }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Allow All Flagged" }),
-    );
-
-    await waitFor(() => {
-      expect(upsertEligibilityRecordMock).toHaveBeenCalledTimes(2);
-    });
-    await waitFor(() => {
-      expect(toastSuccessMock).toHaveBeenCalledWith(
-        "All eligibility conflicts resolved — click Run CP-SAT Solver to continue.",
-      );
-    });
-    expect(screen.getAllByText("Resolved")).toHaveLength(2);
-  });
-
-  it("offers a differentiated unblock action for explicitly blocked pairs", () => {
-    const diagnostics: SolverOutcomeDiagnostics = {
-      outcome: "INPUT_ERROR",
-      raw_status: "INPUT_ERROR",
-      conflicts: [
-        {
-          rule: "COURSE_ELIGIBILITY",
-          severity: "blocker",
-          code: "course_teacher_assignment_blocked",
-          entity_type: "faculty",
-          entity_id: "ZAA",
-          message: "Teacher ZAA is blocked from teaching CSE-1151.",
-          conflict_kind: "blocked",
-          teacher: "ZAA",
-          course_code: "CSE-1151",
-          section: "69-D",
-          proven: true,
-        },
-      ],
-    };
-    renderDiagnostics(diagnostics);
-
     expect(
-      screen.getByRole("button", { name: "Unblock & Allow" }),
-    ).toBeTruthy();
+      screen.getByRole("link", { name: "Fix in Course Assignments" }).getAttribute("href"),
+    ).toBe("/admin/timetable/course-assignments");
     expect(
-      screen.getByRole("link", { name: /Open Eligibility/ }).getAttribute("href"),
-    ).toBe(
-      "/admin/timetable/course-eligibility?faculty=ZAA&course=CSE-1151",
-    );
+      screen.queryByRole("button", { name: /Allow|Keep the Rule|Use the Workbook/ }),
+    ).toBeNull();
   });
 });

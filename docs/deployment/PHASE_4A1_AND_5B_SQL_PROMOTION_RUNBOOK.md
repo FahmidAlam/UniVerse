@@ -97,5 +97,5 @@ All migrations below are additive and idempotent-safe when applied in chronologi
 ## 4. Optional Staging/Local Clean Seed Pipeline (`supabase/seed/`)
 
 **Staging / Local ONLY** (never run against Production without explicit owner approval):
-1. `supabase/seed/reset_and_seed_spring_2027.sql` (non-destructively deactivates stale catalog rows and upserts rooms, faculty, `catalog_courses`, and `timetable_settings`).
-2. `supabase/seed/seed_spring_2027_eligibility_and_matrix.sql` (loads section-scoped eligibility rules, distribution board snapshot, and `section_policies`).
+1. `supabase/seed/private/clean_start_spring_2027_part_*.sql` (kept out of Git; deletes the old semester data, loads the new data and publishes the routine).
+2. After the new website is deployed: `supabase/migrations/20261218000000_drop_course_eligibility.sql`.

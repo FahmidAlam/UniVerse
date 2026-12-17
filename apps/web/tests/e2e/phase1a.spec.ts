@@ -221,7 +221,7 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 1A E2E & Visual Verificati
     await context.close();
   });
 
-  test("Admin Shell & Dashboard preview honor capability registry, empty eligibility alert, filter reset, and responsive breakpoints", async ({
+  test("Admin Shell & Dashboard preview honor capability registry, empty baseline alert, filter reset, and responsive breakpoints", async ({
     browser,
   }) => {
     const context = await browser.newContext({
@@ -250,8 +250,8 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 1A E2E & Visual Verificati
     await expect(page.getByTestId("dev-preview-banner")).toContainText(
       "Illustrative preview — disconnected from live Supabase & FastAPI backends.",
     );
-    await expect(page.getByTestId("empty-eligibility-warning")).toContainText(
-      "0 configured eligibility records",
+    await expect(page.getByTestId("missing-baseline-warning")).toContainText(
+      "No course assignments yet",
     );
 
     const dashboardText = await page.locator("body").innerText();
@@ -293,15 +293,10 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 1A E2E & Visual Verificati
     await expectNoHorizontalOverflow(page, "Admin Dashboard 390x844");
     await saveScreenshot(page, "10_admin_dashboard_390x844.png", true);
 
-    // Fail-closed Scheduling Workbench verification
+    // Committee Rules
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/admin/scheduling", { waitUntil: "networkidle" });
-    await expect(
-      page.getByRole("heading", { level: 1, name: "Committee Scheduling Workbench" }),
-    ).toBeVisible();
-    await expect(
-      page.getByTestId("workbench-service-unavailable-notice"),
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Committee Rules" })).toBeVisible();
     await saveScreenshot(page, "11_admin_scheduling_locked_1440x900.png", true);
 
     expect(pageErrors).toEqual([]);

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { addAssignment, addCourseAndSection } from "./assignments";
 
 const SPEC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SCREENSHOT_DIR = path.resolve(
@@ -158,7 +159,7 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
     await context.close();
   });
 
-  test("Completes Rooms, Faculty (R7 advisory, zero Permanent chip), Course Eligibility (direct-edit matrix), Settings (3 tabs), and Staged routes across viewports", async ({
+  test("Completes Rooms, Faculty (R7 advisory, zero Permanent chip), Course Assignments (add, edit, remove), Settings (3 tabs), and Staged routes across viewports", async ({
     browser,
   }) => {
     const context = await browser.newContext({
@@ -186,7 +187,7 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
     await page.fill("#room-name", "RAB-302");
     await page.fill("#room-building", "RAB");
     await page.fill("#room-capacity", "120");
-    await page.locator("#room-is-gallery").click();
+    await page.locator("#room-type").selectOption("gallery");
     await page.getByRole("button", { name: "Create Room" }).click();
 
     await expect(
@@ -202,7 +203,7 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
     await page.getByRole("button", { name: /Add Room/i }).click();
     await page.fill("#room-name", "ACL-1");
     await page.fill("#room-capacity", "42");
-    await page.locator("#room-is-lab").click();
+    await page.locator("#room-type").selectOption("cse_lab");
     await page.getByRole("button", { name: "Create Room" }).click();
     await expect(
       page.locator("table").getByText("ACL-1", { exact: true }),
@@ -248,29 +249,22 @@ test.describe("UniVerse Academic Ledger — Sub-Phase 2A E2E & Visual QA", () =>
     await expectNoHorizontalOverflow(page, "Faculty 1440x900");
     await saveScreenshot(page, "04_faculty_1440x900.png");
 
-    // --- 3. COURSE ELIGIBILITY (direct-edit course matrix) ---
-    await page
-      .locator("aside nav")
-      .first()
-      .getByRole("link", { name: "Course Eligibility" })
-      .click();
-    const matrixRow = page
-      .getByTestId("distribution-board-table")
-      .locator("tbody tr")
-      .first();
-    await page.getByTestId("add-matrix-row-button").click();
-    await matrixRow.getByLabel(/^Batch for/).fill("66");
-    await matrixRow.getByLabel(/^Section for/).fill("A");
-    await matrixRow.getByLabel(/^Course code for/).fill("CSE-2101");
-    await matrixRow.getByLabel(/^Teacher for/).selectOption("MHK");
-    await expect(matrixRow).toContainText("Ready to Save");
-    await page.getByTestId("resolve-distribution-button").click();
-    await expect(matrixRow.getByText("Saved", { exact: true })).toBeVisible();
-    await expect(matrixRow.getByLabel(/^Course code for/)).toHaveValue("CSE-2101");
-    await expect(matrixRow.getByLabel(/^Teacher for/)).toHaveValue("MHK");
+    // --- 3. COURSE ASSIGNMENTS (add, edit, remove) ---
+    await addCourseAndSection(page, "CSE-2101", "66", "A");
+    await addAssignment(page, { course: "CSE-2101", batch: "66", section: "A", teacher: "MHK" });
+    const teacher = page.getByLabel("Teacher for CSE-2101 66-A");
+    await expect(teacher).toHaveValue("MHK");
 
-    await expectNoHorizontalOverflow(page, "Eligibility 1440x900");
-    await saveScreenshot(page, "05_eligibility_1440x900.png");
+    await expectNoHorizontalOverflow(page, "Course Assignments 1440x900");
+    await saveScreenshot(page, "05_course_assignments_1440x900.png");
+
+    await teacher.selectOption("");
+    await page.getByRole("button", { name: "Save Assignments" }).click();
+    await expect(page.getByTestId("sticky-dirty-bar")).toHaveCount(0);
+    await expect(page.getByTestId("assignments-summary")).toContainText("Section assignments: 0");
+    await page.getByRole("button", { name: "Remove CSE-2101 66-A" }).click();
+    await page.getByRole("button", { name: "Save Assignments" }).click();
+    await expect(page.getByText("No course assignments yet")).toBeVisible();
 
     // --- 4. TIMETABLE SETTINGS (3 tabs, 7-slot toggle, Jummah lock, weights, sticky dirty + discard modal) ---
     await page

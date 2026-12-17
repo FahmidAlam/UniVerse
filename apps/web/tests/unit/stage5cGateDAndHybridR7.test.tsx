@@ -2,10 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import {
-  getCapabilityById,
-  resolveLiveCapabilityDescriptor,
-} from "@/core/capabilities";
 import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
 import {
   correlateRoutineArchive,
@@ -20,63 +16,12 @@ import {
   findCoTeacherBlockers,
 } from "@/features/routine/services/validationGate";
 import type { RoutineRow } from "@/features/routine/types";
-import { resolveLiveSchedulingGates } from "@/features/scheduling/services/schedulingCapabilities";
 
 vi.mock("@/features/auth/AuthProvider", () => ({
   useAuth: () => ({ isDevPreview: true }),
 }));
 
 describe("Stage 5C Gate D, Hybrid R7, Co-Teachers & Archive Rollback", () => {
-  it("unlocks Gate D and coTeacherStorageLive only when Stage 5C contracts exist", () => {
-    const preStage5c = resolveLiveSchedulingGates({
-      supabaseConfigured: true,
-      isDevPreview: false,
-      readRpcAvailable: true,
-      appendRpcAvailable: true,
-      scopeReadAuthorized: true,
-      revisionRowExists: true,
-      policySnapshotsAvailable: true,
-      validationArtifactPayloadAvailable: true,
-      catalogCoursesAvailable: true,
-      sectionPoliciesAvailable: true,
-      facultyExtendedAvailable: true,
-      roomsExtendedAvailable: true,
-      solverJobsAvailable: false,
-      routineVersionSnapshotAvailable: false,
-      routineTeacherCodesAvailable: false,
-    });
-    expect(preStage5c.gateC.unlocked).toBe(true);
-    expect(preStage5c.gateD.unlocked).toBe(false);
-    expect(preStage5c.catalogs?.coTeacherStorageLive).toBe(false);
-
-    const postStage5c = resolveLiveSchedulingGates({
-      supabaseConfigured: true,
-      isDevPreview: false,
-      readRpcAvailable: true,
-      appendRpcAvailable: true,
-      scopeReadAuthorized: true,
-      revisionRowExists: true,
-      policySnapshotsAvailable: true,
-      validationArtifactPayloadAvailable: true,
-      catalogCoursesAvailable: true,
-      sectionPoliciesAvailable: true,
-      facultyExtendedAvailable: true,
-      roomsExtendedAvailable: true,
-      solverJobsAvailable: true,
-      routineVersionSnapshotAvailable: true,
-      routineTeacherCodesAvailable: true,
-    });
-    expect(postStage5c.gateD.unlocked).toBe(true);
-    expect(postStage5c.catalogs?.coTeacherStorageLive).toBe(true);
-
-    const schedCap = resolveLiveCapabilityDescriptor(
-      getCapabilityById("admin.scheduling")!,
-      postStage5c,
-    );
-    expect(schedCap.status).toBe("live-persisted");
-    expect(schedCap.sidebarBadge).toBeUndefined();
-  });
-
   it("extracts ordered co-teachers, emits teacher_codes on publish, and lifts blockers when storage is live", () => {
     const coRow: RoutineRow = {
       id: "r-1",

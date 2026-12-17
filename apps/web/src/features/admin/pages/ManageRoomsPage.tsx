@@ -36,6 +36,7 @@ import {
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
+import { useOpenFromUrl } from "@/core/hooks/useOpenFromUrl";
 import { useWorkspaceShortcuts } from "@/core/hooks/useWorkspaceShortcuts";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
 import {
@@ -94,7 +95,6 @@ const roomSchema = z.object({
       "Capacity must be between 1 and 500.",
     ),
   is_lab: z.boolean(),
-  is_gallery: z.boolean(),
   is_active: z.boolean(),
   room_pool_role: z.enum([
     "general",
@@ -120,7 +120,6 @@ function toFormValues(room: TimetableRoomRecord | null): RoomFormValues {
       dept: "CSE",
       capacity: "",
       is_lab: false,
-      is_gallery: false,
       is_active: true,
       room_pool_role: "general",
       available_slots: [],
@@ -135,7 +134,6 @@ function toFormValues(room: TimetableRoomRecord | null): RoomFormValues {
     dept: room.dept ?? "",
     capacity: room.capacity !== null ? String(room.capacity) : "",
     is_lab: room.is_lab,
-    is_gallery: room.is_gallery,
     is_active: room.is_active,
     room_pool_role: inferRoomPoolRole(room),
     available_slots: [...(room.available_slots ?? [])],
@@ -144,6 +142,11 @@ function toFormValues(room: TimetableRoomRecord | null): RoomFormValues {
     calendar_pool: room.calendar_pool ?? "all",
   };
 }
+
+/** Another department's lab: the same type, but for lab classes. */
+const OTHER_LAB = "other_lab";
+
+const nameOf = (r: TimetableRoomRecord) => r.name;
 
 export function ManageRoomsPage() {
   const { isDevPreview } = useAuth();
@@ -212,6 +215,7 @@ export function ManageRoomsPage() {
   } = form;
 
   const watchedPoolRole = watch("room_pool_role");
+  const watchedIsLab = watch("is_lab");
   const watchedAvailableSlots = watch("available_slots");
   const watchedBookedSlots = watch("booked_slots");
   const watchedUnavailableDays = watch("unavailable_days");
@@ -242,6 +246,8 @@ export function ManageRoomsPage() {
     }
   };
 
+  useOpenFromUrl(rooms, nameOf, (r) => openInspector(r.id));
+
   useWorkspaceShortcuts({
     searchInputRef,
     onEscape: () => {
@@ -263,7 +269,7 @@ export function ManageRoomsPage() {
         dept: values.dept ?? null,
         capacity: parsedCap,
         is_lab: values.is_lab,
-        is_gallery: values.is_gallery,
+        is_gallery: values.room_pool_role === "gallery",
         is_active: values.is_active,
         room_pool_role: values.room_pool_role as RoomPoolRole,
         available_slots: values.available_slots as SlotMatrixEntry[],
@@ -528,7 +534,11 @@ export function ManageRoomsPage() {
           return <Badge tone="joint">Gallery</Badge>;
         }
         if (role === "other") {
-          return <Badge tone="neutral">Other</Badge>;
+          return (
+            <Badge tone="neutral">
+              {r.is_lab ? "Other Depts Lab" : "Other Departments"}
+            </Badge>
+          );
         }
         return <Badge tone="theory">General</Badge>;
       },
@@ -909,91 +919,45 @@ export function ManageRoomsPage() {
               </datalist>
             </div>
 
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="room-type"
+                  className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  Room Type
+                </label>
+                <RuleBadge rule="RM-01" />
+              </div>
+              <select
+                id="room-type"
+                value={watchedPoolRole === "other" && watchedIsLab ? OTHER_LAB : watchedPoolRole}
+                onChange={(e) => {
+                  const lab = e.target.value === OTHER_LAB;
+                  const role = lab ? "other" : (e.target.value as RoomPoolRole);
+                  setValue("room_pool_role", role, { shouldDirty: true });
+                  setValue("is_lab", lab || role.endsWith("_lab"), { shouldDirty: true });
+                }}
+                className="h-[40px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--accent-brand)]"
+              >
+                {(Object.entries(ROOM_POOL_ROLE_LABELS) as [RoomPoolRole, string][]).map(
+                  ([role, label]) => (
+                    <option key={role} value={role}>
+                      {role === "other" ? `${label}, Classroom` : label}
+                    </option>
+                  ),
+                )}
+                <option value={OTHER_LAB}>{`${ROOM_POOL_ROLE_LABELS.other}, Lab`}</option>
+              </select>
+              {watchedPoolRole === "other" && (
+                <p className="text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                  Used only for classes our teachers take for other departments, and only when those
+                  are switched on in Settings. CSE classes are never placed here.
+                </p>
+              )}
+            </div>
+
             <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5">
-              <label
-                htmlFor="room-is-lab"
-                className="flex cursor-pointer items-center justify-between gap-3 py-3 text-[13px]"
-              >
-                <div>
-                  <div className="font-medium text-[var(--ink-primary)]">
-                    Computing / Hardware Lab
-                  </div>
-                  <div className="text-[11.5px] text-[var(--ink-muted)]">
-                    Reserve exclusively for sessional lab offerings
-                  </div>
-                </div>
-                <Controller
-                  name="is_lab"
-                  control={control}
-                  render={({ field }) => (
-                    <Switch
-                      id="room-is-lab"
-                      checked={field.value}
-                      onCheckedChange={(checked) => {
-                        field.onChange(checked);
-                        if (checked) {
-                          setValue("is_gallery", false, { shouldDirty: true });
-                          if (
-                            watchedPoolRole !== "cse_lab" &&
-                            watchedPoolRole !== "ecl_lab" &&
-                            watchedPoolRole !== "physics_lab"
-                          ) {
-                            setValue("room_pool_role", "cse_lab", {
-                              shouldDirty: true,
-                            });
-                          }
-                        } else if (
-                          watchedPoolRole === "cse_lab" ||
-                          watchedPoolRole === "ecl_lab" ||
-                          watchedPoolRole === "physics_lab"
-                        ) {
-                          setValue("room_pool_role", "general", {
-                            shouldDirty: true,
-                          });
-                        }
-                      }}
-                    />
-                  )}
-                />
-              </label>
-
-              <label
-                htmlFor="room-is-gallery"
-                className="flex cursor-pointer items-center justify-between gap-3 py-3 text-[13px]"
-              >
-                <div>
-                  <div className="font-medium text-[var(--ink-primary)]">
-                    Gallery Classroom
-                  </div>
-                  <div className="text-[11.5px] text-[var(--ink-muted)]">
-                    Large stepped lecture hall for combined theory cohorts
-                  </div>
-                </div>
-                <Controller
-                  name="is_gallery"
-                  control={control}
-                  render={({ field }) => (
-                    <Switch
-                      id="room-is-gallery"
-                      checked={field.value}
-                      onCheckedChange={(checked) => {
-                        field.onChange(checked);
-                        if (checked) {
-                          setValue("is_lab", false, { shouldDirty: true });
-                          setValue("room_pool_role", "gallery", {
-                            shouldDirty: true,
-                          });
-                        } else if (watchedPoolRole === "gallery") {
-                          setValue("room_pool_role", "general", {
-                            shouldDirty: true,
-                          });
-                        }
-                      }}
-                    />
-                  )}
-                />
-              </label>
-
               <label
                 htmlFor="room-is-active"
                 className="flex cursor-pointer items-center justify-between gap-3 py-3 text-[13px]"
@@ -1022,49 +986,6 @@ export function ManageRoomsPage() {
 
             {isExtendedLive ? (
               <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label
-                      htmlFor="room-pool-role"
-                      className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
-                    >
-                      Room Pool Role
-                    </label>
-                    <RuleBadge rule="RM-01" />
-                  </div>
-                  <Controller
-                    name="room_pool_role"
-                    control={control}
-                    render={({ field }) => (
-                      <select
-                        id="room-pool-role"
-                        value={field.value}
-                        onChange={(e) => {
-                          const nextRole = e.target.value as RoomPoolRole;
-                          field.onChange(nextRole);
-                          const isLabRole =
-                            nextRole === "cse_lab" ||
-                            nextRole === "ecl_lab" ||
-                            nextRole === "physics_lab";
-                          setValue("is_lab", isLabRole, { shouldDirty: true });
-                          setValue("is_gallery", nextRole === "gallery", {
-                            shouldDirty: true,
-                          });
-                        }}
-                        className="h-[38px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] focus:border-[var(--accent-brand)]"
-                      >
-                        {(Object.entries(ROOM_POOL_ROLE_LABELS) as [RoomPoolRole, string][]).map(
-                          ([role, label]) => (
-                            <option key={role} value={role}>
-                              {label}
-                            </option>
-                          ),
-                        )}
-                      </select>
-                    )}
-                  />
-                </div>
-
                 <div className="flex flex-col gap-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <label

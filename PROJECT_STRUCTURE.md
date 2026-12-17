@@ -60,7 +60,7 @@ apps/web/
 │   │   ├── hooks/                    # useHorizontalScrollCue.ts, useWorkspaceShortcuts.ts
 │   │   └── utils/                    # breakPolicy.ts, clockTime.ts, courseCode.ts, roomIdentity.ts
 │   ├── features/
-│   │   ├── admin/                    # AdminShell, 10 dashboard/matrix components (incl. DaySlotMatrixPicker, RoomCoverageRing, RoutineDistributionExplorer, ScheduleComparisonCard, ConfiguredInputsPipeline, DashboardCommandHero, DigitPopIn, GovernanceLedgerCard, ThresholdMeter), 12 pages (/admin/dashboard, rooms, faculty, course-eligibility, courses, batches, settings, users, broadcast, resources, profile, stub), 12 services
+│   │   ├── admin/                    # AdminShell, 10 dashboard/matrix components (incl. DaySlotMatrixPicker, RoomCoverageRing, RoutineDistributionExplorer, ScheduleComparisonCard, ConfiguredInputsPipeline, DashboardCommandHero, DigitPopIn, GovernanceLedgerCard, ThresholdMeter), 12 pages (/admin/dashboard, rooms, faculty, course-assignments, courses, batches, settings, users, broadcast, resources, profile, stub), 12 services
 │   │   ├── auth/                     # AuthProvider, oauthCallbackHelpers, PublicAuthLayout, MobileCompanionStrip, LandingPage, LoginPage, ForgotPasswordPage, ResetPasswordPage, AccessRequiredPage
 │   │   ├── onboarding/               # 5-act landing components (AcademicBentoGrid, AcademicLedgerPreview, AnimatedBeam, AnnotatedText, BentoChecklist, ChromaticTextReveal, ConvergenceCanvas, EcosystemTopology, InkPortraitEntry, MagicCard, MetallicHeroButton, NumberTicker, RelationalNodeField, TeamColophon), routineFixtures.ts, teamAttribution.ts, specimenStore.ts
 │   │   ├── routine/                  # Track 1 Operational Console: AdminRoutinePage, TimetableGridPage, AcademicTimetableMatrix, CommitteeDaySheetView (Landscape A4 print), GenerateRoutineTab, UploadRoutineTab, ManagePublishedTab, RoutineArchiveTab (v2a/v2b rollback), DistributionStudioTab, CourseRoomPoolReviewModal, ImportMissingFacultyModal, SolverExecutionConduit, SolverDiagnosticsPanel, RoutineSlotForm, 10 services (timetableEngineService, buildEngineConfig, distributionXlsxBuilder, routineArchiveService, routineService, validationGate, workbookCourseScanner, workbookFacultyScanner, workbookSemesterScanner, generationProfile), stores
@@ -154,7 +154,7 @@ apps/web/
 - `supabase/functions/send-push/` — `index.ts`, `audience.js` (`B+C` split), `webhook_auth.js`, `audience_cases.js`, `audience_probe.ts`, `audience_test.js`, `webhook_auth_test.js`.
 - `supabase/reconciliation/` — Reconstructed baseline (`20261021214512_reconstructed_baseline.sql`, `001`–`005` local test stages), inventory/export helpers, and 8 rollback scripts (`rollback_phase_5b_*` through `rollback_20261215000000_*`).
 - `supabase/tests/` — 4 pgTAP suites (`baseline`, `academic_domain`, `course_distribution_contract`, `course_distribution_authorization`), reconciliation/replay checks, and 4 rollback-safe SQL Editor verification scripts (`phase_5b`, `stage_5a_gate_c`, `stage_5c_gate_d`, `supabase_security_and_parity`).
-- `supabase/seed/` — 8 SQL seed scripts including `reset_and_seed_spring_2027.sql` and `seed_spring_2027_eligibility_and_matrix.sql`.
+- `supabase/seed/` — 9 SQL scripts including `reset_and_seed_spring_2027.sql`, `seed_spring_2027_sections.sql`, `seed_spring_2027_committee_rules.sql` and `cleanup_legacy_teachers_spring_2027.sql`.
 - `supabase/diagnostics.sql` — Read-only JSONB database introspection query.
 
 ---

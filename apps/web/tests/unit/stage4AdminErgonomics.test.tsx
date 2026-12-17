@@ -205,19 +205,18 @@ describe("Stage 4 Admin Shell, 3-Zone Profile, RulerSlider & Active Solver Inter
     expect(container.querySelector('svg[data-active="true"]')).not.toBeNull();
   });
 
-  it("TimetableSettingsPage renders RulerSlider for Teaching Weeks and contains zero filter: blur() in Stage 4 files", async () => {
+  it("TimetableSettingsPage has one table for classes per week and contains zero filter: blur() in Stage 4 files", async () => {
     const defaultSettings = settingsService.getDefaultSettings();
     vi.spyOn(settingsService, "fetchTimetableSettings").mockResolvedValue(defaultSettings);
     renderWithAdminProviders(<TimetableSettingsPage />, "/admin/timetable/settings?preview=admin");
 
-    const weeksInput = (await screen.findByRole("spinbutton", {
-      name: /Teaching Weeks \(1–52\) numeric input/i,
-    })) as HTMLInputElement;
-    expect(weeksInput.value).toBe(String(defaultSettings.weeks_in_term));
-    fireEvent.change(weeksInput, { target: { value: "16" } });
-    expect(
-      screen.getByRole("slider", { name: /Teaching Weeks \(1–52\)/i }).getAttribute("aria-valuenow"),
-    ).toBe("16");
+    const threeCredits = (await screen.findByLabelText(
+      "Theory, 3 credits: classes per week",
+    )) as HTMLSelectElement;
+    expect(threeCredits.value).toBe("2");
+    fireEvent.change(threeCredits, { target: { value: "3" } });
+    expect(threeCredits.value).toBe("3");
+    expect(screen.queryByText(/Teaching Weeks/i)).toBeNull();
 
     const files = [
       path.resolve(__dirname, "../../src/features/admin/AdminShell.tsx"),

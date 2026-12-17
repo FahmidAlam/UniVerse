@@ -57,6 +57,7 @@ def _make_policy_config(
     friday_no_p4: bool = True,
     allow_online_periods: bool = False,
     online_periods: list[int] | None = None,
+    classes_per_week: dict | None = None,
 ) -> dict:
     snap = domain.CommitteePolicySnapshot().to_dict()
     if policy_overrides:
@@ -77,11 +78,11 @@ def _make_policy_config(
         "settings": {
             "semester_label": "Fall 2026",
             "periods": periods or PERIODS_6_WITH_BREAK,
-            "weeks_in_term": 14,
             "friday_no_p4": friday_no_p4,
             "online_periods": online_periods if online_periods is not None else [8],
             "allow_online_periods": allow_online_periods,
             "weights": {"different_days": 8, "compactness": 3, "spread": 2, "late_slot": 1},
+            **({"classes_per_week": classes_per_week} if classes_per_week else {}),
         },
     }
 
@@ -90,10 +91,6 @@ def _solve_policy(rows: list[dict], raw_cfg: dict, time_limit_s: float = 10.0) -
     cfg = solver.load_config(override=raw_cfg)
     ds = ingest.ingest_bytes(
         build_workbook(rows),
-        weeks_in_term=cfg["weeks_in_term"],
-        fixed_sessions_per_week=cfg.get("fixed_sessions_per_week"),
-        committee_policy=cfg.get("committee_policy"),
-        courses_catalog=cfg.get("courses_catalog"),
     )
     res = solver.solve(ds, cfg, time_limit_s=time_limit_s, return_outcomes=True)
     return ds, cfg, res
@@ -110,11 +107,11 @@ def test_r1_r2_independent_weekends_override_joint_and_batch_fairness():
     # Batch 60 has A (override Saturday+Sunday), B+C joint, and D.
     # T1 has off_days Friday+Saturday; T2 has off_days Sunday+Monday.
     rows = [
-        make_row(batch="60", section="A", code="CSE-1101", teacher="T1", classes=28),
-        make_row(batch="60", section="B+C", code="CSE-1103", teacher="T2", classes=28),
-        make_row(batch="60", section="B", code="CSE-1105", teacher="T1", classes=28),
-        make_row(batch="60", section="C", code="CSE-1107", teacher="T1", classes=28),
-        make_row(batch="60", section="D", code="CSE-1109", teacher="T2", classes=28),
+        make_row(batch="60", section="A", code="CSE-1101", teacher="T1"),
+        make_row(batch="60", section="B+C", code="CSE-1103", teacher="T2"),
+        make_row(batch="60", section="B", code="CSE-1105", teacher="T1"),
+        make_row(batch="60", section="C", code="CSE-1107", teacher="T1"),
+        make_row(batch="60", section="D", code="CSE-1109", teacher="T2"),
     ]
     raw = _make_policy_config(
         teachers=[
@@ -168,7 +165,7 @@ def test_r3_forbids_two_slot_internal_gap_while_allowing_one_slot_and_break():
     # Force section 66-A on Sunday only (override Mon..Sat? No, only 2 classes forced on Sunday via teacher avail)
     # T1 guest only available Sunday P1 and P5 (leaving P2, P3, P4 between them = 3 empty slots!) -> INFEASIBLE
     rows_gap3 = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=28, credit=3.0),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", credit=3.0),
     ]
     raw_gap3 = _make_policy_config(
         periods=PERIODS_6_WITH_BREAK,
@@ -187,8 +184,8 @@ def test_r3_forbids_two_slot_internal_gap_while_allowing_one_slot_and_break():
     )
     # T1 has 2 sessions of CSE-1101 (3.0cr theory -> must be on different days anyway, wait -> test with 2 separate 1-session courses on Sunday!)
     rows_two_courses = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=14, credit=3.0),
-        make_row(batch="66", section="A", code="CSE-1103", teacher="T2", classes=14, credit=3.0),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", credit=2.0),
+        make_row(batch="66", section="A", code="CSE-1103", teacher="T2", credit=2.0),
     ]
     raw_bad_gap = _make_policy_config(
         periods=PERIODS_6_WITH_BREAK,
@@ -231,8 +228,8 @@ def test_r3_forbids_two_slot_internal_gap_while_allowing_one_slot_and_break():
 
 def test_r4_r5_external_blocks_and_guest_whitelist_enforced():
     rows = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="PERM1", classes=28, credit=3.0),
-        make_row(batch="66", section="A", code="PHY-1101", teacher="GUEST1", classes=28, credit=3.0),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="PERM1", credit=3.0),
+        make_row(batch="66", section="A", code="PHY-1101", teacher="GUEST1", credit=3.0),
     ]
     # Guest with empty available_slots -> INPUT_ERROR (R5), never unrestricted
     raw_missing_guest = _make_policy_config(
@@ -278,15 +275,15 @@ def test_r4_r5_external_blocks_and_guest_whitelist_enforced():
     assert guest_slots == {("Tuesday", 2), ("Wednesday", 3)}
 
 
-# ── R6 (D4) & R7 (D3): Adjunct Distinct-Course Span & Permanent Off-Days ────
+# ── R6 (D4) & R7 (D3): Adjunct Section Assignments & Permanent Off-Days ────
 
-def test_r6_r7_adjunct_distinct_course_dedup_and_permanent_offdays():
-    # ADJ1 teaches CSE-3101 in BOTH 60-A and 60-B (=1 distinct course) + CSE-3103 in 60-A (=2 distinct courses -> <= 2 days)
+def test_r6_r7_adjunct_section_assignments_and_permanent_offdays():
+    # ADJ1 teaches CSE-3101 in BOTH 60-A and 60-B and CSE-3103 in 60-A: 3 section assignments, so the 3-4 day band
     rows = [
-        make_row(batch="60", section="A", code="CSE-3101", teacher="ADJ1", classes=28, credit=3.0),
-        make_row(batch="60", section="B", code="CSE-3101", teacher="ADJ1", classes=28, credit=3.0),
-        make_row(batch="60", section="A", code="CSE-3103", teacher="ADJ1", classes=28, credit=3.0),
-        make_row(batch="60", section="B", code="CSE-3105", teacher="PERM1", classes=14, credit=3.0),
+        make_row(batch="60", section="A", code="CSE-3101", teacher="ADJ1", credit=3.0),
+        make_row(batch="60", section="B", code="CSE-3101", teacher="ADJ1", credit=3.0),
+        make_row(batch="60", section="A", code="CSE-3103", teacher="ADJ1", credit=3.0),
+        make_row(batch="60", section="B", code="CSE-3105", teacher="PERM1", credit=2.0),
     ]
     # First verify PERM1 with 3 off-days WITHOUT allow_three_off_days -> INPUT_ERROR (R7)
     raw_bad_r7 = _make_policy_config(
@@ -311,10 +308,10 @@ def test_r6_r7_adjunct_distinct_course_dedup_and_permanent_offdays():
     assert res_ok["validation"]["ok"] is True
 
     adj_days = {r["day"] for r in res_ok["rows"] if r["teacher_code"] == "ADJ1"}
-    assert len(adj_days) <= 2
+    assert 3 <= len(adj_days) <= 4
     r6_stats = res_ok["validation"]["soft_metrics"]["r6_adjunct_workload"]
     assert r6_stats[0]["teacher"] == "ADJ1"
-    assert r6_stats[0]["distinct_course_count"] == 2
+    assert r6_stats[0]["section_assignment_count"] == 3
     assert r6_stats[0]["in_band"] is True
 
     perm_days = {r["day"] for r in res_ok["rows"] if r["teacher_code"] == "PERM1"}
@@ -327,9 +324,9 @@ def test_r6_r7_adjunct_distinct_course_dedup_and_permanent_offdays():
 def test_r8_r9_preferences_and_sust_compactness():
     # SUST1 teaches 2 single-session courses on Sunday (forced by off_days Mon..Sat except Sunday? Use guest or off_days)
     rows = [
-        make_row(batch="66", section="A", code="MAT-1101", teacher="SUST1", classes=14, credit=3.0),
-        make_row(batch="66", section="B", code="MAT-1103", teacher="SUST1", classes=14, credit=3.0),
-        make_row(batch="66", section="C", code="CSE-1101", teacher="PERM1", classes=28, credit=3.0),
+        make_row(batch="66", section="A", code="MAT-1101", teacher="SUST1", credit=2.0),
+        make_row(batch="66", section="B", code="MAT-1103", teacher="SUST1", credit=2.0),
+        make_row(batch="66", section="C", code="CSE-1101", teacher="PERM1", credit=3.0),
     ]
     # Check R9 hard gap <= 2: place SUST1 at P1 and P5 on Sunday (3 internal empty slots P2,P3,P4) -> INFEASIBLE
     raw_sust_bad = _make_policy_config(
@@ -387,9 +384,9 @@ def test_r8_r9_preferences_and_sust_compactness():
 
 def test_r10_r11_ecl_and_physics_lab_exclusive_windows():
     rows = [
-        make_row(batch="66", section="A", code="EEE-2102", teacher="T1", classes=28, credit=1.5, dept="EEE"),
-        make_row(batch="66", section="A", code="PHY-1104", teacher="T2", classes=28, credit=1.5, dept="PHY"),
-        make_row(batch="66", section="A", code="PHY-1101", teacher="T2", classes=14, credit=3.0, dept="PHY"),
+        make_row(batch="66", section="A", code="EEE-2102", teacher="T1", credit=1.5, dept="EEE"),
+        make_row(batch="66", section="A", code="PHY-1104", teacher="T2", credit=1.5, dept="PHY"),
+        make_row(batch="66", section="A", code="PHY-1101", teacher="T2", credit=3.0, dept="PHY"),
     ]
     raw = _make_policy_config(
         rooms=[
@@ -460,7 +457,7 @@ def test_r12_d5_sessional_break_crossing_gate_and_same_lab_pair():
     # - When allow_sessional_across_break=False: P3+P4 CANNOT be paired, and day_sum <= 1+day_pair forbids 2 on Sunday -> INFEASIBLE!
     # - When allow_sessional_across_break=True: P3+P4 pairs cleanly in the SAME lab room + Monday P1 -> OPTIMAL!
     rows = [
-        make_row(batch="66", section="A", code="CSE-2202", teacher="T1", classes=28, credit=2.0),  # 28 classes disagrees with 2.0cr (expects 3/wk)
+        make_row(batch="66", section="A", code="CSE-2202", teacher="T1", credit=2.0),
     ]
     guest_t1 = {
         "acronym": "T1",
@@ -477,8 +474,7 @@ def test_r12_d5_sessional_break_crossing_gate_and_same_lab_pair():
         teachers=[guest_t1],
         policy_overrides={"allow_sessional_across_break": False},
     )
-    ds_dis, _, res_dis = _solve_policy(rows, raw_disabled)
-    assert any("CRS-01" in w for w in ds_dis["warnings"])
+    _, _, res_dis = _solve_policy(rows, raw_disabled)
     assert res_dis["outcome"] == "INFEASIBLE"
 
     raw_enabled = _make_policy_config(
@@ -499,11 +495,10 @@ def test_r12_d5_sessional_break_crossing_gate_and_same_lab_pair():
 
 # ── R13 (D2): CSE Low-Credit Consecutive Same-Room Block & 3-Cr Spread ──────
 
-@pytest.mark.parametrize("credit", [1.0, 1.5, 2.0])
-def test_r13_d2_low_credit_cse_theory_consecutive_same_day_same_room(credit: float):
+def test_r13_d2_low_credit_cse_theory_consecutive_same_day_same_room():
     rows = [
-        make_row(batch="66", section="A", code="CSE-1201", teacher="T1", classes=28, credit=credit),
-        make_row(batch="66", section="A", code="CSE-3101", teacher="T2", classes=28, credit=3.0),
+        make_row(batch="66", section="A", code="CSE-1201", teacher="T1", credit=2.0),
+        make_row(batch="66", section="A", code="CSE-3101", teacher="T2", credit=3.0),
     ]
     raw = _make_policy_config(
         periods=PERIODS_6_WITH_BREAK,
@@ -511,6 +506,7 @@ def test_r13_d2_low_credit_cse_theory_consecutive_same_day_same_room(credit: flo
             {"acronym": "T1", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]},
             {"acronym": "T2", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]},
         ],
+        classes_per_week={"theory": {"3": 2, "2": 2}, "lab": {"2": 3, "1.5": 2, "1": 1}},
     )
     _, _, res = _solve_policy(rows, raw)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -531,8 +527,8 @@ def test_r13_d2_low_credit_cse_theory_consecutive_same_day_same_room(credit: flo
 
 # ── R14 & R15: Non-Digit Classroom, Active Pool, 6/7-Slot & Friday Jummah ───
 
-def test_r14_r15_non_digit_room_6_vs_7_slots_and_friday_jummah():
-    rows = [make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=28, credit=3.0)]
+def test_r14_r15_non_digit_room_and_friday_jummah():
+    rows = [make_row(batch="66", section="A", code="CSE-1101", teacher="T1", credit=3.0)]
     raw = _make_policy_config(
         rooms=[
             {"name": "Seminar Hall", "is_lab": False, "is_gallery": False, "room_pool_role": "general", "is_active": True},
@@ -544,7 +540,6 @@ def test_r14_r15_non_digit_room_6_vs_7_slots_and_friday_jummah():
         ],
         policy_overrides={
             "active_room_pool": ["Seminar Hall"],
-            "daily_slot_count": 6,  # trims P7 from PERIODS_7_WITH_BREAK
             "friday_no_p4": True,
         },
     )
@@ -553,7 +548,6 @@ def test_r14_r15_non_digit_room_6_vs_7_slots_and_friday_jummah():
     assert res["validation"]["ok"] is True
     assert cfg["theory_rooms"] == ["Seminar Hall"]
     assert all(r["room"] == "Seminar Hall" for r in res["rows"])
-    assert all(r["period"] <= 6 for r in res["rows"])
     assert not any(r["day"] == "Friday" and r["period"] == 4 for r in res["rows"])
 
 
@@ -562,9 +556,10 @@ def test_r14_r15_non_digit_room_6_vs_7_slots_and_friday_jummah():
 def test_d6_outcomes_infeasible_timeout_and_no_silent_relaxation():
     # 1. Proven INFEASIBLE without suggesting lab_adjacency relaxation
     rows_inf = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=28, credit=2.0),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", credit=2.0),
     ]
     raw_inf = _make_policy_config(
+        classes_per_week={"theory": {"3": 2, "2": 2}, "lab": {"2": 3, "1.5": 2, "1": 1}},
         periods=PERIODS_6_WITH_BREAK,
         teachers=[
             {
@@ -586,7 +581,7 @@ def test_d6_outcomes_infeasible_timeout_and_no_silent_relaxation():
 
     # 2. TIME_LIMIT_EXHAUSTED on a dense multi-batch model with a 1ms budget
     dense_rows = [
-        make_row(batch=str(60 + b), section=s, code=f"CSE-{1101 + 2*c}", teacher=f"T{(b*3+c)%5}", classes=28, credit=3.0)
+        make_row(batch=str(60 + b), section=s, code=f"CSE-{1101 + 2*c}", teacher=f"T{(b*3+c)%5}", credit=3.0)
         for b in range(4)
         for s in ("A", "B", "C")
         for c in range(3)
@@ -607,10 +602,10 @@ def test_d6_outcomes_infeasible_timeout_and_no_silent_relaxation():
 
 def test_integration_a_weekends_guest_r13_block_and_r3_compactness():
     rows = [
-        make_row(batch="66", section="A", code="CSE-1201", teacher="T1", classes=28, credit=1.5),
-        make_row(batch="66", section="A", code="ENG-1101", teacher="GUEST_ENG", classes=28, credit=3.0),
-        make_row(batch="66", section="B", code="CSE-1201", teacher="T1", classes=28, credit=1.5),
-        make_row(batch="66", section="B", code="ENG-1101", teacher="GUEST_ENG", classes=28, credit=3.0),
+        make_row(batch="66", section="A", code="CSE-1201", teacher="T1", credit=1.5),
+        make_row(batch="66", section="A", code="ENG-1101", teacher="GUEST_ENG", credit=3.0),
+        make_row(batch="66", section="B", code="CSE-1201", teacher="T1", credit=1.5),
+        make_row(batch="66", section="B", code="ENG-1101", teacher="GUEST_ENG", credit=3.0),
     ]
     raw = _make_policy_config(
         periods=PERIODS_6_WITH_BREAK,
@@ -636,10 +631,10 @@ def test_integration_a_weekends_guest_r13_block_and_r3_compactness():
 
 def test_integration_b_ecl_physics_2cr_sessionals_and_sust_on_7_slots():
     rows = [
-        make_row(batch="65", section="A", code="EEE-2102", teacher="T1", classes=28, credit=1.5, dept="EEE"),
-        make_row(batch="65", section="A", code="PHY-1104", teacher="T2", classes=28, credit=1.5, dept="PHY"),
-        make_row(batch="65", section="A", code="CSE-2202", teacher="T1", classes=42, credit=2.0, dept="CSE"),
-        make_row(batch="65", section="A", code="MAT-1101", teacher="SUST1", classes=28, credit=3.0, dept="MAT"),
+        make_row(batch="65", section="A", code="EEE-2102", teacher="T1", credit=1.5, dept="EEE"),
+        make_row(batch="65", section="A", code="PHY-1104", teacher="T2", credit=1.5, dept="PHY"),
+        make_row(batch="65", section="A", code="CSE-2202", teacher="T1", credit=2.0, dept="CSE"),
+        make_row(batch="65", section="A", code="MAT-1101", teacher="SUST1", credit=3.0, dept="MAT"),
     ]
     raw = _make_policy_config(
         periods=PERIODS_7_WITH_BREAK,
@@ -705,7 +700,7 @@ def test_fastapi_generate_returns_structured_d6_outcomes_under_enforced_auth(mon
     try:
         client = TestClient(main.app)
         xlsx = build_workbook([
-            make_row(batch="66", section="A", code="CSE-1201", teacher="G1", classes=28, credit=1.5),
+            make_row(batch="66", section="A", code="CSE-1201", teacher="G1", credit=2.0),
         ])
 
         # Unauthenticated rejected -> 401

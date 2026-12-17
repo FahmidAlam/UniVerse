@@ -93,7 +93,7 @@ function wrap(ui: React.ReactElement) {
   );
 }
 
-describe("Schedule Non-Numeric & Retake Cohorts Toggle", () => {
+describe("Classes for other departments switch", () => {
   it("detects missing schedule_external_cohorts column errors for safe DB schema fallback", () => {
     expect(
       settingsService.isMissingScheduleExternalCohortsColumnError({
@@ -131,7 +131,6 @@ describe("Schedule Non-Numeric & Retake Cohorts Toggle", () => {
     const assembledOn = assembleEngineConfigFromRecords({
       rooms: [],
       faculty: [],
-      eligibility: [],
       settings: loaded,
       hasSettings: true,
     });
@@ -142,7 +141,6 @@ describe("Schedule Non-Numeric & Retake Cohorts Toggle", () => {
     const assembledOff = assembleEngineConfigFromRecords({
       rooms: [],
       faculty: [],
-      eligibility: [],
       settings: { ...loaded, schedule_external_cohorts: false },
       hasSettings: true,
     });
@@ -150,62 +148,33 @@ describe("Schedule Non-Numeric & Retake Cohorts Toggle", () => {
     expect(assembledOff.config.settings.schedule_external_cohorts).toBe(false);
   });
 
-  it("renders plain-English toggle in TimetableSettingsPage distinct from External Service Course Handling", async () => {
+  it("leaves them out by default, and is the only such control in Settings", async () => {
     wrap(<TimetableSettingsPage />);
 
     const rulesTab = await screen.findByRole("tab", { name: /Rules|Blocks/i });
     fireEvent.click(rulesTab);
 
     expect(
-      await screen.findByText("Schedule Non-Numeric & Retake Cohorts"),
+      await screen.findByRole("heading", { name: "Classes for Other Departments" }),
     ).toBeTruthy();
+    expect(screen.getByText("Leave Them Out (Default)")).toBeTruthy();
+    expect(screen.getByText("Schedule in Their Own Rooms")).toBeTruthy();
+    expect(screen.getByText(/never in CSE rooms/i)).toBeTruthy();
     expect(
-      screen.getByText(/non-numeric or Retake groups taught by CSE faculty/i),
-    ).toBeTruthy();
-    expect(screen.getByText("Only Mark Teacher Busy (Default)")).toBeTruthy();
-    expect(screen.getByText("Schedule Classes & Rooms")).toBeTruthy();
-    expect(screen.getByText("External Service Course Handling")).toBeTruthy();
+      screen.getByTestId("schedule-external-cohorts-status-badge").textContent,
+    ).toBe("Left out");
+    // The old control for the same thing changed nothing, so it is gone.
+    expect(screen.queryByText("External Service Course Handling")).toBeNull();
 
-    const busyBtn = screen.getByTestId("external-cohorts-busy-only-btn");
+    const leaveOutBtn = screen.getByTestId("external-cohorts-leave-out-btn");
     const scheduleBtn = screen.getByTestId("external-cohorts-schedule-btn");
-    expect(busyBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(leaveOutBtn.getAttribute("aria-pressed")).toBe("true");
     expect(scheduleBtn.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(scheduleBtn);
     await waitFor(() => {
       expect(scheduleBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(busyBtn.getAttribute("aria-pressed")).toBe("false");
-    });
-  });
-
-  it("pre-fills GenerateRoutineTab from saved setting and allows run-time toggling", async () => {
-    const defaults = settingsService.getDefaultSettings();
-    await settingsService.saveTimetableSettings(
-      { ...defaults, schedule_external_cohorts: true },
-      true,
-    );
-
-    wrap(<GenerateRoutineTab onInspectInGrid={vi.fn()} />);
-
-    const scheduleBtn = await screen.findByTestId(
-      "generate-external-cohorts-schedule-btn",
-    );
-    const busyBtn = screen.getByTestId("generate-external-cohorts-busy-only-btn");
-
-    await waitFor(() => {
-      expect(scheduleBtn.getAttribute("aria-pressed")).toBe("true");
-    });
-    expect(busyBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(
-      screen.queryByTestId("generate-external-cohorts-override-badge"),
-    ).toBeNull();
-
-    fireEvent.click(busyBtn);
-    await waitFor(() => {
-      expect(busyBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(
-        screen.getByTestId("generate-external-cohorts-override-badge"),
-      ).toBeTruthy();
+      expect(leaveOutBtn.getAttribute("aria-pressed")).toBe("false");
     });
   });
 });

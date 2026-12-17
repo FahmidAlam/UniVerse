@@ -3,6 +3,7 @@ import { ClockTime } from "@/core/utils/clockTime";
 import {
   fetchRoutines,
   replaceDevPreviewRoutines,
+  teacherCodesOf,
 } from "@/features/routine/services/routineService";
 import {
   assessBaselineConfigForPublish,
@@ -19,6 +20,7 @@ import type {
   EngineValidation,
   ParsedRenderedWorkbookResponse,
   PublishPipelineResult,
+  ReadinessReport,
   ResolvedFacultyOffDay,
   RetryAuditParams,
   RoutineRow,
@@ -28,14 +30,12 @@ import type {
   SolverSoftMetrics,
   UploadValidationPolicy,
 } from "@/features/routine/types";
-import {
-  isStaleRevisionError,
-  StaleRevisionError,
-} from "@/features/scheduling/services/courseDistributionService";
 import { getEngineBaseUrl } from "@/services/engineHealth";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 const ENGINE_REQUEST_TIMEOUT_MS = 90_000;
+/** The Ready check reads the workbook, and the free server may first have to wake up. */
+const READY_CHECK_TIMEOUT_MS = 180_000;
 export const MAX_WORKBOOK_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const DEFAULT_SOLVE_TIME_LIMIT_S = 180;
 export const UI_DEFAULT_SOLVE_TIME_LIMIT_S = 600;
@@ -90,6 +90,8 @@ export class EngineJobError extends Error {
   readonly status?: number;
   readonly retryAfterSeconds?: number;
   readonly diagnostics?: SolverOutcomeDiagnostics;
+  /** The finished steps are saved on the server and can be continued. */
+  readonly canResume: boolean;
 
   constructor(
     kind: EngineErrorKind,
@@ -97,6 +99,7 @@ export class EngineJobError extends Error {
     status?: number,
     retryAfterSeconds?: number,
     diagnostics?: SolverOutcomeDiagnostics,
+    canResume = false,
   ) {
     super(message);
     this.name = "EngineJobError";
@@ -104,6 +107,7 @@ export class EngineJobError extends Error {
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
     this.diagnostics = diagnostics;
+    this.canResume = canResume;
   }
 }
 
@@ -134,6 +138,7 @@ const SolverConflictSchema = z
 
 const EngineSubmitSchema = z.object({
   job_id: z.string().min(1),
+  survives_restart: z.boolean().optional(),
 });
 
 const SolverProgressDetailSchema = z
@@ -168,6 +173,37 @@ const EngineStatusSchema = z.object({
   validation: z.record(z.string(), z.unknown()).optional().nullable(),
   source_contract: z.record(z.string(), z.unknown()).optional().nullable(),
   error: z.string().optional().nullable(),
+  resume_count: z.number().optional(),
+  can_resume: z.boolean().optional(),
+});
+
+const ReadinessItemSchema = SolverConflictSchema;
+
+const ReadinessReportSchema = z.object({
+  ready: z.boolean(),
+  blockers: z.array(ReadinessItemSchema),
+  warnings: z.array(ReadinessItemSchema),
+  notes: z.array(ReadinessItemSchema),
+  capacity: z.array(
+    z.object({
+      kind: z.string(),
+      label: z.string(),
+      needed: z.number(),
+      available: z.number(),
+      spare: z.number(),
+      by_calendar: z
+        .object({ bi: z.number(), tri: z.number(), other: z.number() })
+        .optional(),
+      rooms: z.array(z.object({ name: z.string(), slots: z.number() })),
+      may_use_labs: z.number().default(0),
+    }),
+  ),
+  totals: z.object({
+    courses: z.number(),
+    classes: z.number(),
+    teachers: z.number(),
+    other_department_classes: z.number().optional(),
+  }),
 });
 
 const EngineRowSchema = z
@@ -367,7 +403,6 @@ export async function buildDevPreviewParsedWorkbook(
         check_settings_blocked_periods: false,
         check_teacher_off_days: false,
         check_room_and_lab_rules: false,
-        check_course_eligibility: false,
       },
       details: {},
     },
@@ -502,7 +537,7 @@ async function fetchWithTimeout(
         externalSignal?.aborted ? "network" : "timeout",
         externalSignal?.aborted
           ? "Generation polling cancelled."
-          : "Timetable engine request timed out after 90 seconds.",
+          : `Timetable engine request timed out after ${Math.round(timeoutMs / 1000)} seconds.`,
       );
     }
     throw new EngineJobError("network", formatEngineNetworkError(err));
@@ -557,25 +592,18 @@ export async function submitGenerationJob({
   file,
   configJson,
   timeLimitS = DEFAULT_SOLVE_TIME_LIMIT_S,
-  sourceContractJson,
-  schedulingScopeId,
-  revisionId,
-  revisionVersion,
-  policySnapshotId,
   semesterLabel,
+  inputFingerprint,
   signal,
 }: {
   file: Blob | File;
   configJson: string;
   timeLimitS?: number;
-  sourceContractJson?: string;
-  schedulingScopeId?: string | null;
-  revisionId?: string | null;
-  revisionVersion?: number | null;
-  policySnapshotId?: string | null;
+  /** Lets Resume notice that the distribution or settings changed since. */
+  inputFingerprint?: string | null;
   semesterLabel?: string | null;
   signal?: AbortSignal;
-}): Promise<{ job_id: string }> {
+}): Promise<{ job_id: string; survives_restart?: boolean }> {
   const baseUrl = getEngineBaseUrl();
   const form = new FormData();
   const filename =
@@ -583,23 +611,11 @@ export async function submitGenerationJob({
   form.append("file", file, filename);
   form.append("config", configJson);
   form.append("time_limit_s", String(timeLimitS));
-  if (sourceContractJson) {
-    form.append("source_contract", sourceContractJson);
-  }
-  if (schedulingScopeId) {
-    form.append("scheduling_scope_id", schedulingScopeId);
-  }
-  if (revisionId) {
-    form.append("revision_id", revisionId);
-  }
-  if (revisionVersion != null) {
-    form.append("revision_version", String(revisionVersion));
-  }
-  if (policySnapshotId) {
-    form.append("policy_snapshot_id", policySnapshotId);
-  }
   if (semesterLabel && semesterLabel.trim()) {
     form.append("semester_label", semesterLabel.trim());
+  }
+  if (inputFingerprint) {
+    form.append("input_fingerprint", inputFingerprint);
   }
 
   const authHeaders = await getEngineAuthHeaders();
@@ -637,6 +653,100 @@ export async function submitGenerationJob({
   }
 
   return parsed.data;
+}
+
+/** The Ready check: the solver's own input checks, without solving. */
+export async function checkReadiness({
+  file,
+  configJson,
+  signal,
+}: {
+  file: File;
+  configJson: string;
+  signal?: AbortSignal;
+}): Promise<ReadinessReport> {
+  const form = new FormData();
+  form.append("file", file, file.name || "distribution.xlsx");
+  form.append("config", configJson);
+  const authHeaders = await getEngineAuthHeaders();
+  const res = await fetchWithTimeout(
+    `${getEngineBaseUrl()}/api/timetable/check`,
+    {
+      method: "POST",
+      ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}),
+      body: form,
+    },
+    signal,
+    READY_CHECK_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    const detail = await readErrorDetail(res);
+    throw new EngineJobError(
+      res.status === 401 || res.status === 403
+        ? "auth"
+        : res.status === 429
+          ? "rate-limited"
+          : "http",
+      res.status === 404
+        ? "The engine is older than this page and has no Ready check yet."
+        : detail,
+      res.status,
+    );
+  }
+  const parsed = ReadinessReportSchema.safeParse(await res.json());
+  if (!parsed.success) {
+    throw new EngineJobError("http", "The engine sent an unreadable Ready check.");
+  }
+  return parsed.data as ReadinessReport;
+}
+
+/** Continues a stopped routine from its last finished step, or from the beginning. */
+export async function resumeJob(
+  jobId: string,
+  {
+    startOver = false,
+    inputFingerprint,
+    signal,
+  }: {
+    startOver?: boolean;
+    inputFingerprint?: string | null;
+    signal?: AbortSignal;
+  } = {},
+): Promise<void> {
+  const params = new URLSearchParams();
+  if (startOver) params.set("start_over", "true");
+  if (inputFingerprint) params.set("input_fingerprint", inputFingerprint);
+  const query = params.toString();
+  const res = await fetchWithTimeout(
+    `${getEngineBaseUrl()}/api/timetable/jobs/${encodeURIComponent(jobId)}/resume${query ? `?${query}` : ""}`,
+    { method: "POST", headers: await getEngineAuthHeaders() },
+    signal,
+  );
+  if (!res.ok) {
+    throw new EngineJobError(
+      res.status === 401 || res.status === 403 ? "auth" : "http",
+      await readErrorDetail(res),
+      res.status,
+    );
+  }
+}
+
+/** Short hash of everything a routine is built from. Null where the browser has no crypto. */
+export async function fingerprintInput(
+  ...parts: ReadonlyArray<string | Uint8Array>
+): Promise<string | null> {
+  if (typeof crypto === "undefined" || !crypto.subtle) return null;
+  const encoder = new TextEncoder();
+  const digests = await Promise.all(
+    parts.map((part) =>
+      crypto.subtle.digest(
+        "SHA-256",
+        new Uint8Array(typeof part === "string" ? encoder.encode(part) : part),
+      ),
+    ),
+  );
+  const all = await crypto.subtle.digest("SHA-256", await new Blob(digests).arrayBuffer());
+  return Array.from(new Uint8Array(all), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export async function pollJobStatus(
@@ -806,6 +916,53 @@ export async function downloadJobWorkbook(
   return await res.blob();
 }
 
+/**
+ * The Excel file of the routine as it is now: appointed teachers, Special courses,
+ * moved classes and new slot times included. Nothing is solved or saved.
+ */
+export async function exportRoutineWorkbook(
+  rows: readonly RoutineRow[],
+  configJson: string,
+  periods: readonly { idx: number; start: string; end: string }[],
+): Promise<Blob> {
+  const active = rows.filter((r) => r.is_active !== false);
+  const offGrid: string[] = [];
+  const classes = active.map((r) => {
+    const period = periods.find(
+      (p) =>
+        ClockTime.toHm(p.start) === ClockTime.toHm(r.time_start) &&
+        ClockTime.toHm(p.end) === ClockTime.toHm(r.time_end),
+    );
+    if (!period) {
+      offGrid.push(`${r.subject_code} ${r.batch}-${r.section}, ${r.day} ${ClockTime.toHm(r.time_start)}`);
+    }
+    return {
+      batch: r.batch,
+      section: r.section,
+      day: r.day,
+      period: period?.idx ?? 0,
+      subject_code: r.subject_code,
+      teacher_code: r.teacher_code,
+      teacher_codes: teacherCodesOf(r),
+      room: r.room,
+    };
+  });
+  if (active.length === 0) throw new Error("The routine has no classes.");
+  if (offGrid.length > 0) {
+    throw new Error(
+      `${offGrid.length} ${offGrid.length === 1 ? "class has" : "classes have"} a time that is not a slot in Settings: ${offGrid.slice(0, 3).join("; ")}${offGrid.length > 3 ? " …" : ""}. Move them to a slot first.`,
+    );
+  }
+  const authHeaders = await getEngineAuthHeaders();
+  const res = await fetchWithTimeout(`${getEngineBaseUrl()}/api/timetable/export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders },
+    body: JSON.stringify({ rows: classes, config: JSON.parse(configJson) as unknown }),
+  });
+  if (!res.ok) throw new Error(await readErrorDetail(res));
+  return res.blob();
+}
+
 export function triggerBrowserDownload(data: Blob | string, filename: string): void {
   const blob =
     typeof data === "string"
@@ -840,20 +997,14 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export async function fetchRecentSolverJobs({
-  revisionId,
-  schedulingScopeId,
   limit = 10,
   signal,
 }: {
-  revisionId?: string | null;
-  schedulingScopeId?: string | null;
   limit?: number;
   signal?: AbortSignal;
 } = {}): Promise<DurableSolverJobSummary[]> {
   const baseUrl = getEngineBaseUrl();
   const params = new URLSearchParams({ limit: String(limit) });
-  if (revisionId) params.set("revision_id", revisionId);
-  if (schedulingScopeId) params.set("scheduling_scope_id", schedulingScopeId);
 
   const authHeaders = await getEngineAuthHeaders();
   const res = await fetchWithTimeout(
@@ -981,6 +1132,7 @@ export async function runResilientJobPolling({
   let consecutiveErrors = 0;
   let consecutiveTransientErrors = 0;
   const maxTransientRetries = Math.max(1, transientBackoffScheduleMs.length);
+  let lastSeen = "";
 
   for (let attempt = 0; attempt < effectiveMaxPolls; attempt++) {
     if (signal?.aborted) {
@@ -1055,6 +1207,18 @@ export async function runResilientJobPolling({
 
     if (status) {
       onStatus?.(status);
+      // A resumed routine can take longer than one time limit. Keep waiting as
+      // long as it moves; give up only when nothing has changed for a whole limit.
+      const seen = JSON.stringify([
+        status.state,
+        status.progress,
+        status.progress_detail ?? null,
+        status.resume_count ?? 0,
+      ]);
+      if (seen !== lastSeen) {
+        lastSeen = seen;
+        attempt = 0;
+      }
       if (status.state === "failed") {
         const diagnostics = extractOutcomeDiagnostics(status);
         const isRestart = status.termination_reason === "engine_restarted";
@@ -1067,6 +1231,7 @@ export async function runResilientJobPolling({
           undefined,
           undefined,
           isRestart ? undefined : diagnostics,
+          Boolean(status.can_resume),
         );
       }
       if (status.state === "done") {
@@ -1079,7 +1244,7 @@ export async function runResilientJobPolling({
 
   throw new EngineJobError(
     "timeout",
-    "Timed out waiting for the timetable solver (~8 min poll ceiling reached).",
+    "The solver has not reported any progress for too long. Use Check Job Status to look again.",
   );
 }
 
@@ -1151,11 +1316,6 @@ export async function publishRoutinePipeline({
   source = "engine",
   allowEmptyBaselineConfirm = false,
   allowCoTeachers = false,
-  schedulingScopeId = null,
-  revisionId = null,
-  revisionVersion = null,
-  policySnapshotId = null,
-  requireFreshValidation = false,
   onStepChange,
 }: {
   jobId: string | null;
@@ -1173,11 +1333,6 @@ export async function publishRoutinePipeline({
   source?: "engine" | "upload";
   allowEmptyBaselineConfirm?: boolean;
   allowCoTeachers?: boolean;
-  schedulingScopeId?: string | null;
-  revisionId?: string | null;
-  revisionVersion?: number | null;
-  policySnapshotId?: string | null;
-  requireFreshValidation?: boolean;
   onStepChange?: (step: "uploading" | "publishing" | "recording") => void;
 }): Promise<PublishPipelineResult> {
   if (isPrivatePreview) {
@@ -1270,14 +1425,6 @@ export async function publishRoutinePipeline({
       created_at: new Date().toISOString(),
     });
   } else {
-    const hasGateDMetadata = Boolean(
-      schedulingScopeId ||
-        revisionId ||
-        revisionVersion != null ||
-        policySnapshotId ||
-        requireFreshValidation ||
-        allowCoTeachers,
-    );
     const rpcPayload: Record<string, unknown> = {
       p_rows: rpcRows,
       p_semester_label: semesterLabel,
@@ -1286,14 +1433,7 @@ export async function publishRoutinePipeline({
       p_validation: result.validation,
       p_notes: notes?.trim() || null,
     };
-    if (hasGateDMetadata) {
-      rpcPayload.p_scheduling_scope_id = schedulingScopeId ?? null;
-      rpcPayload.p_revision_id = revisionId ?? null;
-      rpcPayload.p_revision_version = revisionVersion ?? null;
-      rpcPayload.p_policy_snapshot_id = policySnapshotId ?? null;
-      rpcPayload.p_storage_path = uploadedWorkbook ? filePath : null;
-      rpcPayload.p_require_fresh_validation = Boolean(requireFreshValidation);
-    }
+    if (allowCoTeachers) rpcPayload.p_storage_path = uploadedWorkbook ? filePath : null;
 
     const { data, error: rpcError } = await supabase.rpc(
       "publish_routine",
@@ -1301,12 +1441,6 @@ export async function publishRoutinePipeline({
     );
 
     if (rpcError) {
-      if (isStaleRevisionError(rpcError)) {
-        throw new StaleRevisionError(
-          `Revision changed concurrently during publish: ${rpcError.message}`,
-          revisionVersion ?? 0,
-        );
-      }
       throw new Error(`publish_routine RPC failed: ${rpcError.message}`);
     }
 

@@ -48,14 +48,13 @@ def own_border_cols(ws, row):
 
 
 def build(spec, **cfg_kw):
-    rows = [make_row(batch=b, section=s, code=c, teacher=t, classes=28)
+    rows = [make_row(batch=b, section=s, code=c, teacher=t)
             for b, sections in spec.items()
             for s in sections
             for c, t in (("CSE-1101", "T1"), ("CSE-1103", "T2"))]
     cfg = solver.load_config(
         override=make_config(teachers=["T1", "T2"], **cfg_kw))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=10)
     data = render.render_bytes(res["rows"], ds["cohorts"], cfg)
     return ds, openpyxl.load_workbook(io.BytesIO(data))
@@ -242,13 +241,12 @@ def test_the_page_furniture_is_removed_too(rendered):
 def _one_friday(**cfg_kw):
     """One cohort, four courses, Friday only, so every usable period is filled
     and period 4 (column H, beside the break) is exercised."""
-    rows = [make_row(batch="70", section="A", code=c, teacher=t, classes=14)
+    rows = [make_row(batch="70", section="A", code=c, teacher=t, weekly=1)
             for c, t in (("CSE-1101", "T1"), ("CSE-1103", "T2"),
                          ("CSE-1105", "T3"), ("CSE-1107", "T4"))]
     cfg = solver.load_config(override=make_config(
         teachers=["T1", "T2", "T3", "T4"], days=["Friday"], **cfg_kw))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=10)
     wb = openpyxl.load_workbook(
         io.BytesIO(render.render_bytes(res["rows"], ds["cohorts"], cfg)))
@@ -276,13 +274,12 @@ def test_a_taught_friday_p4_lands_in_its_own_column():
 
 
 def test_a_blocked_friday_p4_keeps_single_break_col_and_friday_header():
-    rows = [make_row(batch="70", section="A", code=c, teacher=t, classes=14)
+    rows = [make_row(batch="70", section="A", code=c, teacher=t, weekly=1)
             for c, t in (("CSE-1101", "T1"), ("CSE-1103", "T2"),
                          ("CSE-1105", "T3"))]
     cfg = solver.load_config(override=make_config(
         teachers=["T1", "T2", "T3"], days=["Friday"], friday_no_p4=True))
-    ds = ingest.ingest_bytes(build_workbook(rows),
-                             weeks_in_term=cfg["weeks_in_term"])
+    ds = ingest.ingest_bytes(build_workbook(rows))
     res = solver.solve(ds, cfg, time_limit_s=10)
     ws = openpyxl.load_workbook(
         io.BytesIO(render.render_bytes(res["rows"], ds["cohorts"], cfg)))["Friday"]

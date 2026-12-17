@@ -341,7 +341,7 @@ describe("parseValidationJsonb & extractStatsEntries (3 historical schemas)", ()
       details: {
         teacher_clashes: [
           { teacher: "EBH", day: "Sunday", period: 2 },
-          { teacher: "MSR", day: "Monday", period: 3 },
+          { teacher: "MSA", day: "Monday", period: 3 },
         ],
       },
     });

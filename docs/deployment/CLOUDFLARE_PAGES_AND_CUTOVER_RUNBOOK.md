@@ -75,7 +75,7 @@ Defined in `render.yaml` (`rootDir: engine`, `PYTHON_VERSION=3.12.7`, `startComm
 
 | Variable | Live Production Value | Notes |
 |---|---|---|
-| `ENGINE_AUTH_MODE` | `enforced` | Rejects missing/invalid JWT (`401`) and non-admin callers (`403`); blueprint fallback is `optional`. |
+| `ENGINE_AUTH_MODE` | `enforced` | Rejects missing/invalid JWT (`401`) and non-admin callers (`403`); `render.yaml` sets the same value. |
 | `ALLOWED_ORIGINS` | `https://universe-admin-exi.pages.dev,https://universe-bfi.pages.dev` | Comma-separated exact origins (no trailing slashes). |
 | `SUPABASE_URL` | `https://yxqyrjyzxitrgkhgauli.supabase.co` | Shared Render validates **Production** Supabase JWTs. Run local `uvicorn` pointed at Staging (`oqwvxplteqtlrhktsplj`) for Staging E2E engine tests. |
 | `SUPABASE_SERVICE_ROLE_KEY` (or `SUPABASE_SECRET_KEY`) | `<production_secret_key>` *(marked secret)* | Supports both legacy JWT and 2027 opaque `sb_secret_...` keys (`engine/auth.py` + `engine/job_store.py`). |

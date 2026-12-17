@@ -5,13 +5,9 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { ThemeProvider } from "@/shared/theme/ThemeProvider";
-import * as eligibilityService from "@/features/admin/services/eligibilityService";
+import * as boardService from "@/features/admin/services/courseAssignmentsService";
 import { GenerateRoutineTab } from "@/features/routine/components/GenerateRoutineTab";
 import { AdminRoutinePage } from "@/features/routine/pages/AdminRoutinePage";
-import {
-  createFall2026SampleRows,
-  useDistributionDraftStore,
-} from "@/features/routine/store/distributionDraftStore";
 import { useRoutineOperationsStore } from "@/features/routine/store/routineOperationsStore";
 
 vi.mock("sonner", () => ({
@@ -76,7 +72,7 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup();
   vi.restoreAllMocks();
-  await eligibilityService.clearDistributionBoardSnapshot(true);
+  await boardService.clearDistributionBoardSnapshot(true);
 });
 
 function wrap(ui: React.ReactElement, initialEntries = ["/admin/routine"]) {
@@ -95,27 +91,20 @@ function wrap(ui: React.ReactElement, initialEntries = ["/admin/routine"]) {
 }
 
 describe("Pre-Demo Ecosystem Cohesion & Anti-Shadowing", () => {
-  it("never lets untouched sample-* draft rows shadow DB-saved Course Matrix or leak fake rows when empty", async () => {
-    // Seed untouched default sample-* rows into local draft store
-    useDistributionDraftStore.setState({
-      termLabel: "Fall 2026",
-      rows: createFall2026SampleRows(14),
-    });
+  it("makes the routine only from the saved Course Assignments and invents nothing when there are none", async () => {
     useRoutineOperationsStore.setState({ generateInputMode: "sheet" });
 
-    // Case 1: Empty DB Course Matrix -> must show 0 offerings, NOT 15 hardcoded sample rows
-    await eligibilityService.clearDistributionBoardSnapshot(true);
+    await boardService.clearDistributionBoardSnapshot(true);
     const first = wrap(<GenerateRoutineTab onInspectInGrid={vi.fn()} />);
 
     const sheetToggle = await screen.findByTestId("input-mode-sheet");
-    expect(sheetToggle.textContent).toContain("Saved Course Matrix (0)");
+    expect(sheetToggle.textContent).toContain("Course Assignments (0)");
     expect(screen.getByTestId("generate-from-sheet-summary").textContent).toContain(
-      "No offerings saved yet",
+      "No course assignments saved yet",
     );
     first.unmount();
 
-    // Case 2: Saved DB Course Matrix (2 rows) -> must override untouched sample-* draft
-    await eligibilityService.saveMatrixAndSyncEligibility(
+    await boardService.saveDistributionBoardSnapshot(
       {
         id: null,
         sourceName: "Spring_2027_Matrix.xlsx",
@@ -154,18 +143,17 @@ describe("Pre-Demo Ecosystem Cohesion & Anti-Shadowing", () => {
           },
         ],
       },
-      [],
       true,
     );
 
     wrap(<GenerateRoutineTab onInspectInGrid={vi.fn()} />);
     await waitFor(() => {
       expect(screen.getByTestId("input-mode-sheet").textContent).toContain(
-        "Saved Course Matrix (2)",
+        "Course Assignments (2)",
       );
     });
     expect(screen.getByTestId("generate-from-sheet-summary").textContent).toContain(
-      "Spring_2027_Matrix.xlsx · 2 offerings ready",
+      "Spring_2027_Matrix.xlsx · 2 rows ready",
     );
   });
 
@@ -185,7 +173,7 @@ describe("Pre-Demo Ecosystem Cohesion & Anti-Shadowing", () => {
     expect(screen.getByRole("link", { name: /Upload Routine/i })).toBeTruthy();
     expect(screen.getByRole("link", { name: /Manage Published/i })).toBeTruthy();
     expect(screen.getByRole("link", { name: /Archive/i })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /Course Matrix/i })).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: /Course Assignments/i }).length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: /Routine Matrix/i })).toBeTruthy();
     expect(screen.queryByRole("link", { name: /^2D Grid$/i })).toBeNull();
     expect(screen.queryByRole("link", { name: /^Distribution Sheet$/i })).toBeNull();

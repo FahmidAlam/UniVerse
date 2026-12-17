@@ -72,8 +72,6 @@ const GenerationProfileSchema = z.object({
     settings: z
       .object({
         periods: z.array(ProfilePeriodSchema).min(1, "Run profile needs explicit periods."),
-        weeks_in_term: z.number().int().min(1, "Run profile needs a positive week-count basis."),
-        fixed_sessions_per_week: z.number().int().nullable().optional(),
       })
       .passthrough(),
   }),
@@ -99,7 +97,7 @@ export function parseGenerationProfile(text: string): GenerationProfileV1 {
   }
 
   const profile = structuredClone(parsed.data);
-  const { periods, weeks_in_term: _weeks, ...restSettings } = profile.config.settings;
+  const { periods } = profile.config.settings;
   const ids = new Set<number>();
   const cols = new Set<string>();
 
@@ -114,24 +112,10 @@ export function parseGenerationProfile(text: string): GenerationProfileV1 {
     }
   }
 
-  if (profile.meeting_count_policy === "distribution") {
-    restSettings.fixed_sessions_per_week = null;
-  } else if (
-    typeof profile.config.settings.fixed_sessions_per_week !== "number" ||
-    profile.config.settings.fixed_sessions_per_week < 1
-  ) {
-    throw new Error("Fixed-count policy needs a positive count.");
-  }
-
   const aliases = profile.config.room_aliases ?? {};
   for (const key of Object.keys(aliases)) {
     RoomIdentity.key(key, aliases);
   }
-
-  profile.config.settings = {
-    ...profile.config.settings,
-    ...restSettings,
-  };
 
   return profile;
 }

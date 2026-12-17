@@ -7,7 +7,7 @@ import {
   setOnlineSlotEnabled,
   setRegularSlotCount,
 } from "@/features/admin/services/settingsService";
-import { applyMiddayBreakToPeriods } from "@/core/utils/breakPolicy";
+import { fillAllSlots, readSlotPattern } from "@/core/utils/slotTimes";
 import { assembleEngineConfigFromRecords } from "@/features/routine/services/buildEngineConfig";
 
 describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
@@ -63,26 +63,11 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     },
   ];
 
-  const sampleEligibility = [
-    {
-      id: "e1",
-      acronym: "EBH",
-      course_code: "CSE-3101",
-      is_eligible: true,
-      priority: 1,
-      preferred_sections: [],
-      section_constraint_mode: "none" as const,
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
-    },
-  ];
-
   it("emits strictly baseline active rooms & faculty (zero non-DB Phase A keys) and HH:MM period clocks", () => {
     const settings = getDefaultSettings();
     const { config, baselineCounts } = assembleEngineConfigFromRecords({
       rooms: sampleRooms,
       faculty: sampleFaculty,
-      eligibility: sampleEligibility,
       settings,
       hasSettings: true,
     });
@@ -92,7 +77,6 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
       activeRooms: 1,
       faculty: 2,
       activeFaculty: 1,
-      eligibility: 1,
       hasSettings: true,
     });
 
@@ -102,11 +86,12 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     expect(Object.keys(config.rooms[0]!)).not.toContain("classification");
     expect(Object.keys(config.rooms[0]!)).not.toContain("declared_window_matrix");
 
+    // The old department column is not a verified employment department.
     expect(config.teachers).toEqual([
       {
         acronym: "EBH",
         full_name: "Md. Ebrahim Hossain",
-        dept: "CSE",
+        dept: null,
         off_days: ["Thursday", "Friday"],
       },
     ]);
@@ -124,7 +109,6 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     const { config } = assembleEngineConfigFromRecords({
       rooms: sampleRooms,
       faculty: sampleFaculty,
-      eligibility: sampleEligibility,
       settings,
       hasSettings: true,
       includeGateCFields: true,
@@ -138,35 +122,18 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
       "Friday",
       "Saturday",
     ]);
-    expect(config.policy_snapshot?.daily_slot_count).toBe(6);
+    expect(config.settings.periods).toHaveLength(6);
     expect(config.policy_snapshot?.auto_resolve_undeclared_off_days).toBe(true);
   });
 
-  it("forwards section-required eligibility rules to the engine contract", () => {
-    const config = assembleEngineConfigFromRecords({
+  it("sends no separate list of who may teach what", () => {
+    const { config } = assembleEngineConfigFromRecords({
       rooms: sampleRooms,
       faculty: sampleFaculty,
-      eligibility: [
-        {
-          ...sampleEligibility[0]!,
-          preferred_sections: ["66-A"],
-          section_constraint_mode: "required",
-        },
-      ],
       settings: getDefaultSettings(),
       hasSettings: true,
-    }).config;
-
-    expect(config.eligibility).toEqual([
-      {
-        acronym: "EBH",
-        course_code: "CSE-3101",
-        eligible: true,
-        priority: 1,
-        preferred_sections: ["66-A"],
-        section_constraint_mode: "required",
-      },
-    ]);
+    });
+    expect(JSON.stringify(config)).not.toMatch(/eligib/i);
   });
 
   it("produces valid unique idx & col across (a) 7-slot + online off, (b) 7-slot + idx 8 Col L, and (c) 6-slot + idx 8 Col L", () => {
@@ -178,7 +145,6 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     const cfgA = assembleEngineConfigFromRecords({
       rooms: sampleRooms,
       faculty: sampleFaculty,
-      eligibility: sampleEligibility,
       settings: modeA,
       hasSettings: true,
     }).config;
@@ -201,7 +167,6 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     const cfgB = assembleEngineConfigFromRecords({
       rooms: sampleRooms,
       faculty: sampleFaculty,
-      eligibility: sampleEligibility,
       settings: modeB,
       hasSettings: true,
     }).config;
@@ -227,7 +192,6 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     const cfgC = assembleEngineConfigFromRecords({
       rooms: sampleRooms,
       faculty: sampleFaculty,
-      eligibility: sampleEligibility,
       settings: modeC,
       hasSettings: true,
     }).config;
@@ -263,12 +227,14 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     );
     const p3Settings = {
       ...p3Base,
-      periods: applyMiddayBreakToPeriods(p3Base.periods, 3),
+      periods: fillAllSlots(p3Base.periods, {
+        ...readSlotPattern(p3Base.periods),
+        breakAfter: 3,
+      }),
     };
     const p3Config = assembleEngineConfigFromRecords({
       rooms: sampleRooms,
       faculty: sampleFaculty,
-      eligibility: sampleEligibility,
       settings: p3Settings,
       hasSettings: true,
     }).config;
@@ -293,12 +259,14 @@ describe("buildEngineConfig & idx:8 Col L solver/renderer parity", () => {
     );
     const p4Settings = {
       ...p4Base,
-      periods: applyMiddayBreakToPeriods(p4Base.periods, 4),
+      periods: fillAllSlots(p4Base.periods, {
+        ...readSlotPattern(p4Base.periods),
+        breakAfter: 4,
+      }),
     };
     const p4Config = assembleEngineConfigFromRecords({
       rooms: sampleRooms,
       faculty: sampleFaculty,
-      eligibility: sampleEligibility,
       settings: p4Settings,
       hasSettings: true,
     }).config;

@@ -2,14 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AnimatedTabs } from "@/components/ui/AnimatedTabs";
 import { Button } from "@/components/ui/Button";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
-import { SchedulingWorkbenchHeader } from "@/features/scheduling/components/SchedulingWorkbenchHeader";
-import { resolveLiveSchedulingGates } from "@/features/scheduling/services/schedulingCapabilities";
 
 function installDomMocks() {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
@@ -32,16 +29,14 @@ const AUDITED_FILES = [
   "src/components/ui/AnimatedTabs.tsx",
   "src/features/admin/components/AdminPageHeader.tsx",
   "src/features/routine/pages/AdminRoutinePage.tsx",
-  "src/features/scheduling/components/SchedulingWorkbenchHeader.tsx",
-  "src/features/scheduling/components/DistributionLedgerStage.tsx",
-  "src/features/scheduling/components/RevisionSolveStage.tsx",
+  "src/features/scheduling/pages/CommitteeRulesPage.tsx",
   "src/features/routine/components/RoutineArchiveTab.tsx",
   "src/features/routine/components/AcademicTimetableMatrix.tsx",
   "src/features/routine/components/UploadRoutineTab.tsx",
   "src/features/routine/components/GenerateRoutineTab.tsx",
   "src/features/admin/pages/ManageRoomsPage.tsx",
   "src/features/admin/pages/ManageFacultyPage.tsx",
-  "src/features/admin/pages/ManageCourseEligibilityPage.tsx",
+  "src/features/admin/pages/ManageCourseAssignmentsPage.tsx",
   "src/features/admin/pages/TimetableSettingsPage.tsx",
   "src/features/admin/pages/StagedCoursesReferencePage.tsx",
   "src/features/admin/pages/StagedBatchesReferencePage.tsx",
@@ -137,63 +132,6 @@ describe("Pass 5B-3A Cross-Console Tactile Components & Anti-Slop Sweep", () => 
     fireEvent.keyDown(firstTab, { key: "ArrowRight" });
     expect(onValueChange).toHaveBeenCalledWith("active");
   });
-
-  it("SchedulingWorkbenchHeader renders within AdminPageHeader with tactile stepper and zero Gate jargon", () => {
-    const gates = resolveLiveSchedulingGates({
-      supabaseConfigured: true,
-      isDevPreview: false,
-      readRpcAvailable: true,
-      appendRpcAvailable: true,
-      scopeReadAuthorized: true,
-      revisionRowExists: true,
-      policySnapshotsAvailable: true,
-      validationArtifactPayloadAvailable: true,
-      catalogCoursesAvailable: true,
-      sectionPoliciesAvailable: true,
-      facultyExtendedAvailable: true,
-      roomsExtendedAvailable: true,
-      solverJobsAvailable: true,
-      routineVersionSnapshotAvailable: true,
-      routineTeacherCodesAvailable: true,
-    });
-
-    render(
-      <MotionConfig reducedMotion="user">
-        <MemoryRouter>
-          <SchedulingWorkbenchHeader
-            mode="live"
-            activeStage="distribution"
-            onSelectStage={vi.fn()}
-            gates={gates}
-            revision={{
-              revisionId: "rev-1",
-              revisionNo: 2,
-              semesterTerm: "Spring 2027",
-              departmentCode: "CSE",
-              status: "draft",
-              baseRoutineVersion: 5,
-              courseCount: 36,
-              createdAt: "2026-11-28T10:00:00Z",
-              updatedAt: "2026-11-28T10:00:00Z",
-            }}
-            freshness={{
-              policySnapshotVersion: 1,
-              policySnapshotStatus: "current",
-              validationReportStatus: "current",
-              solverCandidateStatus: "current",
-            }}
-            criticalReadinessCount={0}
-          />
-        </MemoryRouter>
-      </MotionConfig>,
-    );
-
-    expect(screen.getByTestId("admin-page-header")).toBeDefined();
-    expect(screen.getByText("Distribution Ledger")).toBeDefined();
-    const text = document.body.textContent ?? "";
-    expect(text).not.toMatch(/\bGate [A-D]\b|Design Preview/);
-  });
-
   it("Static Theme v3 & anti-slop hygiene scan finds zero foreign palettes, filter blur animations, or oklch color-mix", () => {
     const appRoot = path.resolve(__dirname, "../..");
     const offSystemColorRe =

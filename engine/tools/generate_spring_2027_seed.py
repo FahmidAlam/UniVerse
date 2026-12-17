@@ -1,7 +1,7 @@
 """Generate a safe, idempotent, non-destructive reset + Spring 2027 seed SQL script.
 
 Reads:
-  - workbook/new/Track Main_Distribution_Spring_2027.xlsx (via engine/ingest.py,
+  - workbook/new/Main_Distribution_Spring_2027_updated.xlsx (via engine/ingest.py,
     which automatically skips red-marked other-department rows)
   - Structured faculty & room constraints from:
       * workbook/new/Teacher OFF Day and Slot Information.pdf
@@ -37,11 +37,9 @@ if str(ENGINE_DIR) not in sys.path:
 import ingest  # noqa: E402
 import policy_constraints  # noqa: E402
 
-DEFAULT_WORKBOOK = REPO_ROOT / "workbook" / "new" / "Track Main_Distribution_Spring_2027.xlsx"
+DEFAULT_WORKBOOK = REPO_ROOT / "workbook" / "new" / "Main_Distribution_Spring_2027_updated.xlsx"
 DEFAULT_OUTPUT = REPO_ROOT / "supabase" / "seed" / "reset_and_seed_spring_2027.sql"
-DEFAULT_ELIGIBILITY_OUTPUT = (
-    REPO_ROOT / "supabase" / "seed" / "seed_spring_2027_eligibility_and_matrix.sql"
-)
+DEFAULT_SECTIONS_OUTPUT = REPO_ROOT / "supabase" / "seed" / "seed_spring_2027_sections.sql"
 
 WEEKDAYS_SUN_THU = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday"]
 
@@ -626,161 +624,44 @@ def build_spring_2027_seed_sql(workbook_path: Path) -> str:
     return "\n".join(lines)
 
 
-def build_spring_2027_eligibility_and_matrix_sql(workbook_path: Path) -> str:
-    """Build deterministic idempotent SQL populating:
-      1. public.timetable_course_eligibility (all (acronym, course_code) + preferred_sections + mode)
-      2. public.timetable_distribution_boards (canonical 491-row JSONB matrix snapshot)
-      3. public.section_policies (all 64 active Spring 2027 batch-section pairs)
+def build_spring_2027_sections_sql(workbook_path: Path) -> str:
+    """Idempotent SQL for public.section_policies: the batches and sections in the workbook.
 
-    Strictly excludes red-marked other-department rows and non-timetabled Project/Thesis rows,
-    and applies committee credit-to-weekly-class counts on every matrix row.
+    Who teaches what is not seeded. Import the workbook in Course Assignments instead.
     """
-    import domain  # noqa: E402
-
-    wb_bytes = workbook_path.read_bytes()
-    source_hash = hashlib.sha256(wb_bytes).hexdigest()
-
-    policy = domain.CommitteePolicySnapshot(
-        low_credit_cse_theory_consecutive=False,
-        guest_pending_availability_mode="open_until_declared",
-        friday_jummah_period=4,
-        friday_no_p4=True,
-    )
-    ds = ingest.ingest_bytes(
-        wb_bytes,
-        weeks_in_term=14,
-        committee_policy=policy,
-    )
-
-    board_rows: list[dict[str, Any]] = []
-    # Track teachers per (courseCode, sectionKey) to detect co-taught sections
-    teachers_by_course_section: dict[tuple[str, str], set[str]] = defaultdict(set)
-    # Track pairings: (acronym, courseCode) -> set of sectionKeys
-    sections_by_pairing: dict[tuple[str, str], set[str]] = defaultdict(set)
-    active_sections: set[tuple[str, str]] = set()
-
-    for off in ds["offerings"]:
-        code = ingest.normalize_course_code(off.get("code"))
-        batch = str(off.get("batch") or "").strip()
-        section = str(off.get("section") or "").strip()
-        if not code or not batch:
-            continue
-        section_key = f"{batch}-{section}" if section else batch
-        teachers = [str(t).strip().upper() for t in (off.get("teachers") or ()) if str(t).strip()]
-        if not teachers:
-            continue
-        src_row = (off.get("source_rows") or [off["oid"] + 6])[0]
-        dept = str(off.get("course_dept") or "CSE").strip().upper() or "CSE"
-        credit = float(off["credit"]) if off.get("credit") is not None else None
-
-        board_rows.append(
-            {
-                "id": f"spring2027-row-{src_row}",
-                "batch": batch,
-                "section": section,
-                "sectionKey": section_key,
-                "courseCode": code,
-                "courseTitle": str(off.get("title") or code).strip(),
-                "credit": credit,
-                "conductingDept": dept,
-                "teacherRaw": " / ".join(teachers),
-                "teacherAcronyms": teachers,
-                "isService": bool(off.get("is_service", False)),
-                "students": off.get("students"),
-                "classesPerWeek": int(off["required_sessions"]),
-            }
-        )
-
-        if section:
-            active_sections.add((batch, section))
-        for acro in teachers:
-            teachers_by_course_section[(code, section_key)].add(acro)
-            sections_by_pairing[(acro, code)].add(section_key)
-
-    pairings_sql_rows: list[tuple[str, str, list[str], str]] = []
-    for (acro, code), sec_set in sorted(sections_by_pairing.items()):
-        sorted_secs = sorted(sec_set)
-        has_cotaught = any(
-            len(teachers_by_course_section[(code, sk)]) > 1 for sk in sorted_secs
-        )
-        mode = "none" if not sorted_secs else ("preferred" if has_cotaught else "required")
-        pairings_sql_rows.append((acro, code, sorted_secs, mode))
-
+    ds = ingest.ingest_bytes(workbook_path.read_bytes(), weeks_in_term=14)
     sorted_sections = sorted(
-        active_sections,
+        {
+            (str(off["batch"]).strip(), str(off["section"]).strip())
+            for off in ds["offerings"]
+            if off.get("section") and not off.get("is_service")
+        },
         key=lambda bs: (-int(bs[0]) if bs[0].isdigit() else 0, bs[0], bs[1]),
     )
-
     lines: list[str] = [
         "-- ============================================================",
-        "-- BULK SEED — Spring 2027 Course Eligibility Matrix & Sections",
+        "-- SEED — Spring 2027 batches and sections",
         "-- ============================================================",
         "-- Run in Supabase Dashboard -> SQL Editor AFTER reset_and_seed_spring_2027.sql.",
-        "-- Safe, non-destructive, atomic (begin..commit), and 100% idempotent.",
+        "-- Staging or local only. Idempotent. Then import the distribution workbook in",
+        "-- Course Assignments: who teaches what is never seeded.",
         "--",
-        f"-- Source workbook: {workbook_path.name} (sha256: {source_hash[:16]}...)",
-        f"-- Matrix rows: {len(board_rows)} taught offerings (red rows & Project rows excluded)",
-        f"-- Eligibility pairings: {len(pairings_sql_rows)} unique (faculty, course) rules",
-        f"-- Active sections: {len(sorted_sections)} cohorts (Batch 62 = trimester; Batches 63-70 = bi_semester)",
-        "--",
-        "-- After running this script, refresh Course Eligibility in the Web UI:",
-        "-- every row loads as 'Saved in database' and the committee can edit",
-        "-- teachers, sections, credits, or courses directly in the browser.",
+        f"-- Source workbook: {workbook_path.name}",
         "-- ============================================================",
         "",
         "begin;",
         "",
-        "-- ─── 1. Replace stale eligibility pairings with fresh Spring 2027 rules ──",
-        "delete from public.timetable_course_eligibility;",
-        "",
-        "insert into public.timetable_course_eligibility",
-        "  (acronym, course_code, is_eligible, priority, preferred_sections, section_constraint_mode)",
-        "values",
+        "do $$",
+        "begin",
+        "  if to_regclass('public.section_policies') is not null then",
+        "    execute 'update public.section_policies set is_active = false';",
+        "    insert into public.section_policies (batch, section, calendar_system, is_active, notes)",
+        "    values",
     ]
-
-    for idx, (acro, code, secs, mode) in enumerate(pairings_sql_rows):
-        comma = "," if idx < len(pairings_sql_rows) - 1 else ""
-        lines.append(
-            f"  ({_sql_str(acro)}, {_sql_str(code)}, true, null, "
-            f"{_sql_text_array(secs)}, {_sql_str(mode)}){comma}"
-        )
-
-    lines.extend(
-        [
-            "on conflict (acronym, course_code) do update set",
-            "  is_eligible = excluded.is_eligible,",
-            "  preferred_sections = excluded.preferred_sections,",
-            "  section_constraint_mode = excluded.section_constraint_mode,",
-            "  updated_at = now();",
-            "",
-            "-- ─── 2. Persist canonical Spring 2027 Course Distribution Matrix snapshot ─",
-            "delete from public.timetable_distribution_boards;",
-            "",
-            "insert into public.timetable_distribution_boards",
-            "  (source_name, source_hash, sheet_name, row_count, rows, resolved_at, updated_at)",
-            "values (",
-            f"  {_sql_str(workbook_path.name)},",
-            f"  {_sql_str(source_hash)},",
-            "  'Course Distribution',",
-            f"  {len(board_rows)},",
-            f"  {_sql_jsonb(board_rows)},",
-            "  now(),",
-            "  now()",
-            ");",
-            "",
-            "-- ─── 3. Sync active Spring 2027 Batches & Sections (`section_policies`) ───",
-            "do $$",
-            "begin",
-            "  if to_regclass('public.section_policies') is not null then",
-            "    execute 'update public.section_policies set is_active = false';",
-            "    insert into public.section_policies (batch, section, calendar_system, is_active, notes)",
-            "    values",
-        ]
-    )
 
     for idx, (batch, sec) in enumerate(sorted_sections):
         comma = "," if idx < len(sorted_sections) - 1 else ""
-        calendar_system = "trimester" if batch == "62" else "bi_semester"
+        calendar_system = "trimester" if batch in ("62", "70") else "bi_semester"
         lines.append(
             f"      ({_sql_str(batch)}, {_sql_str(sec)}, {_sql_str(calendar_system)}, true, 'Seeded from Spring 2027 distribution'){comma}"
         )
@@ -806,9 +687,9 @@ def main() -> None:
     parser.add_argument("--workbook", type=Path, default=DEFAULT_WORKBOOK)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument(
-        "--eligibility-out",
+        "--sections-out",
         type=Path,
-        default=DEFAULT_ELIGIBILITY_OUTPUT,
+        default=DEFAULT_SECTIONS_OUTPUT,
     )
     args = parser.parse_args()
 
@@ -817,10 +698,10 @@ def main() -> None:
     args.out.write_text(sql, encoding="utf-8")
     print(f"Wrote {args.out} ({len(sql.splitlines())} lines)")
 
-    elig_sql = build_spring_2027_eligibility_and_matrix_sql(args.workbook)
-    args.eligibility_out.parent.mkdir(parents=True, exist_ok=True)
-    args.eligibility_out.write_text(elig_sql, encoding="utf-8")
-    print(f"Wrote {args.eligibility_out} ({len(elig_sql.splitlines())} lines, {len(elig_sql):,} bytes)")
+    sections_sql = build_spring_2027_sections_sql(args.workbook)
+    args.sections_out.parent.mkdir(parents=True, exist_ok=True)
+    args.sections_out.write_text(sections_sql, encoding="utf-8")
+    print(f"Wrote {args.sections_out} ({len(sections_sql.splitlines())} lines)")
 
 
 if __name__ == "__main__":

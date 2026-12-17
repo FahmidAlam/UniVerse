@@ -216,17 +216,8 @@ describe("Committee PDF Test Configuration Matrix (Faculty, Rooms, Courses & Set
     expect(rkb106Room.booked_slots).toEqual([{ day: "Monday", period_idx: 2 }]);
     expect(rkb106Room.calendar_pool).toBe("tri_semester");
 
-    // Notes round-trip preserves both [pool:...] and [r13:...] without collision
-    const combinedNote = encodeTheorySlotModeNote(
-      encodeRoomPoolOverrideNote("Core ML course", "theory"),
-      "consecutive_pair",
-    );
-    expect(parseRoomPoolOverride(combinedNote)).toBe("theory");
-    expect(parseTheorySlotMode(combinedNote)).toBe("consecutive_pair");
-
     const settings: settingsService.TimetableSettingsRecord = {
       ...settingsService.getDefaultSettings(),
-      low_credit_cse_theory_consecutive: false,
       guest_pending_availability_mode: "open_until_declared",
     };
 
@@ -242,7 +233,6 @@ describe("Committee PDF Test Configuration Matrix (Faculty, Rooms, Courses & Set
         { id: "f4", ...niPayload },
         { id: "f5", ...mriPayload },
       ],
-      eligibility: [],
       settings,
       hasSettings: true,
       includeGateCFields: true,
@@ -267,10 +257,8 @@ describe("Committee PDF Test Configuration Matrix (Faculty, Rooms, Courses & Set
       ],
     });
 
-    expect(assembled.config.low_credit_cse_theory_consecutive).toBe(false);
     expect(assembled.config.guest_pending_availability_mode).toBe("open_until_declared");
     expect(assembled.config.consecutive_theory_course_codes).toEqual(["CSE-4115"]);
-    expect(assembled.config.policy_snapshot?.low_credit_cse_theory_consecutive).toBe(false);
     expect(assembled.config.policy_snapshot?.guest_pending_availability_mode).toBe(
       "open_until_declared",
     );
@@ -293,12 +281,6 @@ describe("Committee PDF Test Configuration Matrix (Faculty, Rooms, Courses & Set
   });
 
   it("detects missing optional settings columns for safe pre-migration fallback", () => {
-    expect(
-      settingsService.isMissingLowCreditConsecutiveColumnError({
-        code: "42703",
-        message: "column timetable_settings.low_credit_cse_theory_consecutive does not exist",
-      }),
-    ).toBe(true);
     expect(
       settingsService.isMissingGuestPendingModeColumnError({
         code: "PGRST204",
@@ -354,57 +336,6 @@ describe("Committee PDF Test Configuration Matrix (Faculty, Rooms, Courses & Set
     fireEvent.click(screen.getByTestId("toggle-room-booked-slots"));
     expect(await screen.findByTestId("room-booked-slots")).toBeTruthy();
   });
-
-  it("renders 2-Credit Theory Mode & Pending Guest Availability settings in TimetableSettingsPage and GenerateRoutineTab", async () => {
-    wrap(<TimetableSettingsPage />);
-    fireEvent.click(await screen.findByRole("tab", { name: /Rules|Blocks/i }));
-
-    const singleBtn = await screen.findByTestId("low-credit-theory-single-btn");
-    fireEvent.click(singleBtn);
-    await waitFor(() => {
-      expect(singleBtn.getAttribute("aria-pressed")).toBe("true");
-    });
-
-    const openGuestBtn = screen.getByTestId("guest-pending-open-btn");
-    fireEvent.click(openGuestBtn);
-    await waitFor(() => {
-      expect(openGuestBtn.getAttribute("aria-pressed")).toBe("true");
-    });
-
-    cleanup();
-    wrap(<GenerateRoutineTab onInspectInGrid={vi.fn()} />);
-    const genSingleBtn = await screen.findByTestId("generate-r13-single-btn");
-    fireEvent.click(genSingleBtn);
-    expect(genSingleBtn.getAttribute("aria-pressed")).toBe("true");
-
-    const genOpenBtn = screen.getByTestId("generate-guest-open-btn");
-    fireEvent.click(genOpenBtn);
-    expect(genOpenBtn.getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("renders per-course R13 Theory Consecutive-Slot Pattern override in ManageCoursesPage", async () => {
-    wrap(<ManageCoursesPage />);
-    fireEvent.click(await screen.findByTestId("add-catalog-course-btn"));
-
-    const consecBtn = await screen.findByTestId("course-theory-mode-consecutive_pair");
-    fireEvent.click(consecBtn);
-    expect(consecBtn.getAttribute("aria-pressed")).toBe("true");
-
-    const payload = coursesService.toCatalogCourseWritePayload({
-      code: "CSE-4115",
-      title: "Machine Learning",
-      dept_code: "CSE",
-      credit: 2.0,
-      class_type: "theory",
-      is_service: false,
-      is_physics_lab: false,
-      default_weekly_sessions: 2,
-      theory_slot_mode: "consecutive_pair",
-      is_active: true,
-    });
-    expect(payload.theory_slot_mode).toBe("consecutive_pair");
-  });
-
   it("parses comma-, space-, period-, and range-delimited quick-fill slot lists with range/invalid feedback", () => {
     expect(parseQuickFillSlotTokens("1,2,4,6,7", 7)).toEqual({
       periods: [1, 2, 4, 6, 7],
@@ -495,108 +426,5 @@ describe("Committee PDF Test Configuration Matrix (Faculty, Rooms, Courses & Set
     expect(
       screen.getByLabelText("Friday Period 6").getAttribute("aria-pressed"),
     ).toBe("true");
-  });
-
-  it("matches credit-to-weekly-class counts and Physics/EEE lab pool bindings across scanner and buildEngineConfig", () => {
-    // Theory: 3cr -> 2, 2cr 1-slot -> 1, 2cr ML consecutive_pair -> 2
-    expect(
-      recommendedWeeklySessionsForCourse({ credit: 3, classType: "theory" }),
-    ).toBe(2);
-    expect(
-      recommendedWeeklySessionsForCourse({
-        credit: 2,
-        classType: "theory",
-        code: "CSE-3105",
-        deptCode: "CSE",
-        lowCreditCseTheoryConsecutive: false,
-      }),
-    ).toBe(1);
-    expect(
-      recommendedWeeklySessionsForCourse({
-        credit: 2,
-        classType: "theory",
-        code: "CSE-4115",
-        deptCode: "CSE",
-        theorySlotMode: "consecutive_pair",
-        lowCreditCseTheoryConsecutive: false,
-      }),
-    ).toBe(2);
-
-    // Labs: 1.5cr -> 2, 2cr -> 3, 1cr -> 1
-    expect(
-      recommendedWeeklySessionsForCourse({ credit: 1.5, classType: "lab" }),
-    ).toBe(2);
-    expect(
-      recommendedWeeklySessionsForCourse({ credit: 2, classType: "lab" }),
-    ).toBe(3);
-    expect(
-      recommendedWeeklySessionsForCourse({ credit: 1, classType: "lab" }),
-    ).toBe(1);
-
-    // Scanner routes EEE labs strictly to ecl_lab and Physics labs strictly to physics_lab
-    const classified = classifyScannedCourses(
-      [
-        {
-          code: "EEE-1222",
-          title: "Electrical Circuits Sessional",
-          credit: 1.0,
-          conductingDept: "EEE",
-          sectionCount: 6,
-          serviceOfferingCount: 0,
-        },
-        {
-          code: "PHY-1272",
-          title: "Physics Sessional",
-          credit: 1.5,
-          conductingDept: "EEE",
-          sectionCount: 6,
-          serviceOfferingCount: 0,
-        },
-        {
-          code: "PHY-1171",
-          title: "Physics",
-          credit: 3.0,
-          conductingDept: "EEE",
-          sectionCount: 6,
-          serviceOfferingCount: 0,
-        },
-      ],
-      [],
-      [],
-    );
-    expect(classified.find((c) => c.code === "EEE-1222")?.roomPool).toBe("ecl_lab");
-    expect(classified.find((c) => c.code === "PHY-1272")?.roomPool).toBe("physics_lab");
-    expect(classified.find((c) => c.code === "PHY-1171")?.roomPool).toBe("theory");
-
-    // buildEngineConfig merges [pool:physics_lab] note overrides into physics_lab_course_codes
-    const assembled = assembleEngineConfigFromRecords({
-      rooms: [],
-      faculty: [],
-      eligibility: [],
-      settings: settingsService.getDefaultSettings(),
-      hasSettings: true,
-      includeGateCFields: true,
-      catalogCourses: [
-        {
-          id: "c-phy",
-          code: "PHY-1272",
-          title: "Physics Sessional",
-          department_id: null,
-          dept_code: "EEE",
-          credit: 1.5,
-          class_type: "lab",
-          is_service: false,
-          is_physics_lab: false,
-          default_weekly_sessions: 2,
-          is_active: true,
-          notes: "[pool:physics_lab]",
-          created_at: "",
-          updated_at: "",
-        },
-      ],
-    });
-    expect(assembled.config.policy_snapshot?.physics_lab_course_codes).toContain(
-      "PHY-1272",
-    );
   });
 });

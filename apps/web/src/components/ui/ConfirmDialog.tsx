@@ -1,4 +1,5 @@
 import { WarningCircle, X } from "@phosphor-icons/react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/Button";
 import {
   Dialog,
@@ -17,6 +18,8 @@ interface ConfirmDialogProps {
   tone?: "default" | "destructive";
   isPending?: boolean;
   onConfirm: () => void;
+  /** Extra fields shown between the description and the buttons. */
+  children?: ReactNode;
 }
 
 export function ConfirmDialog({
@@ -29,6 +32,7 @@ export function ConfirmDialog({
   tone = "default",
   isPending = false,
   onConfirm,
+  children,
 }: ConfirmDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -59,6 +63,8 @@ export function ConfirmDialog({
         <DialogDescription className="mt-2 text-[13.5px] leading-[1.55] text-[var(--ink-secondary)]">
           {description}
         </DialogDescription>
+
+        {children && <div className="mt-4">{children}</div>}
 
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <Button

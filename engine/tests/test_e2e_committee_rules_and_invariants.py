@@ -1,4 +1,4 @@
-"""Dynamic E2E committee rule verification, rigid/soft eligibility tests,
+"""Dynamic E2E committee rule verification, adjunct day bands,
 mathematical invariants, and dual-workbook regression (Summer25 & Fall 2026).
 
 All assertions derive batches, sections, rooms, and courses dynamically from
@@ -157,7 +157,6 @@ def test_r6_applies_to_all_adjuncts_while_r9_applies_only_to_sust_adjuncts():
         "cohorts": ["66-A", "66-B"],
         "excluded": [],
         "warnings": [],
-        "weeks_in_term": 14,
     }
     res = solver.solve(ds, cfg, time_limit_s=15)
     val = res["validation"]
@@ -168,7 +167,7 @@ def test_r6_applies_to_all_adjuncts_while_r9_applies_only_to_sust_adjuncts():
     assert "ADJ1" in r6_list, "Non-SUST adjunct must be governed by R6"
     assert "SUST1" in r6_list, "SUST adjunct must also be governed by R6"
     # Both have 2 distinct courses -> must fit within 2 working days
-    assert r6_list["ADJ1"]["distinct_course_count"] == 2
+    assert r6_list["ADJ1"]["section_assignment_count"] == 2
     assert r6_list["ADJ1"]["active_days"] <= 2
     assert r6_list["ADJ1"]["in_band"] is True
     assert r6_list["SUST1"]["active_days"] <= 2
@@ -177,62 +176,6 @@ def test_r6_applies_to_all_adjuncts_while_r9_applies_only_to_sust_adjuncts():
     # R9 SUST compactness counts only the 1 SUST adjunct (not ADJ1)
     r9 = soft.get("r9_sust_compactness") or {}
     assert r9.get("sust_faculty_count") == 1
-
-
-def test_rigid_required_eligibility_enforced_in_solve_and_post_validate():
-    """Rigid 'required' section rules lock teacher assignment in CP-SAT and are
-    independently verified in post-solve _validate(), while 'blocked' always blocks."""
-    cfg = _minimal_synthetic_config()
-    cfg["eligibility"] = solver._normalize_eligibility(
-        [
-            {
-                "acronym": "PERM1",
-                "course_code": "CSE-3111",
-                "eligible": True,
-                "priority": 2,
-                "preferred_sections": ["66-A"],
-                "section_constraint_mode": "required",
-            },
-            {
-                "acronym": "PERM2",
-                "course_code": "CSE-3111",
-                "eligible": True,
-                "priority": 1,  # Higher soft priority, but PERM1 is REQUIRED for 66-A
-                "preferred_sections": [],
-                "section_constraint_mode": "none",
-            },
-        ]
-    )
-
-    # Pending offering for 66-A: PERM1 MUST win over PERM2 despite PERM2 having priority #1
-    o1, s1 = _make_offering(1, "66", "A", "CSE-3111", "Software Eng", [], sessions_count=2)
-    ds = {
-        "offerings": [o1],
-        "sessions": s1,
-        "cohorts": ["66-A"],
-        "excluded": [],
-        "warnings": [],
-        "weeks_in_term": 14,
-    }
-    res = solver.solve(ds, cfg, time_limit_s=15)
-    assert res["validation"]["ok"] is True
-    assert all(r["teacher_code"] == "PERM1" for r in res["rows"])
-
-    # Now tamper a solved row to PERM2 and confirm post-solve _validate catches the rigid violation
-    tampered_rows = copy.deepcopy(res["rows"])
-    tampered_rows[0]["teacher_code"] = "PERM2"
-    tampered_rows[0]["teachers"] = ["PERM2"]
-    pmeta = {p["idx"]: p for p in cfg["periods"]}
-    val_after = solver._validate(ds, cfg, tampered_rows, cfg["days"], pmeta)
-    assert val_after["ok"] is False
-    assert val_after["ineligible_assignments"] >= 1
-    mismatch = [
-        item
-        for item in val_after["details"]["ineligible_assignments"]
-        if item.get("conflict_kind") == "required_section_mismatch"
-    ]
-    assert len(mismatch) == 1
-    assert mismatch[0]["teacher"] == "PERM1"
 
 
 def test_room_pool_capacity_bound_invariant_and_infeasibility_proof():
@@ -252,7 +195,6 @@ def test_room_pool_capacity_bound_invariant_and_infeasibility_proof():
         "cohorts": ["66-A"],
         "excluded": [],
         "warnings": [],
-        "weeks_in_term": 14,
     }
     ds = policy_constraints.apply_policy_to_dataset(ds, cfg)
     try:
@@ -276,7 +218,7 @@ def test_dual_workbook_e2e_symmetry_room_pools_and_cross_run_isolation():
 
     # 1. Batch -> Section symmetry invariant on BOTH workbooks (dynamically derived)
     for wb_path in (SUMMER25_WB, FALL2026_WB):
-        ds = ingest.ingest_bytes(wb_path.read_bytes(), weeks_in_term=base_cfg.get("weeks_in_term", 14))
+        ds = ingest.ingest_bytes(wb_path.read_bytes())
         ds = policy_constraints.apply_policy_to_dataset(ds, base_cfg)
         batch_sec_sessions: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
         for off in ds["offerings"]:
@@ -292,7 +234,7 @@ def test_dual_workbook_e2e_symmetry_room_pools_and_cross_run_isolation():
             )
 
     # 2. Full E2E solve on Summer25 (default active rooms)
-    ds_summer = ingest.ingest_bytes(SUMMER25_WB.read_bytes(), weeks_in_term=base_cfg.get("weeks_in_term", 14))
+    ds_summer = ingest.ingest_bytes(SUMMER25_WB.read_bytes())
     ds_summer = policy_constraints.apply_policy_to_dataset(ds_summer, base_cfg)
     res_summer = solver.solve(ds_summer, base_cfg, time_limit_s=45)
     val_summer = res_summer["validation"]
@@ -316,7 +258,7 @@ def test_dual_workbook_e2e_symmetry_room_pools_and_cross_run_isolation():
     cfg_fall["physics_lab_rooms"] = ["Physics Lab"]
     cfg_fall["physics_lab_course_codes"] = ["PHY-1272"]
 
-    ds_fall = ingest.ingest_bytes(FALL2026_WB.read_bytes(), weeks_in_term=cfg_fall.get("weeks_in_term", 14))
+    ds_fall = ingest.ingest_bytes(FALL2026_WB.read_bytes())
     # Dynamically stagger weekends for the two newest non-service batches (per R1/D1)
     batch_sizes = defaultdict(set)
     for off in ds_fall["offerings"]:
@@ -383,8 +325,6 @@ def test_dual_workbook_e2e_symmetry_room_pools_and_cross_run_isolation():
     slot_pool_counts: dict[tuple[str, int, str], int] = defaultdict(int)
     for r in all_fall:
         rm = r["room"]
-        if rm == policy_constraints.TEACHER_BUSY_ONLY_ROOM:
-            continue
         if not r.get("is_lab"):
             p_kind = "theory"
         elif rm in phy_rooms:

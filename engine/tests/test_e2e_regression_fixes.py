@@ -1,5 +1,5 @@
 """End-to-end regression tests for engine ingest, dual-clock solve->render->parse,
-course/faculty/eligibility propagation, zero-height rows, and FastAPI guards.
+course/faculty propagation, zero-height rows, and FastAPI guards.
 """
 
 from __future__ import annotations
@@ -78,12 +78,12 @@ def _single_sheet_xlsx(sheet_name: str, rows_xml: str) -> bytes:
 
 def test_ingest_splits_slash_coteachers_and_treats_tba_as_pending():
     wb_bytes = build_workbook([
-        make_row(batch="66", section="B + C", code="CSE-2101", teacher="MFR / FK", classes=28),
-        make_row(batch="66", section="A", code="CSE-2103", teacher="TBA", classes=28),
-        make_row(batch="66", section="A", code="CSE-2105", teacher="Faculty-Pending", classes=28),
+        make_row(batch="66", section="B + C", code="CSE-2101", teacher="MFR / FK"),
+        make_row(batch="66", section="A", code="CSE-2103", teacher="TBA"),
+        make_row(batch="66", section="A", code="CSE-2105", teacher="Faculty-Pending"),
     ])
 
-    ds = ingest.ingest_bytes(wb_bytes, weeks_in_term=14)
+    ds = ingest.ingest_bytes(wb_bytes)
     by_code = {o["code"]: o for o in ds["offerings"]}
 
     co_taught = by_code["CSE-2101"]
@@ -142,13 +142,13 @@ def test_parse_rendered_skips_zero_height_hidden_rows():
 
 def test_dual_clock_e2e_summer_75m_and_fall_60m_round_trip():
     rows_data = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=28),
-        make_row(batch="66", section="A", code="CSE-1102", teacher="T2", classes=28),
-        make_row(batch="66", section="B", code="CSE-1103", teacher="T3", classes=28),
-        make_row(batch="66", section="B", code="CSE-1104", teacher="T4", classes=28),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1"),
+        make_row(batch="66", section="A", code="CSE-1102", teacher="T2"),
+        make_row(batch="66", section="B", code="CSE-1103", teacher="T3"),
+        make_row(batch="66", section="B", code="CSE-1104", teacher="T4"),
     ]
     wb_input = build_workbook(rows_data)
-    ds = ingest.ingest_bytes(wb_input, weeks_in_term=14)
+    ds = ingest.ingest_bytes(wb_input)
 
     # Profile A: Summer 75-min (3 before break, break_col G, Friday Jummah P4)
     summer_cfg = solver.load_config(
@@ -228,14 +228,13 @@ def test_dual_clock_e2e_summer_75m_and_fall_60m_round_trip():
     assert len(fall_parsed["rows"]) == len(fall_res["rows"])
 
 
-def test_eligibility_scoping_blocking_and_priority_and_room_pool_propagation():
-    # Allowlist scoping: T1 allowlisted ONLY on CSE-1101 -> still free to teach unconfigured CSE-1103
+def test_pending_course_and_room_pool_propagation():
     wb_scoped = build_workbook([
-        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=28),
-        make_row(batch="66", section="A", code="CSE-1103", teacher="T1", classes=28),
-        make_row(batch="66", section="A", code="CSE-1105", teacher="TBA", classes=28),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1"),
+        make_row(batch="66", section="A", code="CSE-1103", teacher="T1"),
+        make_row(batch="66", section="A", code="CSE-1105", teacher="TBA"),
     ])
-    ds = ingest.ingest_bytes(wb_scoped, weeks_in_term=14)
+    ds = ingest.ingest_bytes(wb_scoped)
 
     cfg = solver.load_config(
         override={
@@ -248,36 +247,13 @@ def test_eligibility_scoping_blocking_and_priority_and_room_pool_propagation():
                 {"name": "PHYS-1", "is_lab": True, "is_gallery": False, "room_pool_role": "physics_lab"},
                 {"name": "ACL-1", "is_lab": True, "is_gallery": False, "room_pool_role": "cse_lab"},
             ],
-            "eligibility": [
-                {"acronym": "T1", "course_code": "CSE-1101", "eligible": True, "priority": 1},
-                {"acronym": "T3", "course_code": "CSE-1105", "eligible": True, "priority": 1},
-                {"acronym": "T2", "course_code": "CSE-1105", "eligible": True, "priority": 2},
-            ],
         }
     )
     res = solver.solve(ds, cfg, time_limit_s=10)
     assert res["outcome"] in {"OPTIMAL", "FEASIBLE"}
     assigned_pending = {r["teacher_code"] for r in res["rows"] if r["subject_code"] == "CSE-1105"}
-    # Priority #1 (T3) beats Priority #2 (T2)
-    assert assigned_pending == {"T3"}
+    assert assigned_pending == {None}
     assert all(r["room"] in {"R-ACTIVE", "PHYS-1", "ACL-1"} for r in res["rows"])
-
-    # Blocking rule on fixed offering yields INPUT_ERROR with COURSE_ELIGIBILITY conflict
-    blocked_cfg = solver.load_config(
-        override={
-            **make_config(teachers=["T1", "T2"]),
-            "eligibility": [
-                {"acronym": "T1", "course_code": "CSE-1101", "eligible": False},
-            ],
-        }
-    )
-    blocked_ds = ingest.ingest_bytes(
-        build_workbook([make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=28)]),
-        weeks_in_term=14,
-    )
-    blocked_res = solver.solve(blocked_ds, blocked_cfg, time_limit_s=5, return_outcomes=True)
-    assert blocked_res["outcome"] == "INPUT_ERROR"
-    assert any(c["rule"] == "COURSE_ELIGIBILITY" for c in blocked_res["conflicts"])
 
 
 def test_parse_rendered_endpoint_round_trip_and_policy_toggles():

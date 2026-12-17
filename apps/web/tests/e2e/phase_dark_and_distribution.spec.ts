@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { importAssignments } from "./assignments";
 
 const SPEC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SCREENSHOT_DIR = path.resolve(
@@ -264,51 +265,21 @@ test.describe("UniVerse Academic Ledger v2 — 4-Layer Dual Theme, Dynamic Break
     expect(offDayContrastOk.ok, offDayContrastOk.reason).toBe(true);
     await saveScreenshot(page, "03_faculty_offdays_dark_fixed_1440x900.png");
 
-    // 3. Workbench `/admin/scheduling?preview=admin` Live Mode (neutral dot-pills) -> Preview Mode
+    // 3. Committee Rules in dark
     await page.goto("/admin/scheduling?preview=admin", {
       waitUntil: "networkidle",
     });
-    await saveScreenshot(page, "04_workbench_live_gated_dark_x_1440x900.png");
-
-    await page.goto("/admin/scheduling?preview=admin&workbench=sample", {
-      waitUntil: "networkidle",
-    });
+    await saveScreenshot(page, "04_committee_rules_dark_1440x900.png");
     await page.getByTestId("sidebar-collapse-toggle").click();
-    await page.waitForTimeout(250);
 
-    const workbenchTableMetrics = await page
-      .getByTestId("workbench-distribution-scroll")
-      .evaluate((el) => ({
-        scrollWidth: el.scrollWidth,
-        clientWidth: el.clientWidth,
-      }));
-    expect(
-      workbenchTableMetrics.scrollWidth,
-      `Workbench 14-col table overflow (${workbenchTableMetrics.scrollWidth} > ${workbenchTableMetrics.clientWidth})`,
-    ).toBeLessThanOrEqual(workbenchTableMetrics.clientWidth);
-
-    // 4. Workbench Stage 5 (Review & Diff) -> verify visible 7-day matrix rows & raised tabs!
-    await page.getByTestId("workbench-stage-review").click();
-    const stage5Matrix = page.getByTestId("stage5-candidate-matrix");
-    await expect(stage5Matrix).toBeVisible();
-    const stage5Rows = await stage5Matrix.locator("tbody tr").count();
-    expect(stage5Rows, "Stage 5 2D Matrix must render visible rows").toBeGreaterThan(0);
-    await saveScreenshot(page, "05_workbench_stage5_dark_x_1440x900.png");
-
-    // 5. Distribution Studio -> Generate Routine From Sheet -> zero "undefined" metrics!
+    // 5. Old distribution link -> Course Assignments -> import -> Generate Routine
     await page.goto("/admin/routine?tab=distribution&preview=admin", {
       waitUntil: "networkidle",
     });
-    await expect(page.getByTestId("distribution-local-draft-banner")).toBeVisible();
-    // Untouched sample rows must never reach the solver: blocked here, with a reason.
-    await expect(page.getByTestId("dist-generate-cta")).toBeDisabled();
-    await expect(page.getByTestId("dist-generate-hint")).toContainText("sample rows");
-
-    // A committee-edited draft can be solved.
-    await page.getByTestId("dist-add-offering-btn").click();
-    await expect(page.getByTestId("dist-generate-hint")).toHaveCount(0);
-    await page.getByTestId("dist-generate-cta").click();
-    await expect(page.getByTestId("generate-from-sheet-summary")).toBeVisible();
+    await expect(page).toHaveURL(/\/admin\/timetable\/course-assignments/);
+    await importAssignments(page, ["66,A,CSE-1101,Programming,3,,CSE,40,EBH"]);
+    await page.getByRole("link", { name: "Generate Routine" }).click();
+    await expect(page.getByTestId("generate-from-sheet-summary")).toContainText("1 rows ready");
     await page.getByTestId("run-cpsat-solver-btn").click();
     await expect(page.getByText("CP-SAT routine generation completed")).toBeVisible();
     expect(capturedMultipartGenerate).toBe(true);
@@ -371,10 +342,10 @@ test.describe("UniVerse Academic Ledger v2 — 4-Layer Dual Theme, Dynamic Break
     await page.goto("/admin/timetable/settings?preview=admin", {
       waitUntil: "networkidle",
     });
-    await expect(page.getByTestId("settings-midday-break-controls")).toBeVisible();
-    await expect(page.getByTestId("break-pos-4")).toHaveAttribute("aria-pressed", "true");
-    await page.getByTestId("break-pos-3").click();
-    await expect(page.getByTestId("break-pos-3")).toHaveAttribute("aria-pressed", "true");
+    const breakAfter = page.getByLabel("Break after slot");
+    await expect(breakAfter).toHaveValue("4");
+    await breakAfter.selectOption("3");
+    await page.getByRole("button", { name: "Fill all slots" }).click();
     await expect(page.getByTestId("timeline-break-block")).toContainText("12:45–13:10");
 
     // 8. Responsive checks: 1024x768 & 390x844 Dark Mode

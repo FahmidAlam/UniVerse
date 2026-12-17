@@ -196,9 +196,9 @@ begin
     raise exception 'FAIL: Admin could not read solver_jobs';
   end if;
 
-  -- 4a. Publish v1 with co-teachers ['MSR', 'EBH']
+  -- 4a. Publish v1 with co-teachers ['MSA', 'EBH']
   v_pub1 := public.publish_routine(
-    '[{"day":"Sunday","time_start":"08:50:00","time_end":"10:05:00","subject":"DBMS Lab","subject_code":"CSE-3102","teacher_name":"Mohammad Shoaib Rahman","teacher_code":"MSR","teacher_codes":["MSR","EBH"],"room":"ACL-1","batch":"58","section":"B+C","semester":6,"is_service":false}]'::jsonb,
+    '[{"day":"Sunday","time_start":"08:50:00","time_end":"10:05:00","subject":"DBMS Lab","subject_code":"CSE-3102","teacher_name":"Mohammad Shoaib Rahman","teacher_code":"MSA","teacher_codes":["MSA","EBH"],"room":"ACL-1","batch":"58","section":"B+C","semester":6,"is_service":false}]'::jsonb,
     'Stage 5C V1',
     'engine',
     '{"status":"OPTIMAL"}'::jsonb,
@@ -219,7 +219,7 @@ begin
    where routine_version_id = v_v1_id and is_active = true
    limit 1;
 
-  if v_primary <> 'MSR' or v_codes <> array['MSR', 'EBH']::text[] then
+  if v_primary <> 'MSA' or v_codes <> array['MSA', 'EBH']::text[] then
     raise exception 'FAIL: Co-teacher array mismatch (primary=%, codes=%)', v_primary, v_codes;
   end if;
 
@@ -297,7 +297,7 @@ begin
     from public.routines
    where routine_version_id = v_v3_id and is_active = true
    limit 1;
-  if v_codes <> array['MSR', 'EBH']::text[] then
+  if v_codes <> array['MSA', 'EBH']::text[] then
     raise exception 'FAIL: Restored routine did not preserve co-teacher array (got %)', v_codes;
   end if;
 

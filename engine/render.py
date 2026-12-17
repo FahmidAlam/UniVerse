@@ -5,6 +5,7 @@ import io
 import re
 from pathlib import Path
 
+import ingest
 import openpyxl
 from openpyxl.formatting.formatting import ConditionalFormattingList
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -35,6 +36,12 @@ _PLACEHOLDER_TEACHERS = {"", "TBA", "FACULTY-PENDING", "PENDING", "NONE", "NULL"
 def _normalize_semester_match(season: str, year_raw: str) -> str:
     year = f"20{year_raw}" if len(year_raw) == 2 else year_raw
     return f"{season.strip().capitalize()}-{year}"
+
+
+#: Shown when neither the caller nor the file names a semester.
+UNKNOWN_SEMESTER = "Current Semester"
+#: Batch name of Special courses that were placed by hand (CRS-09). The section holds the course code.
+SPECIAL_BATCH = "Special"
 
 
 def resolve_semester_label(
@@ -93,7 +100,7 @@ def resolve_semester_label(
         if m:
             return _normalize_semester_match(m.group(1), m.group(2))
 
-    return "Current Semester"
+    return UNKNOWN_SEMESTER
 HEADER_ROW = 2
 DATA_FIRST_ROW = 3
 #: Bottom of the template's designed cohort block, and therefore the maximum
@@ -223,6 +230,41 @@ def _batch_cell(batch: str):
         return batch
 
 
+def _keep_break_column_free(config: dict) -> dict:
+    """Move the period columns when the saved ones sit on the break column.
+
+    `break_after_period` decides where the break is; a column letter is only a
+    layout detail, so a stale one must not cost a finished routine its export.
+    """
+    letter = openpyxl.utils.get_column_letter
+    break_letter = letter(_break_column(config))
+    settings = config.get("settings") if isinstance(config.get("settings"), dict) else {}
+    after = config.get("break_after_period", settings.get("break_after_period"))
+    periods = sorted(config["periods"], key=lambda p: int(p["idx"]))
+    if after is None or all(str(p["col"]).upper() != break_letter for p in periods):
+        return config
+    at = sum(1 for p in periods if int(p["idx"]) <= int(after))
+    if at == 0:
+        return config
+    moved = [{**p, "col": letter(4 + i + (i >= at))} for i, p in enumerate(periods)]
+    return {**config, "periods": moved, "break_col": letter(4 + at)}
+
+
+def _cohort_of(row: dict) -> str:
+    return f"{row['batch']}-{row['section']}" if row["section"] else str(row["batch"])
+
+
+def ordered_cohorts(rows: list[dict]) -> list[str]:
+    """Grid rows for a routine that did not come straight from the solver.
+
+    Our numbered batches first, then other departments, then Special courses.
+    """
+    ours = {_cohort_of(r) for r in rows if str(r["batch"]).isdigit()}
+    others = {_cohort_of(r) for r in rows} - ours
+    special = {c for c in others if c.startswith(f"{SPECIAL_BATCH}-")}
+    return [*ingest._ordered_cohorts(ours), *sorted(others - special), *sorted(special)]
+
+
 def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
                  template_path: Path | None = None,
                  source_contract: dict | None = None,
@@ -237,6 +279,12 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
         semester_label or (config.get("semester_label") if isinstance(config, dict) else None)
     )
 
+    if service_rows and config.get("schedule_external_cohorts"):
+        # Other departments' classes were scheduled too (SEC-06), so print them after ours.
+        cohorts = [*cohorts, *sorted({_cohort_of(r) for r in service_rows} - set(cohorts))]
+        rows, service_rows = [*rows, *service_rows], None
+
+    config = _keep_break_column_free(config)
     pcol = {int(p["idx"]): openpyxl.utils.column_index_from_string(p["col"])
             for p in config["periods"]}
     break_col = _break_column(config)
@@ -264,8 +312,7 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
 
     by_cohort: dict[str, list[dict]] = {}
     for r in rows:
-        key = f"{r['batch']}-{r['section']}" if r["section"] else str(r["batch"])
-        by_cohort.setdefault(key, []).append(r)
+        by_cohort.setdefault(_cohort_of(r), []).append(r)
 
     for day in DAYS:
         if day not in wb.sheetnames:
@@ -337,7 +384,8 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
                 if not teacher_label or str(teacher_label).strip().upper() in ('FACULTY-PENDING', 'PENDING', 'NONE', 'NULL'):
                     teacher_label = 'TBA'
                 text = f"{s['subject_code']} {teacher_label} {s['room']}"
-                ws.cell(row=rr, column=col, value=text)
+                already = ws.cell(row=rr, column=col).value
+                ws.cell(row=rr, column=col, value=f"{already} / {text}" if already else text)
 
         if last_data >= DATA_FIRST_ROW:
             _rebuild_break_column(ws, day, last_data, last_data, config)
@@ -355,7 +403,8 @@ def render_bytes(rows: list[dict], cohorts: list[str], config: dict,
             cell.font = Font(name=_FONT_FAMILY, size=10, bold=True, color="FF000000")
             cell.alignment = Alignment(vertical="center", horizontal="left")
 
-    _rebuild_student_day_off_sheet(wb, cohorts, rows, config, resolved_semester)
+    student_cohorts = [c for c in cohorts if not c.startswith(f"{SPECIAL_BATCH}-")]
+    _rebuild_student_day_off_sheet(wb, student_cohorts, rows, config, resolved_semester)
     _rebuild_teacher_day_off_sheet(
         wb,
         [*rows, *(service_rows or [])],
@@ -1209,8 +1258,7 @@ if __name__ == "__main__":
     cfg = solver.load_config()
     ds = ingest.ingest_path(
         "routine generation files/Main_Distribution_Summer25.xlsx",
-        weeks_in_term=cfg["weeks_in_term"],
-        fixed_sessions_per_week=cfg.get("fixed_sessions_per_week"))
+        classes_per_week=cfg.get("classes_per_week"))
     res = solver.solve(ds, cfg, time_limit_s=20.0)
     data = render_bytes(res["rows"], ds["cohorts"], cfg)
     out = Path(__file__).parent / "out_routine.xlsx"

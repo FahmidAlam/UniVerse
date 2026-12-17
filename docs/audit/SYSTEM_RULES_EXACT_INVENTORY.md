@@ -1,7 +1,7 @@
 # UniVerse — Exact Inventory of All System Rules
 
 > **Purpose:** Complete, source-verified inventory of every scheduling, validation, ingest, room, faculty, section, distribution, and database rule currently present in UniVerse — capturing its **exact current ID (or lack of ID)**, exact mechanics/thresholds, and every place it appears across `engine/`, `supabase/`, `apps/web/`, and `lib/`.
-> **Status (2026-12-16):** Harmonization complete. §0 is the current state. §1–§5 are the audit baseline taken before the change and keep the old names on purpose.
+> **Status (2026-12-17):** Harmonization complete; 8 committee rules added (§0.4). §0 is the current state. §1–§5 are the audit baseline taken before the change and keep the old names on purpose.
 
 ---
 
@@ -17,28 +17,35 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 | `CAL-02` | Midday Break Detection | Calendar, Time Grid & Breaks | `R15` | hard | — |
 | `CAL-03` | Friday Jummah & Blocked Periods | Calendar, Time Grid & Breaks | `R15` | hard | `blocked_period_violations` |
 | `CAL-04` | Friday Load Minimization | Calendar, Time Grid & Breaks | — | soft | — |
-| `CAL-05` | Daytime First, Online Last Resort | Calendar, Time Grid & Breaks | — | hybrid | — |
+| `CAL-05` | Daytime First, Online Last Resort | Calendar, Time Grid & Breaks | — | hybrid | `online_session_violations` |
 | `CAL-06` | Late-Slot Avoidance | Calendar, Time Grid & Breaks | — | soft | — |
+| `CAL-07` | Friday Class Arrangement | Calendar, Time Grid & Breaks | — | hard | `friday_layout_violations` |
 | `SEC-01` | Consecutive Two-Day Section Weekend | Section & Cohort Schedules | `R1` · `D1` | hybrid | `r1_section_weekend_violations` |
 | `SEC-02` | Batch Off-Day Fairness | Section & Cohort Schedules | `R2` · `D1` | hard | `r2_batch_fairness_violations` |
 | `SEC-03` | Section Gap Limit | Section & Cohort Schedules | `R3` | hybrid | `r3_section_gap_violations` |
 | `SEC-04` | Section Daily Class Load | Section & Cohort Schedules | `SECTION_DAILY_CAP` | hybrid | `section_daily_cap_violations`, `section_min_daily_violations`, `section_daily_span_violations` |
 | `SEC-05` | Cohort Day Compactness | Section & Cohort Schedules | — | soft | — |
-| `SEC-06` | External & Retake Cohort Scheduling | Section & Cohort Schedules | — | hard | — |
+| `SEC-06` | Classes for Other Departments | Section & Cohort Schedules | — | hard | `other_department_room_violations` |
+| `SEC-07` | Weekly Class Days by Calendar | Section & Cohort Schedules | — | hybrid | `section_weekly_day_violations` |
+| `SEC-08` | Section Days to Avoid | Section & Cohort Schedules | — | soft | — |
 | `FAC-01` | Faculty Booked & External Slots | Faculty Availability & Workload | `R4` | hard | `r4_external_block_violations` |
 | `FAC-02` | Guest & External Faculty Availability | Faculty Availability & Workload | `R5` | hard | `r5_guest_availability_violations` |
-| `FAC-03` | Adjunct Teaching-Day Bands | Faculty Availability & Workload | `R6` · `D4` | hybrid | `r6_adjunct_band_violations` |
+| `FAC-03` | Adjunct Teaching-Day Limits | Faculty Availability & Workload | `R6` · `D4` | hybrid | `r6_adjunct_band_violations` |
 | `FAC-04` | Permanent Faculty Off-Days | Faculty Availability & Workload | `R7` · `D3` | hybrid | `r7_permanent_offday_violations`, `dayoff_violations` |
 | `FAC-05` | Faculty Preferred & Avoided Slots | Faculty Availability & Workload | `R8` | hybrid | `r8_strict_window_violations` |
 | `FAC-06` | SUST Adjunct Compactness | Faculty Availability & Workload | `R9` | hybrid | `r9_sust_gap_violations` |
 | `FAC-07` | Faculty Daily Class Load | Faculty Availability & Workload | `FACULTY_DAILY_CAP` | hybrid | `faculty_daily_cap_violations` |
 | `FAC-08` | Contractual Faculty Mode | Faculty Availability & Workload | — | hard | — |
-| `CRS-01` | Sessional Weekly Classes & 2+1 Pattern | Courses, Credits & Eligibility | `R12` · `D5` | hybrid | `r12_sessional_pattern_violations` |
-| `CRS-02` | Theory Credit Pattern & Low-Credit Blocks | Courses, Credits & Eligibility | `R13` · `D2` | hard | `r13_low_credit_theory_violations` |
-| `CRS-03` | One Class of a Course per Day | Courses, Credits & Eligibility | — | hybrid | `same_day_sessions` |
-| `CRS-04` | Lab Next to Its Theory Class | Courses, Credits & Eligibility | — | hybrid | `lab_theory_violations` |
-| `CRS-05` | Teacher–Course Eligibility | Courses, Credits & Eligibility | `COURSE_ELIGIBILITY` | hybrid | `ineligible_assignments` |
-| `CRS-06` | Pending Teacher Selection | Courses, Credits & Eligibility | — | hybrid | `unresolved_teachers` |
+| `FAC-09` | Weekly Days Off for Every Teacher | Faculty Availability & Workload | — | hybrid | `faculty_weekly_days_off_violations` |
+| `FAC-10` | Adjunct Compact Days | Faculty Availability & Workload | — | hybrid | `adjunct_compactness_violations` |
+| `CRS-01` | Sessional Weekly Classes & 2+1 Pattern | Courses, Credits & Assignments | `R12` · `D5` | hybrid | `r12_sessional_pattern_violations` |
+| `CRS-02` | Theory Credit Pattern & Low-Credit Blocks | Courses, Credits & Assignments | `R13` · `D2` | hard | `r13_low_credit_theory_violations` |
+| `CRS-03` | One Class of a Course per Day | Courses, Credits & Assignments | — | hybrid | `same_day_sessions` |
+| `CRS-04` | Lab Next to Its Theory Class | Courses, Credits & Assignments | — | hybrid | `lab_theory_violations` |
+| `CRS-05` | Course Assignments | Courses, Credits & Assignments | `COURSE_ELIGIBILITY` | hard | — |
+| `CRS-06` | Sections Without a Teacher | Courses, Credits & Assignments | — | hybrid | `unresolved_teachers` |
+| `CRS-07` | Labs of a Double-Class Theory | Courses, Credits & Assignments | — | hard | `double_theory_lab_violations` |
+| `CRS-08` | Classes per Week by Course | Courses, Credits & Assignments | — | hard | — |
 | `RM-01` | Room Pools & Room Identity | Rooms, Lab Pools & Capacity | `R14` | hard | `unknown_rooms` |
 | `RM-02` | Course-to-Room Pool Matching | Rooms, Lab Pools & Capacity | — | hard | `lab_room_violations` |
 | `RM-03` | Shared ECL Lab Windows | Rooms, Lab Pools & Capacity | `R10` | hard | `r10_ecl_window_violations` |
@@ -47,6 +54,7 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 | `RM-06` | CSE Lab Theory Overflow | Rooms, Lab Pools & Capacity | — | hybrid | — |
 | `RM-07` | Tri-Semester Room Isolation | Rooms, Lab Pools & Capacity | — | hard | `tri_semester_room_pool_violations` |
 | `RM-08` | Room Capacity & Joint-Section Gallery Priority | Rooms, Lab Pools & Capacity | — | hybrid | `room_capacity_violations` |
+| `RM-09` | Fixed Course Rooms | Rooms, Lab Pools & Capacity | — | hard | `fixed_room_violations` |
 | `ING-01` | Distribution Source Integrity | Distribution & Workbook Ingestion | `CD1` | ingest | — |
 | `ING-02` | Offering Consolidation & Co-Teachers | Distribution & Workbook Ingestion | — | ingest | `teacher_assignment_mismatches` |
 | `ING-03` | Hidden, Red & Struck-Out Row Exclusion | Distribution & Workbook Ingestion | — | ingest | — |
@@ -61,7 +69,7 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 
 `D1` covers `SEC-01` and `SEC-02`, `R14` covers `RM-01` and `RM-05`, and `R15` covers `CAL-01` to `CAL-03`. A lookup by legacy ID alone returns `SEC-01`, `RM-05` and `CAL-01`.
 
-### 0.2 What Stayed the Same
+### 0.2 What Stayed the Same During Harmonization
 
 - All violation keys, database columns, enum values and solver arithmetic.
 - `rule` on a conflict keeps its old value (`R7`, `FACULTY_DAILY_CAP`). `rule_id`, `legacy_rule` and `legacy_ids` sit beside it.
@@ -69,8 +77,24 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 
 ### 0.3 Known Remaining Gaps
 
-- `timetable_settings.weights.spread` ("Balanced Daily Load") and `service_scope` ("External Service Course Handling") are saved but the solver reads neither. Both controls now say so and carry no rule badge.
+- `timetable_settings.weights.spread` ("Balanced Daily Load") is saved but the solver does not read it. The control says so and carries no rule badge. `service_scope` is not read either, so its control ("External Service Course Handling") was removed from Settings; the column stays.
 - Flutter mobile does not receive the configured Jummah period, so it recognises the break from the usual prayer window and shows only the real gap between classes.
+- Student counts are blank, so the Ready check says that seats are not checked. Until a count is entered, joint theory classes use the gallery and single sections use normal classrooms (`RM-08`).
+
+### 0.4 Rules Added for the Routine Committee
+
+| Rule | Set in | Stored in |
+| :--- | :--- | :--- |
+| `CAL-07` Friday Class Arrangement | Committee Rules | `policy_payload` |
+| `SEC-07` Weekly Class Days by Calendar | Committee Rules; calendar per batch in Batches | `policy_payload`, `section_policies.calendar_system` |
+| `SEC-08` Section Days to Avoid | Batches | `section_policies.avoid_days`, `avoid_day_rank` |
+| `FAC-09` Weekly Days Off for Every Teacher | Committee Rules | `policy_payload` |
+| `FAC-10` Adjunct Compact Days | Committee Rules | `policy_payload` |
+| `CRS-07` Labs of a Double-Class Theory | Committee Rules; one course in Courses | `policy_payload`, `catalog_courses.lab_layout` |
+| `CRS-08` Classes per Week by Course | Courses | `catalog_courses.default_weekly_sessions` |
+| `RM-09` Fixed Course Rooms | Courses | `catalog_courses.fixed_rooms` |
+
+`CAL-05`, `SEC-04`, `FAC-03`, `FAC-05`, `FAC-07`, `CRS-01` and `CRS-05` kept their IDs and gained settings. No rule holds a semester value in code: this semester's values are in `supabase/seed/private/clean_start_spring_2027_part_*.sql` (kept out of Git). The columns come from migration `20261217000000_routine_committee_rules.sql`.
 
 ---
 
@@ -118,7 +142,7 @@ Right now, rules across UniVerse fall into **five separate, overlapping naming b
 | Exact Current Tag | Type | Exact Behavior in Code | Engine / DB Source | UI Exposure |
 | :--- | :--- | :--- | :--- | :--- |
 | **`CD1`** | Preflight / Distribution Contract | **Course Distribution Source Integrity:** Original `.xlsx` immutable + SHA-256 verified; cell corrections restricted to rows `>= 6`, cols `A..L`, optimistic concurrency (`40001`), artifact invalidation on edit; flags pending/blank teachers (`cd1-pending-teachers`) and uncached formulas in cols `J`/`L` (`cd1-uncached-formulas`). | `engine/distribution.py`, `engine/preflight.py` (`cd1-*`), `20261106130000` SQL | **0 occurrences** in `apps/web/src/` or `lib/` copy (only rendered dynamically when `PreflightReadinessStage` prints raw `{item.rule_id}`) |
-| **`COURSE_ELIGIBILITY`** | Presolve + CP-SAT + Validation | **Teacher-Course & Section-Scoped Qualification:** (1) `is_eligible=False` (Blocked) always wins; (2) if any teacher is `Allowed` for a course, unlisted teachers are blocked (`not_in_allowlist`); (3) section-scoped `required` (`Must Teach`) must match fixed teacher, max 1 required teacher per pending offering, must be active/allowed; (4) `preferred` sections apply soft mismatch penalty `250`; priority rank applies soft penalty `1000 * min(98, rank - 1)` (dynamic) or `min(4, p - 1)` (fixed). | `engine/policy_constraints.py` (`course_teacher_assignment_blocked`), `engine/solver.py` (`ineligible_assignments`), `013` & `20261201` SQL | `ManageCourseEligibilityPage` (unnumbered), `SolverDiagnosticsPanel` (explicitly checks `conflict.rule === "COURSE_ELIGIBILITY"`), `validationGate.ts` (`Ineligible Assignments`) |
+| **`COURSE_ELIGIBILITY`** *(retired)* | Legacy id of `CRS-05` | **Course Assignments:** the saved distribution decides who teaches which course in which section. The separate list of allowed, blocked and required teachers is no longer read, written or sent to the engine; its old table stays as history. | `timetable_distribution_boards.rows`, `engine/ingest.py` | `ManageCourseAssignmentsPage`; read-only on `ManageFacultyPage` |
 | **`FACULTY_DAILY_CAP`** | Hard Cap + Soft Target | **Faculty Daily Load Bounds (`0–4` Target, `5` Hard Cap):** Hard cap `<= max_faculty_classes_per_day` (default `5`); soft penalty `150` per class above `faculty_target_max_classes_per_day` (default `4`); 0-class days always permitted. | `engine/policy_constraints.py` (`faculty_daily_cap_exceeded`, `faculty_daily_cap_violations`, `soft_metrics.max_faculty_daily_classes`) | `SolverDiagnosticsPanel` (`Faculty Daily Load (0–4 normal)`), `validationGate.ts` (`Faculty Daily Cap (>5 Classes/Day) Violations`), `dashboardMetrics.ts` (`faculty >5/day`, `Faculty worst-case load`); *conflictingly bundled under `R6` in `TimetableSettingsPage` ledger* |
 | **`SECTION_DAILY_CAP`** | Hard Cap + Hard Min-2 + Soft Target & Span | **Section Daily Load Bounds (Hard Min-2, `2–5` Target, `6` Hard Cap & Edge Anchoring):** Hard cap `<= 6` (`section_hard_max_classes_per_day`); hard min `>= 2` on active daytime days via CP-SAT domain `{0, min..cap}` whenever mathematically reachable (else soft shortfall `250` / fallback `12`); soft 6th-class penalty `5000`; hard daily span `<= 6`, soft span-over-5 penalty `1500`; soft edge-anchoring penalty `20` (prefer starting P1 or ending last period). | `engine/policy_constraints.py` (`section_daily_cap_exceeded`, `section_daily_cap_violations`, `section_min_daily_violations`, `section_daily_span_violations`, `soft_metrics.section_daily_classes`) | `SolverDiagnosticsPanel` (`Section Daily Load (2–5 target)`), `dashboardMetrics.ts` (`section >6/day`, `Section worst-case load`, `Single-class section days`); *missing from `validationGate.ts` `POLICY_VIOLATION_LABELS`* |
 
@@ -146,7 +170,7 @@ Right now, rules across UniVerse fall into **five separate, overlapping naming b
 11. **CSE Lab Theory Overflow (`allow_theory_in_cse_labs`, default `False`):** Only CSE theory without non-theory pool overrides fitting room headcount may overflow into free CSE labs; Hall's-style CP-SAT bounds guarantee strict sessional priority + soft spillover penalty (`12`).
 12. **Tri-Semester Room Isolation (`calendar_pool = 'tri_semester'`):** Sections with `section_policies.calendar_system = 'trimester'` are hard-bound to `tri_semester` rooms when configured (`tri_semester_room_pool_violations`); bi-semester sections prefer non-trimester rooms first across 5-pass Phase 2 allocation.
 13. **Room Headcount Capacity & Joint-Section Gallery Priority (Hard Capacity + Soft Priority):** `students <= room.capacity` enforced in Phase 1 & Phase 2 (best-fit ascending capacity); joint sections (`+`) prefer `gallery` before `general`, single sections prefer `general` before `gallery`.
-14. **External / Non-Numeric & Retake Cohort Handling (`schedule_external_cohorts`, default `False`):** When `False`, `is_service` rows mark teachers busy with virtual room `"External"` (consuming zero physical room capacity); when `True`, non-numeric/retake cohorts receive full slots & rooms.
+14. **Classes for Other Departments (`SEC-06`, `schedule_external_cohorts`, default `False`):** Rows whose batch is another department (`CE`, `EEE`, `BuA`, …) are `is_service`. When `False`, the solver places none of them: no day, slot or room. They still show on the Faculty page and in the dashboard's teaching load, and still count toward a light load. When `True`, they are placed only in rooms with `room_pool_role = "other"`, never in CSE rooms and never online; without such a room the solver stops with `other_department_no_room`, or with `other_department_room_shortage` when they do not fit. Retake, improvement and M.Sc. groups are always ours; a retake group without a section is scheduled only when the switch is on.
 15. **Contractual Faculty Mode (`employment_type = 'contractual'`):** Exempt from Permanent R7 off-day counts and Guest R5 empty-whitelist blocks; only blocked if all academic days are marked off.
 
 ### 4.3 Workbook Ingest, Rendered Upload & Security Rules (`engine/ingest.py`, `parse_rendered.py`, `security_guards.py`)
@@ -154,11 +178,11 @@ Right now, rules across UniVerse fall into **five separate, overlapping naming b
 17. **Red-Row, Strikethrough & Explicit Exclude-Marker Filtering (`red_marked_row`):** Excludes rows with explicit exclude column tokens, red fill on Batch (or Section+Code), red font on Batch/Code/Teacher, or strikethrough on Batch/Code/Title (preserving CSE project rows where only Code+Title are red).
 18. **Non-Timetabled Project / Thesis / Internship / Capstone Exclusion (`non_timetabled_project`):** Excludes rows with `Conducting Department` in `project`/`project/*`/`thesis`, or project/thesis/internship/capstone titles (non-lab) with blank teachers or red Code+Title.
 19. **Offering Consolidation & Weekly Session Precedence:** Merges rows by `(cohort, normalized_course_code)` summing `classes_total` and collapsing co-teachers (`/ , & +`); retains blank/TBA teachers as pending; session derivation precedence: `fixed_sessions_per_week` → `ceil(classes_total / weeks_in_term)` → `Class/Week` → credit defaults → `2`.
-20. **Clock-Aware Rendered-Workbook Validation (`parse_rendered.py`):** Automatic Friday Jummah overlap detection (`12:55–14:10` in `auto` mode, or `p1..p12` / `off`), auto-matching `blocked_periods` only when workbook clocks match configured settings, plus opt-in off-day / lab-room / eligibility cross-checks and 9 blocking + 2 advisory counters.
+20. **Clock-Aware Rendered-Workbook Validation (`parse_rendered.py`):** Automatic Friday Jummah overlap detection (`12:55–14:10` in `auto` mode, or `p1..p12` / `off`), auto-matching `blocked_periods` only when workbook clocks match configured settings, plus opt-in off-day / lab-room cross-checks and 9 blocking + 2 advisory counters.
 21. **Zero-Trust OOXML Upload & Rate/Concurrency Guards (`security_guards.py`):** `.xlsx`-only, `<= 15 MiB` compressed, `<= 100 MiB` uncompressed, `<= 100x` ratio, `<= 2000` entries, `<= 100` sheets, rejects OLE2/encrypted/macros/ActiveX/path-traversal/executables; sliding-window `429` rate limiters (`10/60s` generate, `30/60s` parse) + `MAX_CONCURRENT_SOLVES` (`1` on Render).
 
 ### 4.4 Validation Gates, Dashboard Health & DB/Publication Rules (`validationGate.ts`, `dashboardMetrics.ts`, `supabase/`)
-22. **20 Core Blocking Validation Counters (`validationGate.ts` / `solver.py::_validate`):** `missing_courses`, `under_scheduled`, `over_scheduled`, `unexpected_courses`, `teacher_clashes`, `cohort_clashes`, `room_clashes`, `same_day_sessions`, `ineligible_assignments`, `dayoff_violations`, `blocked_period_violations`, `lab_room_violations`, `unplaced_rooms`, `lab_theory_violations`, `invalid_time_slots`, `invalid_days`, `teacher_assignment_mismatches`, `unknown_rooms`, `room_capacity_violations`, `unresolved_teachers` (+ `policy_violation_count` summing all 19 policy violation counters).
+22. **19 Core Blocking Validation Counters (`validationGate.ts` / `solver.py::_validate`):** `missing_courses`, `under_scheduled`, `over_scheduled`, `unexpected_courses`, `teacher_clashes`, `cohort_clashes`, `room_clashes`, `same_day_sessions`, `dayoff_violations`, `blocked_period_violations`, `lab_room_violations`, `unplaced_rooms`, `lab_theory_violations`, `invalid_time_slots`, `invalid_days`, `teacher_assignment_mismatches`, `unknown_rooms`, `room_capacity_violations`, `unresolved_teachers` (+ `policy_violation_count` summing all 27 policy violation counters).
 23. **Pre-Publish Safety Gates (`validationGate.ts` + `publish_routine()`):** Blocks publish if any blocking counter > 0 or `ok !== true`, if run used a private rehearsal profile (`runWasPrivatePreview`), if baseline config tables are empty without confirmation, or if co-teachers exist when `coTeacherStorageLive === false`. DB `publish_routine()` enforces admin/scoped `publish`, optimistic revision version (`40001`), optional fresh `validation_report` check, single active version per scope, and non-destructive `snapshot_rows` archival.
 24. **Dashboard Scheduling Health (`0–100`) Deductions (`dashboardMetrics.ts`):** 10 weighted signals (`hard-constraints` cap ≤69, `tba-rooms` cap ≤84, `missing-room-pool` cap ≤84, `slot-capacity` cap ≤84, `room-spread`, `faculty-worst-case` 5/day, `section-worst-case` 6/day, `section-under-min` single-class day, `r7-advisory`, `baseline-incomplete`).
 

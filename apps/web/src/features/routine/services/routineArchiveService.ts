@@ -648,7 +648,6 @@ const DEV_PREVIEW_VERSIONS: RoutineVersionRecord[] = [
       cohort_clashes: 0,
       room_clashes: 0,
       same_day_sessions: 0,
-      ineligible_assignments: 0,
       dayoff_violations: 0,
       blocked_period_violations: 0,
       lab_room_violations: 0,

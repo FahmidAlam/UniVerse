@@ -44,29 +44,23 @@ describe("ClockTime & TimetableSettings contract", () => {
     expect(reversedErr).toMatch(/strictly after its start time/i);
   });
 
-  it("validates weeks_in_term (1..52), fixed_sessions_per_week (null or 0..7), and Friday Jummah P4 sync", () => {
+  it("validates classes per week and Friday Jummah P4 sync", () => {
     const base = getDefaultSettings();
 
-    expect(() =>
-      toSettingsUpsertPayload({ ...base, weeks_in_term: 0 }),
-    ).toThrow(/between 1 and 52/i);
+    // A count outside 1 to 6 is not a number of classes a week.
+    expect(
+      toSettingsUpsertPayload({
+        ...base,
+        classes_per_week: { theory: { "3": 2, "2": 9 }, lab: { "1.5": 2 } },
+      }).classes_per_week,
+    ).toEqual({ theory: { "3": 2 }, lab: { "1.5": 2 } });
 
-    expect(() =>
-      toSettingsUpsertPayload({ ...base, weeks_in_term: 53 }),
-    ).toThrow(/between 1 and 52/i);
-
-    expect(() =>
-      toSettingsUpsertPayload({ ...base, fixed_sessions_per_week: 8 }),
-    ).toThrow(/between 0 and 7/i);
-
-    const validNull = toSettingsUpsertPayload({
+    const payload = toSettingsUpsertPayload({
       ...base,
-      fixed_sessions_per_week: null,
       friday_no_p4: true,
       blocked_periods: { Tuesday: [6] },
     });
-    expect(validNull.fixed_sessions_per_week).toBeNull();
-    expect(validNull.blocked_periods).toEqual({
+    expect(payload.blocked_periods).toEqual({
       Tuesday: [6],
       Friday: [4],
     });

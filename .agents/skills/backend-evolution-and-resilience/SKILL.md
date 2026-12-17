@@ -5,7 +5,7 @@ description: Safe database migrations, cross-platform contracts (Postgres, FastA
 
 # UniVerse Backend Evolution & System Resilience
 
-Evolve UniVerse's shared backend (Supabase 42-table Postgres schema across 27 migrations, FastAPI + OR-Tools CP-SAT engine, Edge Functions, React Web Admin Console, and Flutter Android/iOS Mobile) safely without breaking live clients or losing routine data.
+Evolve UniVerse's shared backend (Supabase 42-table Postgres schema across 29 migrations, FastAPI + OR-Tools CP-SAT engine, Edge Functions, React Web Admin Console, and Flutter Android/iOS Mobile) safely without breaking live clients or losing routine data.
 
 ## 1. Expand–Contract Migrations & Environment Governance
 

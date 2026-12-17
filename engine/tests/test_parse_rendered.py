@@ -757,7 +757,7 @@ def test_service_rows_subject_titles_and_friday_p4_jummah():
         f'{_text("D2", "CSE-1101")}{_text("E2", "EBH")}{_text("F2", "RAB-302")}'
         f'{_text("G2", "08:50")}{_text("H2", "10:05")}</row>'
         f'<row r="3">{_text("A3", "Sunday")}{_text("B3", "BBA")}{_text("C3", "A")}'
-        f'{_text("D3", "CSE-1199")}{_text("E3", "MSR")}{_text("F3", "RAB-305")}'
+        f'{_text("D3", "CSE-1199")}{_text("E3", "MSA")}{_text("F3", "RAB-305")}'
         f'{_text("G3", "08:50")}{_text("H3", "10:05")}</row>'
     )
     res = parse_rendered.parse_rendered_workbook(
@@ -943,9 +943,6 @@ def test_stale_summer_p4_blocked_period_does_not_block_fall_4_before_break_and_v
             {"name": "RAB-301", "is_lab": False},
             {"name": "RAB-302", "is_lab": False},
         ],
-        "eligibility": [
-            {"acronym": "BBB", "course_code": "CSE-1101", "eligible": True},
-        ],
     }
 
     # 1. Default auto mode: ignores stale Summer P4 block because clocks differ, detects Jummah on P5!
@@ -977,7 +974,7 @@ def test_stale_summer_p4_blocked_period_does_not_block_fall_4_before_break_and_v
     assert p5_res["validation"]["ok"] is True
     assert p5_res["validation"]["blocked_period_violations"] == 0
 
-    # 4. Off mode + optional off-day / lab / eligibility toggles
+    # 4. Off mode + optional off-day / lab toggles
     strict_res = parse_rendered.parse_rendered_workbook(
         workbook,
         config=stale_summer_config,
@@ -985,12 +982,10 @@ def test_stale_summer_p4_blocked_period_does_not_block_fall_4_before_break_and_v
             "friday_jummah_mode": "off",
             "check_teacher_off_days": True,
             "check_room_and_lab_rules": True,
-            "check_course_eligibility": True,
         },
     )
     assert strict_res["validation"]["blocked_period_violations"] == 0
     assert strict_res["validation"]["dayoff_violations"] == 1
-    assert strict_res["validation"]["ineligible_assignments"] == 1
     assert strict_res["validation"]["lab_room_violations"] == 1
     assert strict_res["validation"]["ok"] is False
 

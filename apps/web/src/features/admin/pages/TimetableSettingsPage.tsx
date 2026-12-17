@@ -1,10 +1,8 @@
 import {
   Clock,
   Lock,
-  Plus,
   Sliders,
   Sparkle,
-  Trash,
   WarningCircle,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,13 +21,22 @@ import { RulerSlider } from "@/components/ui/RulerSlider";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
+import { resolveMiddayBreak } from "@/core/utils/breakPolicy";
 import {
-  applyMiddayBreakToPeriods,
-  resolveMiddayBreak,
-} from "@/core/utils/breakPolicy";
+  gapsAfter,
+  MAX_GAP_MINUTES,
+  slotLength,
+  slotMoves,
+  withGapAfter,
+  withSlotLength,
+} from "@/core/utils/slotTimes";
+import { ClassesPerWeekCard } from "@/features/admin/components/ClassesPerWeekCard";
+import { MinutesInput, SlotTimesQuickSetup } from "@/features/admin/components/SlotTimesEditor";
+import { fetchRoutines } from "@/features/routine/services/routineService";
 import { ClockTime } from "@/core/utils/clockTime";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import {
+  changeSlotTimes,
   fetchTimetableSettings,
   ONLINE_SLOT_COL,
   ONLINE_SLOT_IDX,
@@ -46,6 +53,12 @@ import {
   type SolverWeights,
   type TimetableSettingsRecord,
 } from "@/features/admin/services/settingsService";
+import {
+  OTHER_DEPARTMENTS_HELP,
+  OTHER_DEPARTMENTS_OPTIONS,
+  OTHER_DEPARTMENTS_TITLE,
+  otherDepartmentsStatus,
+} from "@/features/routine/services/otherDepartments";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { RuleBadge } from "@/components/ui/RuleBadge";
 import { RULES, getDomain } from "@/core/rules/ruleRegistry";
@@ -110,9 +123,8 @@ export function TimetableSettingsPage() {
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>("clock");
   const [draft, setDraft] = useState<TimetableSettingsRecord | null>(null);
-  const [fixedInput, setFixedInput] = useState<string>("");
-  const [newBatchKey, setNewBatchKey] = useState("");
-  const [newBatchSemester, setNewBatchSemester] = useState("1");
+  /** Classes students see at the old times, when a save would change those times. */
+  const [publishedAtOldTimes, setPublishedAtOldTimes] = useState<number | null>(null);
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
 
   const {
@@ -130,11 +142,6 @@ export function TimetableSettingsPage() {
   useEffect(() => {
     if (savedSettings) {
       setDraft(structuredClone(savedSettings));
-      setFixedInput(
-        savedSettings.fixed_sessions_per_week !== null
-          ? String(savedSettings.fixed_sessions_per_week)
-          : "",
-      );
     }
   }, [savedSettings]);
 
@@ -150,6 +157,8 @@ export function TimetableSettingsPage() {
     () => resolveMiddayBreak(draft?.periods ?? []),
     [draft?.periods],
   );
+
+  const gapAfter = useMemo(() => gapsAfter(draft?.periods ?? []), [draft?.periods]);
 
   const effectiveJummahPeriod = useMemo(
     () => (draft ? resolveEffectiveFridayJummahPeriod(draft) : null),
@@ -170,27 +179,32 @@ export function TimetableSettingsPage() {
     if (!draft) return null;
     const periodError = ClockTime.validateMonotonicPeriods(draft.periods);
     if (periodError) return periodError;
-    if (
-      !Number.isInteger(draft.weeks_in_term) ||
-      draft.weeks_in_term < 1 ||
-      draft.weeks_in_term > 52
-    ) {
-      return "Teaching weeks in term must be between 1 and 52.";
-    }
     if (draft.working_days.length === 0) {
       return "Select at least one active working day.";
-    }
-    const fixed = draft.fixed_sessions_per_week;
-    if (fixed !== null && (!Number.isInteger(fixed) || fixed < 0 || fixed > 7)) {
-      return "Fixed sessions per week must be empty (derived) or between 0 and 7.";
     }
     return null;
   }, [draft]);
 
   const saveMutation = useMutation({
-    mutationFn: (nextSettings: TimetableSettingsRecord) =>
-      saveTimetableSettings(nextSettings, isDevPreview),
-    onSuccess: (persisted) => {
+    mutationFn: async ({
+      next,
+      moveClasses,
+    }: {
+      next: TimetableSettingsRecord;
+      moveClasses: boolean;
+    }) => {
+      // Times and published classes change in one step, before the other settings.
+      const moved = moveClasses
+        ? await changeSlotTimes(savedSettings?.periods ?? [], next, isDevPreview)
+        : 0;
+      return { persisted: await saveTimetableSettings(next, isDevPreview), moved };
+    },
+    onSuccess: ({ persisted, moved }) => {
+      setPublishedAtOldTimes(null);
+      if (moved > 0) {
+        void queryClient.invalidateQueries({ queryKey: ["admin-routines"] });
+        void queryClient.invalidateQueries({ queryKey: ["admin-routine-archive"] });
+      }
       queryClient.setQueryData<TimetableSettingsRecord>(
         ["admin-timetable-settings", isDevPreview],
         structuredClone(persisted),
@@ -205,12 +219,11 @@ export function TimetableSettingsPage() {
         queryKey: ["admin-engine-baseline-config"],
       });
       setDraft(structuredClone(persisted));
-      setFixedInput(
-        persisted.fixed_sessions_per_week !== null
-          ? String(persisted.fixed_sessions_per_week)
-          : "",
+      toast.success(
+        moved > 0
+          ? `Saved timetable settings and moved ${moved} published classes`
+          : "Saved timetable settings",
       );
-      toast.success("Saved timetable settings");
     },
     onError: (err) => {
       toast.error("Could not save timetable settings", {
@@ -220,14 +233,40 @@ export function TimetableSettingsPage() {
     },
   });
 
+  const handleSave = async () => {
+    if (!draft || saveMutation.isPending) return;
+    if (validationError) {
+      toast.error(validationError);
+      return;
+    }
+    const moves = slotMoves(savedSettings?.periods ?? [], draft.periods);
+    if (moves.length > 0) {
+      try {
+        const routines = await queryClient.fetchQuery({
+          queryKey: ["admin-routines", isDevPreview],
+          queryFn: () => fetchRoutines(isDevPreview),
+        });
+        const starts = new Set(moves.map((m) => m.from_start));
+        const affected = routines.filter(
+          (r) => r.is_active !== false && starts.has(ClockTime.toHm(r.time_start)),
+        ).length;
+        if (affected > 0) {
+          setPublishedAtOldTimes(affected);
+          return;
+        }
+      } catch (err) {
+        toast.error("Could not check the published routine, so nothing was saved", {
+          description: err instanceof Error ? err.message : undefined,
+        });
+        return;
+      }
+    }
+    saveMutation.mutate({ next: draft, moveClasses: false });
+  };
+
   const handleDiscard = () => {
     if (!savedSettings) return;
     setDraft(structuredClone(savedSettings));
-    setFixedInput(
-      savedSettings.fixed_sessions_per_week !== null
-        ? String(savedSettings.fixed_sessions_per_week)
-        : "",
-    );
     setDiscardDialogOpen(false);
     toast.message("Reverted unsaved settings edits");
   };
@@ -369,32 +408,6 @@ export function TimetableSettingsPage() {
     });
   };
 
-  const addSemesterMapping = () => {
-    const batch = newBatchKey.trim().toUpperCase();
-    const sem = Number.parseInt(newBatchSemester, 10);
-    if (!batch || !Number.isInteger(sem) || sem < 1 || sem > 12) {
-      toast.error("Enter a valid batch label and semester (1–12).");
-      return;
-    }
-    setDraft((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        semester_map: { ...prev.semester_map, [batch]: sem },
-      };
-    });
-    setNewBatchKey("");
-  };
-
-  const removeSemesterMapping = (batch: string) => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev.semester_map };
-      delete next[batch];
-      return { ...prev, semester_map: next };
-    });
-  };
-
   const tabs: Array<{
     id: SettingsTabId;
     label: string;
@@ -492,13 +505,13 @@ export function TimetableSettingsPage() {
           >
           {activeTab === "clock" && (
             <div className="space-y-4">
-              <section className="ledger-card grid gap-4 p-5 md:grid-cols-3">
-                <div>
+              <section className="ledger-card p-5">
+                <div className="max-w-[320px]">
                   <label
                     htmlFor="settings-semester-label"
                     className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
                   >
-                    Active Term Label
+                    Semester
                   </label>
                   <input
                     id="settings-semester-label"
@@ -516,62 +529,14 @@ export function TimetableSettingsPage() {
                   />
                 </div>
 
-                <div>
-                  <RulerSlider
-                    id="settings-weeks"
-                    label="Teaching Weeks (1–52)"
-                    unit="wks"
-                    min={1}
-                    max={52}
-                    step={1}
-                    majorEvery={10}
-                    value={Math.min(52, Math.max(1, draft.weeks_in_term || 1))}
-                    onChange={(next) =>
-                      setDraft((prev) =>
-                        prev ? { ...prev, weeks_in_term: next } : prev,
-                      )
-                    }
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="settings-fixed-sessions"
-                    className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
-                  >
-                    Fixed Sessions / Week (optional 0–7)
-                  </label>
-                  <input
-                    id="settings-fixed-sessions"
-                    type="text"
-                    inputMode="numeric"
-                    value={fixedInput}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setFixedInput(raw);
-                      const trimmed = raw.trim();
-                      setDraft((prev) => {
-                        if (!prev) return prev;
-                        if (trimmed === "") {
-                          return { ...prev, fixed_sessions_per_week: null };
-                        }
-                        if (/^\d+$/.test(trimmed)) {
-                          return {
-                            ...prev,
-                            fixed_sessions_per_week: Number.parseInt(
-                              trimmed,
-                              10,
-                            ),
-                          };
-                        }
-                        return { ...prev, fixed_sessions_per_week: -1 };
-                      });
-                    }}
-                    placeholder="Blank = derived from credit"
-                    className="font-mono-tabular h-[38px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:outline-none"
-                  />
-                </div>
               </section>
+
+              <ClassesPerWeekCard
+                table={draft.classes_per_week}
+                onChange={(classes_per_week) =>
+                  setDraft((prev) => (prev ? { ...prev, classes_per_week } : prev))
+                }
+              />
 
               <section className="ledger-card p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -614,15 +579,13 @@ export function TimetableSettingsPage() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                        Regular Daily On-Campus Period Clock
+                        Slot Times
                       </h2>
                       <RuleBadge rule="CAL-01" />
                     </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                      24-hour <code className="font-mono-tabular">HH:MM</code>{" "}
-                      boundaries for regular on-campus classes across workbook
-                      columns{" "}
-                      <code className="font-mono-tabular">D, E, F, H, I, J, K</code>.
+                      Set once here. The website, the solver and the Excel file all use
+                      these times.
                     </p>
                   </div>
 
@@ -672,110 +635,14 @@ export function TimetableSettingsPage() {
                   </div>
                 </div>
 
-                {/* Dynamic Midday Break Position & Window */}
-                <div
-                  data-testid="settings-midday-break-controls"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5"
-                >
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                      Midday Break Position
-                    </span>
-                    <div
-                      role="group"
-                      aria-label="Midday break position"
-                      className="inline-flex h-[32px] items-center rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] p-0.5"
-                    >
-                      {(
-                        [
-                          { id: 3, label: "After P3", testId: "break-pos-3" },
-                          { id: 4, label: "After P4", testId: "break-pos-4" },
-                          { id: 5, label: "After P5", testId: "break-pos-5" },
-                          { id: null, label: "No Break", testId: "break-pos-none" },
-                        ] as const
-                      ).map((opt) => {
-                        const active = middayBreak.afterPeriodIdx === opt.id;
-                        return (
-                          <button
-                            key={String(opt.id)}
-                            type="button"
-                            data-testid={opt.testId}
-                            aria-pressed={active}
-                            onClick={() =>
-                              setDraft((prev) =>
-                                prev
-                                  ? withPeriodsAndJummahSync(
-                                      prev,
-                                      applyMiddayBreakToPeriods(
-                                        prev.periods,
-                                        opt.id,
-                                        middayBreak.durationMinutes || 25,
-                                      ),
-                                      true,
-                                    )
-                                  : prev,
-                              )
-                            }
-                            className={cn(
-                              "h-[26px] rounded-[5px] border px-2.5 text-[11.5px] font-medium transition-colors",
-                              active
-                                ? "border-[var(--border-strong)] bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                                : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
-                            )}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 text-[12px]">
-                    <label
-                      htmlFor="break-duration-input"
-                      className="text-[var(--ink-secondary)]"
-                    >
-                      Duration (min)
-                    </label>
-                    <input
-                      id="break-duration-input"
-                      data-testid="break-duration-input"
-                      type="number"
-                      min={15}
-                      max={90}
-                      step={5}
-                      disabled={middayBreak.afterPeriodIdx === null}
-                      value={
-                        middayBreak.afterPeriodIdx === null
-                          ? 0
-                          : middayBreak.durationMinutes
-                      }
-                      onChange={(e) => {
-                        const val = Number.parseInt(e.target.value, 10);
-                        if (!Number.isFinite(val)) return;
-                        setDraft((prev) =>
-                          prev
-                            ? withPeriodsAndJummahSync(
-                                prev,
-                                applyMiddayBreakToPeriods(
-                                  prev.periods,
-                                  middayBreak.afterPeriodIdx,
-                                  val,
-                                ),
-                                false,
-                              )
-                            : prev,
-                        );
-                      }}
-                      className="font-mono-tabular h-[30px] w-[66px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2 text-[12px] text-[var(--ink-primary)] disabled:opacity-50"
-                    />
-                    <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
-                      {middayBreak.afterPeriodIdx === null
-                        ? "Continuous slots"
-                        : `${middayBreak.start}–${middayBreak.end}`}
-                    </span>
-                  </div>
-                </div>
+                <SlotTimesQuickSetup
+                  periods={draft.periods}
+                  onFill={(periods) =>
+                    setDraft((prev) =>
+                      prev ? withPeriodsAndJummahSync(prev, periods, true) : prev,
+                    )
+                  }
+                />
 
                 {/* Visual Daily Period Timeline Strip */}
                 <div
@@ -836,7 +703,7 @@ export function TimetableSettingsPage() {
                             <div
                               data-testid="timeline-break-block"
                               className="flex flex-col items-center justify-center rounded-[5px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-center"
-                              title={`Midday Break (${middayBreak.start}–${middayBreak.end})`}
+                              title={`Break (${middayBreak.start}–${middayBreak.end})`}
                             >
                               <span className="font-mono-tabular text-[10.5px] font-semibold text-[var(--ink-secondary)]">
                                 Break
@@ -870,12 +737,13 @@ export function TimetableSettingsPage() {
                         <th className="py-2 pr-3">Excel Col</th>
                         <th className="py-2 pr-3">Start (HH:MM)</th>
                         <th className="py-2 pr-3">End (HH:MM)</th>
-                        <th className="py-2 pr-3">Mode</th>
+                        <th className="py-2 pr-3">Length (min)</th>
+                        <th className="py-2 pr-3">Gap After (min)</th>
                         <th className="py-2 text-right">Excluded</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-subtle)]">
-                      {regularPeriods.map((period) => {
+                      {regularPeriods.map((period, i) => {
                         const isExcluded = draft.excluded_periods.includes(
                           period.idx,
                         );
@@ -921,9 +789,46 @@ export function TimetableSettingsPage() {
                               />
                             </td>
                             <td className="py-2.5 pr-3">
-                              <span className="text-[12px] text-[var(--ink-muted)]">
-                                On-Campus
-                              </span>
+                              <MinutesInput
+                                label={`Slot ${period.idx} length in minutes`}
+                                min={30}
+                                max={180}
+                                value={slotLength(period)}
+                                onChange={(minutes) =>
+                                  setDraft((prev) =>
+                                    prev
+                                      ? withPeriodsAndJummahSync(
+                                          prev,
+                                          withSlotLength(prev.periods, period.idx, minutes),
+                                        )
+                                      : prev,
+                                  )
+                                }
+                              />
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              {middayBreak.afterPeriodIdx === period.idx ? (
+                                <span className="font-mono-tabular text-[12.5px] text-[var(--ink-secondary)]">
+                                  Break, {middayBreak.durationMinutes}
+                                </span>
+                              ) : gapAfter[i] === undefined ? null : (
+                                <MinutesInput
+                                  label={`Gap after slot ${period.idx} in minutes`}
+                                  min={0}
+                                  max={MAX_GAP_MINUTES}
+                                  value={gapAfter[i]!}
+                                  onChange={(minutes) =>
+                                    setDraft((prev) =>
+                                      prev
+                                        ? withPeriodsAndJummahSync(
+                                            prev,
+                                            withGapAfter(prev.periods, period.idx, minutes),
+                                          )
+                                        : prev,
+                                    )
+                                  }
+                                />
+                              )}
                             </td>
                             <td className="py-2.5 text-right">
                               <Switch
@@ -1030,79 +935,6 @@ export function TimetableSettingsPage() {
                 )}
               </section>
 
-              <section className="ledger-card space-y-3 p-5">
-                <div>
-                  <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                    Batch to Semester Map
-                  </h2>
-                  <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                    Maps intake batch labels (e.g.{" "}
-                    <code className="font-mono-tabular">60</code>) to numeric
-                    semester levels (1–12).
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={newBatchKey}
-                    onChange={(e) => setNewBatchKey(e.target.value)}
-                    placeholder="e.g. Batch 60"
-                    aria-label="Batch label"
-                    className="font-mono-tabular h-[36px] min-w-[160px] w-[184px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px]"
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    max={12}
-                    value={newBatchSemester}
-                    onChange={(e) => setNewBatchSemester(e.target.value)}
-                    aria-label="Semester number"
-                    className="font-mono-tabular h-[36px] w-[96px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px]"
-                  />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={addSemesterMapping}
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                    <span>Add Mapping</span>
-                  </Button>
-                </div>
-
-                {Object.keys(draft.semester_map).length === 0 ? (
-                  <p className="text-[12.5px] text-[var(--ink-muted)]">
-                    No explicit batch-to-semester overrides configured yet.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {Object.entries(draft.semester_map)
-                      .sort(([a], [b]) => a.localeCompare(b))
-                      .map(([batch, sem]) => (
-                        <div
-                          key={batch}
-                          className="inline-flex items-center gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[12.5px]"
-                        >
-                          <span className="font-mono-tabular font-semibold text-[var(--ink-primary)]">
-                            {batch}
-                          </span>
-                          <span className="text-[var(--ink-muted)]">-&gt;</span>
-                          <span className="font-mono-tabular text-[var(--ink-secondary)]">
-                            Sem {sem}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => removeSemesterMapping(batch)}
-                            aria-label={`Remove batch ${batch}`}
-                            className="text-[var(--ink-muted)] hover:text-[var(--sem-conflict-ink)]"
-                          >
-                            <Trash size={13} aria-hidden="true" />
-                          </button>
-                        </div>
-                      ))}
-                  </div>
-                )}
-              </section>
             </div>
           )}
 
@@ -1246,53 +1078,39 @@ export function TimetableSettingsPage() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                        Schedule Non-Numeric &amp; Retake Cohorts
+                        {OTHER_DEPARTMENTS_TITLE}
                       </h2>
                       <RuleBadge rule="SEC-06" />
                     </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                      Choose whether the engine schedules class times and rooms
-                      for non-numeric or Retake groups taught by CSE faculty
-                      (like ARCH, EEE, or Retake), or only marks the teacher
-                      busy.
+                      {OTHER_DEPARTMENTS_HELP}
                     </p>
                   </div>
                   <Badge
                     tone={draft.schedule_external_cohorts ? "lab" : "neutral"}
                     data-testid="schedule-external-cohorts-status-badge"
                   >
-                    {draft.schedule_external_cohorts
-                      ? "Schedule Classes & Rooms"
-                      : "Only Mark Teacher Busy"}
+                    {otherDepartmentsStatus(Boolean(draft.schedule_external_cohorts))}
                   </Badge>
                 </div>
 
                 <div
                   role="group"
-                  aria-label="Schedule Non-Numeric & Retake Cohorts"
+                  aria-label={OTHER_DEPARTMENTS_TITLE}
                   className="grid gap-3 md:grid-cols-2"
                 >
-                  {[
-                    {
-                      value: false,
-                      testId: "external-cohorts-busy-only-btn",
-                      title: "Only Mark Teacher Busy (Default)",
-                      desc: "Blocks the CSE teacher's time for these rows without assigning rooms or class slots for the group.",
-                    },
-                    {
-                      value: true,
-                      testId: "external-cohorts-schedule-btn",
-                      title: "Schedule Classes & Rooms",
-                      desc: "Assigns time slots and rooms for these non-numeric and Retake groups alongside regular classes.",
-                    },
-                  ].map((opt) => {
+                  {OTHER_DEPARTMENTS_OPTIONS.map((opt) => {
                     const selected =
                       Boolean(draft.schedule_external_cohorts) === opt.value;
                     return (
                       <button
                         key={String(opt.value)}
                         type="button"
-                        data-testid={opt.testId}
+                        data-testid={
+                          opt.value
+                            ? "external-cohorts-schedule-btn"
+                            : "external-cohorts-leave-out-btn"
+                        }
                         aria-pressed={selected}
                         onClick={() =>
                           setDraft((prev) =>
@@ -1409,93 +1227,29 @@ export function TimetableSettingsPage() {
               </section>
 
               <section
-                data-testid="low-credit-theory-mode-section"
-                className="ledger-card space-y-3 p-5"
+                data-testid="match-room-sizes-section"
+                className="ledger-card flex items-center justify-between gap-4 p-5"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                        2-Credit CSE Theory Slot Mode
-                      </h2>
-                      <RuleBadge rule="CRS-02" />
-                    </div>
-                    <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                      Choose whether 1–2 credit CSE theory courses default to 2
-                      consecutive slots on a single day or 1 class/week (1 slot
-                      per class). Individual courses (such as ML) can still be
-                      marked as 2 consecutive slots in Manage Courses.
-                    </p>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                      Match Rooms to Student Numbers
+                    </h2>
+                    <RuleBadge rule="RM-08" />
                   </div>
-                  <Badge
-                    tone={
-                      draft.low_credit_cse_theory_consecutive !== false
-                        ? "theory"
-                        : "joint"
-                    }
-                    data-testid="low-credit-theory-mode-badge"
-                  >
-                    {draft.low_credit_cse_theory_consecutive !== false
-                      ? "2 Consecutive Slots"
-                      : "1 Slot / Class"}
-                  </Badge>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                    Off: every room fits every section, and seats are ignored. On: a class only
+                    gets a room with enough seats, using the numbers in Rooms and Batches.
+                  </p>
                 </div>
-
-                <div
-                  role="group"
-                  aria-label="2-Credit CSE Theory Slot Mode"
-                  className="grid gap-3 md:grid-cols-2"
-                >
-                  {[
-                    {
-                      value: true,
-                      testId: "low-credit-theory-consecutive-btn",
-                      title: "2 Consecutive Slots on 1 Day (Default)",
-                      desc: "Schedules 1–2 credit CSE theory courses as 2 back-to-back non-break-crossing slots in the same room.",
-                    },
-                    {
-                      value: false,
-                      testId: "low-credit-theory-single-btn",
-                      title: "1 Slot per Class (1 Class/Week)",
-                      desc: "Schedules 2-credit theory courses as 1 class/week unless explicitly marked as a 2-consecutive-slot exception in Courses.",
-                    },
-                  ].map((opt) => {
-                    const selected =
-                      (draft.low_credit_cse_theory_consecutive !== false) ===
-                      opt.value;
-                    return (
-                      <button
-                        key={String(opt.value)}
-                        type="button"
-                        data-testid={opt.testId}
-                        aria-pressed={selected}
-                        onClick={() =>
-                          setDraft((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  low_credit_cse_theory_consecutive: opt.value,
-                                }
-                              : prev,
-                          )
-                        }
-                        className={cn(
-                          "rounded-[var(--r-control)] border p-3.5 text-left transition-colors",
-                          selected
-                            ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
-                        )}
-                      >
-                        <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                          {opt.title}
-                        </div>
-                        <p className="mt-1 text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
-                          {opt.desc}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
+                <Switch
+                  id="match-room-sizes-switch"
+                  checked={draft.match_room_sizes}
+                  onCheckedChange={(match_room_sizes) =>
+                    setDraft((prev) => (prev ? { ...prev, match_room_sizes } : prev))
+                  }
+                  aria-label="Match rooms to student numbers"
+                />
               </section>
 
               <section
@@ -1569,62 +1323,6 @@ export function TimetableSettingsPage() {
                                   guest_pending_availability_mode: opt.value,
                                 }
                               : prev,
-                          )
-                        }
-                        className={cn(
-                          "rounded-[var(--r-control)] border p-3.5 text-left transition-colors",
-                          selected
-                            ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]",
-                        )}
-                      >
-                        <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                          {opt.title}
-                        </div>
-                        <p className="mt-1 text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
-                          {opt.desc}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section className="ledger-card space-y-3 p-5">
-                <div>
-                  <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                    External Service Course Handling
-                  </h2>
-                  <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                    Controls how cross-department GED or external service-course
-                    validation records are treated (separate from CSE-taught
-                    non-numeric &amp; Retake cohort scheduling above). Stored with
-                    the settings; the current solver does not read it.
-                  </p>
-                </div>
-
-                <div className="grid gap-3 md:grid-cols-2">
-                  {[
-                    {
-                      value: "resource_only" as const,
-                      title: "Track Room & Batch Resources",
-                      desc: "Reserves rooms and batch slots while respecting home-department allocation limits.",
-                    },
-                    {
-                      value: "ignore" as const,
-                      title: "Ignore Service Records",
-                      desc: "Excludes external service rows completely from active departmental solver constraints.",
-                    },
-                  ].map((opt) => {
-                    const selected = draft.service_scope === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() =>
-                          setDraft((prev) =>
-                            prev ? { ...prev, service_scope: opt.value } : prev,
                           )
                         }
                         className={cn(
@@ -1800,15 +1498,7 @@ export function TimetableSettingsPage() {
             }
             saveLabel="Save Settings"
             onDiscard={() => setDiscardDialogOpen(true)}
-            onSave={() => {
-              if (!draft) return;
-              if (validationError) {
-                toast.error(validationError);
-                return;
-              }
-              if (saveMutation.isPending) return;
-              saveMutation.mutate(draft);
-            }}
+            onSave={() => void handleSave()}
           />
 
           <ConfirmDialog
@@ -1819,6 +1509,20 @@ export function TimetableSettingsPage() {
             confirmLabel="Discard Changes"
             tone="destructive"
             onConfirm={handleDiscard}
+          />
+
+          <ConfirmDialog
+            open={publishedAtOldTimes !== null}
+            onOpenChange={(open) => {
+              if (!open) setPublishedAtOldTimes(null);
+            }}
+            title={`Move ${publishedAtOldTimes ?? 0} published classes to the new times?`}
+            description="These classes are in the published routine. Students and teachers see the new times as soon as you save. Every class stays in the same slot and room."
+            confirmLabel="Save and Move Classes"
+            isPending={saveMutation.isPending}
+            onConfirm={() => {
+              if (draft) saveMutation.mutate({ next: draft, moveClasses: true });
+            }}
           />
         </>
       )}

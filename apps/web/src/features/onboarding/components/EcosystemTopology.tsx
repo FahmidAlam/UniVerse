@@ -66,7 +66,7 @@ const HUB_NODE: TopologyNodeMeta = {
   title: "UniVerse CP-SAT Engine",
   subtitle: "FastAPI + OR-Tools solver",
   caption:
-    "The FastAPI OR-Tools CP-SAT solver validates inputs across 20 checks and produces clash-free schedules persisted to Supabase.",
+    "The FastAPI OR-Tools CP-SAT solver validates inputs across 19 checks and produces clash-free schedules persisted to Supabase.",
   connectedTo: [
     "distributions",
     "policies",

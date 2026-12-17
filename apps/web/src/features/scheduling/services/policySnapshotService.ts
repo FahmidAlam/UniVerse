@@ -1,5 +1,11 @@
-import { EngineJobError } from "@/features/routine/services/timetableEngineService";
-import { getEngineBaseUrl } from "@/services/engineHealth";
+import {
+  COMMITTEE_RULE_DEFAULTS,
+  DAILY_LOAD_DEFAULTS,
+  readCommitteeRules,
+  readDailyLoad,
+  type CommitteeRulePolicy,
+  type DailyLoadPolicy,
+} from "@/features/scheduling/services/committeeRulePolicy";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 export interface AdjunctDayBandsConfig {
@@ -10,8 +16,9 @@ export interface AdjunctDayBandsConfig {
   four_plus_courses_max_days: number;
 }
 
-export interface PolicySnapshotPayload {
-  daily_slot_count: 6 | 7;
+export interface PolicySnapshotPayload
+  extends CommitteeRulePolicy,
+    DailyLoadPolicy {
   allow_online_slot: boolean;
   friday_no_p4: boolean;
   auto_resolve_undeclared_off_days: boolean;
@@ -46,79 +53,23 @@ export interface PolicySnapshotRecord {
 }
 
 export interface SavePolicySnapshotInput {
-  revisionId?: string | null;
   scopeId?: string | null;
   label: string;
   defaultSectionWeekend: [string, string];
   batchMaxOffDaySpread: number;
   maxSectionInternalGap: number;
   allowSessionalAcrossBreak: boolean;
-  physicsLabCourseCodes: string[];
   policyPayload: PolicySnapshotPayload;
 }
 
-export interface PreflightCheckItem {
-  id: string;
-  /** Canonical registry ID; reports stored by older engines carry `R7`-style IDs. */
-  rule_id: string;
-  legacy_rule?: string;
-  legacy_ids?: string[];
-  category: string;
-  status: "passed" | "warning" | "blocker";
-  severity: "info" | "warning" | "critical";
-  title: string;
-  description: string;
-  target_stage: "distribution" | "policy" | "readiness" | "generate" | "review";
-  target_row?: number;
-  affected_entities: string[];
-}
-
-export interface PreflightValidationReport {
-  ok: boolean;
-  policy_hash: string;
-  allow_sessional_across_break: boolean;
-  checks: PreflightCheckItem[];
-  blockers: PreflightCheckItem[];
-  warnings: PreflightCheckItem[];
-  summary: {
-    blocker_count: number;
-    warning_count: number;
-    passed_count: number;
-    active_faculty_count: number;
-    active_room_count: number;
-    active_course_count: number;
-    active_section_count: number;
-    allow_sessional_across_break: boolean;
-  };
-  rule_coverage: string[];
-  legacy_rule_coverage?: string[];
-}
-
-export interface ValidationArtifactRecord {
-  id: string;
-  revision_id: string;
-  artifact_kind: string;
-  status: "current" | "stale";
-  invalidated_at: string | null;
-  policy_snapshot_id: string | null;
-  payload: PreflightValidationReport | Record<string, unknown>;
-  summary: Record<string, unknown>;
-  has_blockers: boolean;
-  created_at: string;
-  updated_at: string | null;
-}
-
 export const DEFAULT_POLICY_SNAPSHOT_FORM: SavePolicySnapshotInput = {
-  revisionId: null,
   scopeId: null,
   label: "Committee Policy Snapshot",
   defaultSectionWeekend: ["Friday", "Saturday"],
   batchMaxOffDaySpread: 1,
   maxSectionInternalGap: 1,
   allowSessionalAcrossBreak: false, // CRS-01 explicit opt-in default false
-  physicsLabCourseCodes: [],
   policyPayload: {
-    daily_slot_count: 7,
     allow_online_slot: false,
     friday_no_p4: true,
     auto_resolve_undeclared_off_days: true,
@@ -136,6 +87,8 @@ export const DEFAULT_POLICY_SNAPSHOT_FORM: SavePolicySnapshotInput = {
       four_plus_courses_min_days: 4,
       four_plus_courses_max_days: 5,
     },
+    ...DAILY_LOAD_DEFAULTS,
+    ...COMMITTEE_RULE_DEFAULTS,
   },
 };
 
@@ -186,10 +139,6 @@ function normalizePolicySnapshotRow(
       : [],
     policy_payload: {
       ...rawPayload,
-      daily_slot_count:
-        Number(rawPayload.daily_slot_count ?? defaults.daily_slot_count) === 6
-          ? 6
-          : 7,
       allow_online_slot: Boolean(
         rawPayload.allow_online_slot ?? defaults.allow_online_slot,
       ),
@@ -250,6 +199,8 @@ function normalizePolicySnapshotRow(
             defaults.adjunct_day_bands.four_plus_courses_max_days,
         ),
       },
+      ...readDailyLoad(rawPayload),
+      ...readCommitteeRules(rawPayload),
     },
     policy_hash: String(raw.policy_hash ?? ""),
     created_by: raw.created_by ? String(raw.created_by) : null,
@@ -258,14 +209,14 @@ function normalizePolicySnapshotRow(
 }
 
 export async function readActivePolicySnapshot(
-  params: { revisionId?: string | null; scopeId?: string | null },
+  params: { scopeId?: string | null },
   client: Pick<NonNullable<typeof supabase>, "rpc"> | null = supabase,
 ): Promise<PolicySnapshotRecord | null> {
   if (!isSupabaseConfigured && client === supabase) return null;
   if (!client) return null;
 
   const { data, error } = await client.rpc("read_active_policy_snapshot", {
-    p_revision_id: params.revisionId ?? null,
+    p_revision_id: null,
     p_scope_id: params.scopeId ?? null,
   });
 
@@ -287,20 +238,15 @@ export async function savePolicySnapshot(
   }
 
   const rpcPayload = {
-    p_revision_id: input.revisionId ?? null,
+    p_revision_id: null,
     p_scope_id: input.scopeId ?? null,
     p_label: input.label.trim() || "Committee Policy Snapshot",
     p_default_section_weekend: [...input.defaultSectionWeekend],
     p_batch_max_off_day_spread: input.batchMaxOffDaySpread,
     p_max_section_internal_gap: input.maxSectionInternalGap,
     p_allow_sessional_across_break: Boolean(input.allowSessionalAcrossBreak),
-    p_physics_lab_course_codes: Array.from(
-      new Set(
-        input.physicsLabCourseCodes
-          .map((c) => c.trim().toUpperCase())
-          .filter(Boolean),
-      ),
-    ),
+    // Courses owns its Physics Lab mark; the database still expects the field.
+    p_physics_lab_course_codes: [],
     p_policy_payload: input.policyPayload,
   };
 
@@ -310,109 +256,4 @@ export async function savePolicySnapshot(
   }
 
   return normalizePolicySnapshotRow(data as Record<string, unknown>);
-}
-
-export async function fetchLatestValidationArtifact(
-  revisionId: string,
-): Promise<ValidationArtifactRecord | null> {
-  if (!isSupabaseConfigured || !supabase || !revisionId) return null;
-
-  const { data, error } = await supabase
-    .from("course_distribution_artifacts")
-    .select(
-      "id, revision_id, artifact_kind, status, invalidated_at, policy_snapshot_id, payload, summary, has_blockers, created_at, updated_at",
-    )
-    .eq("revision_id", revisionId)
-    .eq("artifact_kind", "validation_report")
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(error.message);
-  }
-  return (data as ValidationArtifactRecord | null) ?? null;
-}
-
-export async function saveValidationReportArtifact(
-  params: {
-    revisionId: string;
-    policySnapshotId?: string | null;
-    report: PreflightValidationReport;
-  },
-  client: Pick<NonNullable<typeof supabase>, "rpc"> | null = supabase,
-): Promise<ValidationArtifactRecord> {
-  if (!client) {
-    throw new Error(
-      "Persisting validation artifacts requires an authenticated Supabase session.",
-    );
-  }
-
-  const { data, error } = await client.rpc("save_validation_report_artifact", {
-    p_revision_id: params.revisionId,
-    p_policy_snapshot_id: params.policySnapshotId ?? null,
-    p_payload: params.report,
-    p_summary: params.report.summary,
-    p_has_blockers: !params.report.ok || params.report.blockers.length > 0,
-  });
-
-  if (error) {
-    throw new Error(error.message);
-  }
-  return data as ValidationArtifactRecord;
-}
-
-export async function validatePolicyReadiness(
-  payload: {
-    policy_snapshot: Record<string, unknown>;
-    faculty: Array<Record<string, unknown>>;
-    rooms: Array<Record<string, unknown>>;
-    courses: Array<Record<string, unknown>>;
-    sections: Array<Record<string, unknown>>;
-    settings: Record<string, unknown>;
-    offerings?: Array<Record<string, unknown>>;
-  },
-  signal?: AbortSignal,
-): Promise<PreflightValidationReport> {
-  const baseUrl = getEngineBaseUrl();
-  let authHeader: Record<string, string> = {};
-  if (isSupabaseConfigured && supabase) {
-    try {
-      const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token;
-      if (token) authHeader = { Authorization: `Bearer ${token}` };
-    } catch {
-      authHeader = {};
-    }
-  }
-
-  const res = await fetch(`${baseUrl}/api/timetable/validate-policy-readiness`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      ...authHeader,
-    },
-    body: JSON.stringify(payload),
-    signal,
-  });
-
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const json = (await res.json()) as { detail?: string };
-      if (typeof json.detail === "string") detail = json.detail;
-    } catch {
-      // ignore non-json
-    }
-    if (res.status === 401 || res.status === 403) {
-      throw new EngineJobError("auth", `Engine authorization failed (${res.status}): ${detail}`, res.status);
-    }
-    if (res.status === 429) {
-      throw new EngineJobError("rate-limited", detail, 429);
-    }
-    throw new EngineJobError("http", `Preflight validation failed (${res.status}): ${detail}`, res.status);
-  }
-
-  return (await res.json()) as PreflightValidationReport;
 }

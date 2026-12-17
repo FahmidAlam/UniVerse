@@ -38,10 +38,6 @@ def _solve_raw(rows: list[dict], raw_cfg: dict, time_limit_s: float = 15.0):
     cfg = solver.load_config(override=raw_cfg)
     ds = ingest.ingest_bytes(
         build_workbook(rows),
-        weeks_in_term=cfg["weeks_in_term"],
-        fixed_sessions_per_week=cfg.get("fixed_sessions_per_week"),
-        committee_policy=cfg.get("committee_policy"),
-        courses_catalog=cfg.get("courses_catalog") or None,
     )
     res = solver.solve(ds, cfg, time_limit_s=time_limit_s, return_outcomes=True)
     return ds, cfg, res
@@ -51,7 +47,7 @@ def test_section_daily_bounds_target_2_to_5_avoiding_single_class_and_six_class_
     """Section with 10 weekly classes on a 7-slot grid stays strictly within 2..5 classes
     per active day (zero 1-class days and zero 6-class days)."""
     rows = [
-        make_row(batch="66", section="A", code=f"CSE-11{i*2+1:02d}", teacher=f"T{i+1}", classes=28)
+        make_row(batch="66", section="A", code=f"CSE-11{i*2+1:02d}", teacher=f"T{i+1}")
         for i in range(5)
     ]  # 5 courses x 2 sessions = 10 sessions
     raw_cfg = {
@@ -66,7 +62,6 @@ def test_section_daily_bounds_target_2_to_5_avoiding_single_class_and_six_class_
             {"acronym": f"T{i+1}", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]}
             for i in range(5)
         ],
-        "weeks_in_term": 14,
         "policy_snapshot": domain.CommitteePolicySnapshot().to_dict(),
     }
     _, _, res = _solve_raw(rows, raw_cfg)
@@ -89,7 +84,7 @@ def test_section_six_classes_ignored_when_five_feasible_but_allowed_as_worst_cas
     11 classes -> 6+5 fallback succeeds; 13 classes -> INFEASIBLE (>6/day hard cap)."""
     def _build_case(num_courses: int):
         rows = [
-            make_row(batch="66", section="A", code=f"CSE-21{i*2+1:02d}", teacher=f"T{i+1}", classes=14)
+            make_row(batch="66", section="A", code=f"CSE-21{i*2+1:02d}", teacher=f"T{i+1}", weekly=1)
             for i in range(num_courses)
         ]
         raw_cfg = {
@@ -99,7 +94,6 @@ def test_section_six_classes_ignored_when_five_feasible_but_allowed_as_worst_cas
                 {"name": "RAB-301", "is_lab": False, "is_gallery": False, "capacity": 50, "room_pool_role": "general"},
             ],
             "teachers": [{"acronym": f"T{i+1}", "off_days": []} for i in range(num_courses)],
-            "weeks_in_term": 14,
         }
         return _solve_raw(rows, raw_cfg)
 
@@ -155,10 +149,10 @@ def test_section_allows_right_to_left_afternoon_slot_placement_without_gap_viola
     """Flexible placement: when teachers are only free in late afternoon slots (P4..P7),
     the solver packs right-to-left cleanly without artificial infeasibility or >2-slot gaps."""
     rows = [
-        make_row(batch="66", section="A", code="CSE-3101", teacher="G1", classes=14),
-        make_row(batch="66", section="A", code="CSE-3103", teacher="G2", classes=14),
-        make_row(batch="66", section="A", code="CSE-3105", teacher="G3", classes=14),
-        make_row(batch="66", section="A", code="CSE-3107", teacher="G4", classes=14),
+        make_row(batch="66", section="A", code="CSE-3101", teacher="G1", weekly=1),
+        make_row(batch="66", section="A", code="CSE-3103", teacher="G2", weekly=1),
+        make_row(batch="66", section="A", code="CSE-3105", teacher="G3", weekly=1),
+        make_row(batch="66", section="A", code="CSE-3107", teacher="G4", weekly=1),
     ]
     raw_cfg = {
         "days": ["Sunday"],
@@ -176,7 +170,6 @@ def test_section_allows_right_to_left_afternoon_slot_placement_without_gap_viola
             }
             for i in range(1, 5)
         ],
-        "weeks_in_term": 14,
     }
     _, _, res = _solve_raw(rows, raw_cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -192,7 +185,7 @@ def test_faculty_daily_load_allows_zero_class_days_and_prefers_0_to_4_over_5():
     never 5+5+0), and only use 5/day when strictly forced."""
     # (a) 10 classes across 3 open days -> max 4/day (e.g., 4+4+2 or 4+3+3), NOT 5+5+0
     rows_10 = [
-        make_row(batch="66", section=sec, code=f"CSE-12{i*2+1:02d}", teacher="PROF1", classes=14)
+        make_row(batch="66", section=sec, code=f"CSE-12{i*2+1:02d}", teacher="PROF1", weekly=1)
         for i, sec in enumerate(["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"])
     ]
     cfg_3days = {
@@ -204,7 +197,6 @@ def test_faculty_daily_load_allows_zero_class_days_and_prefers_0_to_4_over_5():
         "teachers": [
             {"acronym": "PROF1", "employment_type": "permanent", "off_days": ["Wednesday", "Thursday"]},
         ],
-        "weeks_in_term": 14,
     }
     _, _, res_3d = _solve_raw(rows_10, cfg_3days)
     assert res_3d["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -220,7 +212,7 @@ def test_faculty_daily_load_allows_zero_class_days_and_prefers_0_to_4_over_5():
 
     # (b) Lightly loaded permanent teacher (2 classes across 5 attendance days) naturally has 0-class days
     rows_light = [
-        make_row(batch="66", section="A", code="CSE-1201", teacher="LIGHT1", classes=28),
+        make_row(batch="66", section="A", code="CSE-1201", teacher="LIGHT1"),
     ]
     cfg_light = {
         "days": list(WEEKDAYS),
@@ -231,7 +223,6 @@ def test_faculty_daily_load_allows_zero_class_days_and_prefers_0_to_4_over_5():
         "teachers": [
             {"acronym": "LIGHT1", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]},
         ],
-        "weeks_in_term": 14,
         "policy_snapshot": domain.CommitteePolicySnapshot().to_dict(),
     }
     _, _, res_light = _solve_raw(rows_light, cfg_light)
@@ -246,7 +237,7 @@ def test_section_min_two_and_max_six_span_are_hard_enforced_and_validated():
     """Reachable sections MUST have >= 2 daytime classes on every active day and
     span <= 6 slots out of 7 (never occupying both P1 and P7); tampering fails _validate()."""
     rows = [
-        make_row(batch="66", section="A", code=f"CSE-31{i*2+1:02d}", teacher=f"T{i+1}", classes=28)
+        make_row(batch="66", section="A", code=f"CSE-31{i*2+1:02d}", teacher=f"T{i+1}")
         for i in range(4)
     ]  # 4 courses x 2 = 8 sessions across 7-day grid
     raw_cfg = {
@@ -260,7 +251,6 @@ def test_section_min_two_and_max_six_span_are_hard_enforced_and_validated():
             {"acronym": f"T{i+1}", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]}
             for i in range(4)
         ],
-        "weeks_in_term": 14,
         "policy_snapshot": domain.CommitteePolicySnapshot().to_dict(),
     }
     ds, cfg, res = _solve_raw(rows, raw_cfg)
@@ -313,11 +303,11 @@ def test_trimester_sections_strictly_use_tri_semester_rooms_and_labs():
     sections prefer shared rooms and may overflow into free tri-semester rooms."""
     rows = [
         # Trimester cohort 62-A (theory + CSE lab)
-        make_row(batch="62", section="A", code="CSE-4203", title="Theory A", dept="CSE", teacher="T1", classes=28, credit=3.0),
-        make_row(batch="62", section="A", code="CSE-4204", title="Lab A", dept="CSE", teacher="T2", classes=28, credit=1.5),
+        make_row(batch="62", section="A", code="CSE-4203", title="Theory A", dept="CSE", teacher="T1", credit=3.0),
+        make_row(batch="62", section="A", code="CSE-4204", title="Lab A", dept="CSE", teacher="T2", credit=1.5),
         # Bi-semester cohort 66-A (theory + CSE lab)
-        make_row(batch="66", section="A", code="CSE-2101", title="Theory B", dept="CSE", teacher="T3", classes=28, credit=3.0),
-        make_row(batch="66", section="A", code="CSE-2102", title="Lab B", dept="CSE", teacher="T4", classes=28, credit=1.5),
+        make_row(batch="66", section="A", code="CSE-2101", title="Theory B", dept="CSE", teacher="T3", credit=3.0),
+        make_row(batch="66", section="A", code="CSE-2102", title="Lab B", dept="CSE", teacher="T4", credit=1.5),
     ]
     raw_cfg = {
         "days": list(WEEKDAYS),
@@ -337,7 +327,6 @@ def test_trimester_sections_strictly_use_tri_semester_rooms_and_labs():
             {"acronym": f"T{i}", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]}
             for i in range(1, 5)
         ],
-        "weeks_in_term": 14,
         "policy_snapshot": domain.CommitteePolicySnapshot().to_dict(),
     }
     ds, cfg, res = _solve_raw(rows, raw_cfg)
@@ -379,13 +368,12 @@ def test_online_slot_never_used_when_daytime_cse_rooms_or_labs_remain_free():
             {"name": "RKB-404", "is_lab": False, "is_gallery": False, "room_pool_role": "general", "is_active": True},
         ],
         "teachers": [{"acronym": f"T{i}", "off_days": []} for i in range(1, 6)],
-        "weeks_in_term": 14,
     }
     rows_4 = [
-        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", classes=14),
-        make_row(batch="66", section="A", code="CSE-1103", teacher="T2", classes=14),
-        make_row(batch="67", section="A", code="CSE-2101", teacher="T3", classes=14),
-        make_row(batch="67", section="A", code="CSE-2103", teacher="T4", classes=14),
+        make_row(batch="66", section="A", code="CSE-1101", teacher="T1", weekly=1),
+        make_row(batch="66", section="A", code="CSE-1103", teacher="T2", weekly=1),
+        make_row(batch="67", section="A", code="CSE-2101", teacher="T3", weekly=1),
+        make_row(batch="67", section="A", code="CSE-2103", teacher="T4", weekly=1),
     ]
     _, _, res_4 = _solve_raw(rows_4, base_cfg)
     assert res_4["validation"]["ok"] is True
@@ -393,7 +381,7 @@ def test_online_slot_never_used_when_daytime_cse_rooms_or_labs_remain_free():
     assert ol_4["online_sessions"] == 0
     assert ol_4["unused_daytime_cse_room_slots"] == 0
 
-    rows_5 = rows_4 + [make_row(batch="68", section="A", code="CSE-3101", teacher="T5", classes=14)]
+    rows_5 = rows_4 + [make_row(batch="68", section="A", code="CSE-3101", teacher="T5", weekly=1)]
     _, _, res_5 = _solve_raw(rows_5, base_cfg)
     assert res_5["validation"]["ok"] is True
     ol_5 = res_5["validation"]["soft_metrics"]["online_last_resort"]
@@ -404,7 +392,7 @@ def test_online_slot_never_used_when_daytime_cse_rooms_or_labs_remain_free():
 
 def _min_daily_case(courses: list[tuple[str, float]], **settings):
     rows = [
-        make_row(batch="66", section="A", code=code, teacher=f"T{i}", classes=28, credit=credit)
+        make_row(batch="66", section="A", code=code, teacher=f"T{i}", credit=credit)
         for i, (code, credit) in enumerate(courses)
     ]
     raw_cfg = {
@@ -421,7 +409,6 @@ def _min_daily_case(courses: list[tuple[str, float]], **settings):
         "settings": {
             "semester_label": "Fall 2026",
             "periods": PERIODS_7,
-            "weeks_in_term": 14,
             "online_periods": [8],
             "allow_online_periods": False,
             **settings,
@@ -434,7 +421,10 @@ def test_min_daily_softens_only_when_no_timetable_could_meet_it():
     """A 2-slot block plus a 3-credit course: four classes, but the 3-credit course needs
     two days and the block can only accompany one of them. The session count alone
     (4 >= 2 x 2) used to call that reachable and make the whole solve INFEASIBLE."""
-    _, _, res = _min_daily_case([("CSE-1201", 1.5), ("CSE-3101", 3.0)])
+    _, _, res = _min_daily_case(
+        [("CSE-1201", 2.0), ("CSE-3101", 3.0)],
+        classes_per_week={"theory": {"3": 2, "2": 2}, "lab": {"1.5": 2}},
+    )
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
     assert res["validation"]["ok"] is True
     assert res["validation"]["policy_violations"].get("section_min_daily_violations", 0) == 0

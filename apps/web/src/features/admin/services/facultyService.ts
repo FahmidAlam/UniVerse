@@ -1,12 +1,17 @@
+import { isToBeAppointed, TO_BE_APPOINTED_LABEL } from "@/core/utils/teacherPlaceholders";
 import type { SlotMatrixEntry } from "@/features/admin/components/DaySlotMatrixPicker";
+import {
+  isCommitteeRulesSchemaLive,
+  withCommitteeColumns,
+} from "@/services/committeeRulesSchema";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 /**
- * Strictly pinned to the 8 verified baseline PostgreSQL columns on `public.timetable_faculty`
+ * The baseline PostgreSQL columns this app uses on `public.timetable_faculty`
  * (`20261021214512_reconstructed_baseline.sql`). Zero probes for `home_department_id`.
  */
 export const FACULTY_SELECT_COLUMNS =
-  "id, acronym, full_name, dept, designation, off_days, is_active, courses";
+  "id, acronym, full_name, dept, designation, off_days, is_active";
 
 export const FACULTY_EXTENDED_SELECT_COLUMNS =
   `${FACULTY_SELECT_COLUMNS}, employment_type, allow_three_off_days, is_sust_adjunct, external_blocked_slots, available_slots, preferred_slots`;
@@ -48,7 +53,12 @@ export type FacultyEmploymentType =
   | "contractual"
   | "guest";
 
-export type FacultyPreferredSlotsMode = "soft" | "strict";
+/** `inherit` follows Committee Rules; `strict_days` binds only the days that have green slots. */
+export type FacultyPreferredSlotsMode =
+  | "inherit"
+  | "soft"
+  | "strict"
+  | "strict_days";
 
 export type FacultyPendingAvailabilityMode =
   | "inherit"
@@ -59,11 +69,20 @@ export interface TimetableFacultyRecord {
   id: string;
   acronym: string;
   full_name: string | null;
+  /**
+   * The department as it was recorded before work and study were kept apart.
+   * Never written by this app: use `employment_dept` and the education fields.
+   */
   dept: string | null;
   designation: string | null;
   off_days: string[];
   is_active: boolean;
-  courses: string[];
+  /** Where the teacher works. Null means nobody has recorded it. */
+  employment_dept?: string | null;
+  /** The degree, the subject it is in, and where it is from. */
+  education_dept?: string | null;
+  education_degree?: string | null;
+  education_institution?: string | null;
   // Stage 5A extended columns (populated when Stage 5A schema is live)
   employment_type?: FacultyEmploymentType;
   allow_three_off_days?: boolean;
@@ -75,16 +94,24 @@ export interface TimetableFacultyRecord {
   avoided_slots?: SlotMatrixEntry[];
   preferred_slots_mode?: FacultyPreferredSlotsMode;
   pending_availability_mode?: FacultyPendingAvailabilityMode;
+  /** Personal daily class limit (FAC-07); null uses the policy limit. */
+  max_classes_per_day?: number | null;
+  /** False until an admin saves the type, so a default is never mistaken for a decision. */
+  employment_type_confirmed?: boolean;
+  /** N1, N2 … : a person the department still has to appoint (FAC-11). */
+  to_be_appointed?: boolean;
 }
 
 export interface FacultyWriteInput {
   acronym: string;
   full_name?: string | null;
-  dept?: string | null;
   designation?: string | null;
   off_days: string[];
   is_active: boolean;
-  courses: string[];
+  employment_dept?: string | null;
+  education_dept?: string | null;
+  education_degree?: string | null;
+  education_institution?: string | null;
   employment_type?: FacultyEmploymentType;
   allow_three_off_days?: boolean;
   is_sust_adjunct?: boolean;
@@ -94,17 +121,30 @@ export interface FacultyWriteInput {
   avoided_slots?: SlotMatrixEntry[];
   preferred_slots_mode?: FacultyPreferredSlotsMode;
   pending_availability_mode?: FacultyPendingAvailabilityMode;
+  /** Personal daily class limit (FAC-07); null uses the policy limit. */
+  max_classes_per_day?: number | null;
+  /** False until an admin saves the type, so a default is never mistaken for a decision. */
+  employment_type_confirmed?: boolean;
+  /** N1, N2 … : a person the department still has to appoint (FAC-11). */
+  to_be_appointed?: boolean;
 }
 
 export interface FacultyWritePayload {
   acronym: string;
   full_name: string | null;
-  dept: string | null;
   designation: string | null;
   off_days: string[];
   is_active: boolean;
-  courses: string[];
 }
+
+/** Saved together with the committee rules, once those columns exist. */
+export const FACULTY_BACKGROUND_FIELDS = [
+  "employment_dept",
+  "education_dept",
+  "education_degree",
+  "education_institution",
+] as const;
+type FacultyBackground = Record<(typeof FACULTY_BACKGROUND_FIELDS)[number], string | null>;
 
 export interface ExtendedFacultyWritePayload extends FacultyWritePayload {
   employment_type: FacultyEmploymentType;
@@ -115,10 +155,16 @@ export interface ExtendedFacultyWritePayload extends FacultyWritePayload {
   preferred_slots: SlotMatrixEntry[];
 }
 
-export interface FullFacultyWritePayload extends ExtendedFacultyWritePayload {
+export interface FullFacultyWritePayload
+  extends ExtendedFacultyWritePayload,
+    Partial<FacultyBackground> {
   avoided_slots: SlotMatrixEntry[];
   preferred_slots_mode: FacultyPreferredSlotsMode;
   pending_availability_mode: FacultyPendingAvailabilityMode;
+  max_classes_per_day?: number | null;
+  employment_type_confirmed?: boolean;
+  /** N1, N2 … : a person the department still has to appoint (FAC-11). */
+  to_be_appointed?: boolean;
 }
 
 function normalizeSlotList(raw: unknown): SlotMatrixEntry[] {
@@ -183,7 +229,8 @@ function normalizeSlotList(raw: unknown): SlotMatrixEntry[] {
 }
 
 /**
- * Emits ONLY the 7 writable baseline columns on `public.timetable_faculty`.
+ * Emits only baseline columns of `public.timetable_faculty`. The old `dept` and
+ * `courses` columns are left as they are: who teaches what is in Course Assignments.
  * Never includes Stage 5A extended columns when targeting pre-migration DBs.
  */
 export function toFacultyWritePayload(
@@ -191,7 +238,6 @@ export function toFacultyWritePayload(
 ): FacultyWritePayload {
   const acronym = input.acronym.trim().toUpperCase();
   const full_name = input.full_name?.trim() ? input.full_name.trim() : null;
-  const dept = input.dept?.trim() ? input.dept.trim() : null;
   const designation = input.designation?.trim()
     ? input.designation.trim()
     : null;
@@ -201,22 +247,12 @@ export function toFacultyWritePayload(
     (day) => validDaySet.has(day) && input.off_days.includes(day),
   );
 
-  const courses = Array.from(
-    new Set(
-      input.courses
-        .map((c) => c.trim().toUpperCase())
-        .filter((c) => c.length > 0),
-    ),
-  );
-
   return {
     acronym,
     full_name,
-    dept,
     designation,
     off_days,
     is_active: Boolean(input.is_active),
-    courses,
   };
 }
 
@@ -245,12 +281,17 @@ export function toExtendedFacultyWritePayload(
   };
 }
 
+/** `withCommitteeFields` adds the columns that older databases do not have yet. */
 export function toFullFacultyWritePayload(
   input: FacultyWriteInput,
+  withCommitteeFields = false,
 ): FullFacultyWritePayload {
   const ext = toExtendedFacultyWritePayload(input);
-  const prefMode: FacultyPreferredSlotsMode =
-    input.preferred_slots_mode === "strict" ? "strict" : "soft";
+  const prefMode: FacultyPreferredSlotsMode = withCommitteeFields
+    ? (input.preferred_slots_mode ?? "inherit")
+    : input.preferred_slots_mode === "strict"
+      ? "strict"
+      : "soft";
   const pendingMode: FacultyPendingAvailabilityMode =
     input.pending_availability_mode === "strict_whitelist" ||
     input.pending_availability_mode === "open_until_declared"
@@ -263,8 +304,34 @@ export function toFullFacultyWritePayload(
     preferred_slots_mode: prefMode,
     pending_availability_mode:
       ext.employment_type === "guest" ? pendingMode : "inherit",
+    // A caller that does not know these fields must not clear them.
+    ...(withCommitteeFields && input.max_classes_per_day !== undefined
+      ? { max_classes_per_day: input.max_classes_per_day }
+      : {}),
+    ...(withCommitteeFields && input.employment_type_confirmed !== undefined
+      ? { employment_type_confirmed: input.employment_type_confirmed }
+      : {}),
+    ...(withCommitteeFields && input.to_be_appointed !== undefined
+      ? { to_be_appointed: input.to_be_appointed }
+      : {}),
+    ...(withCommitteeFields
+      ? Object.fromEntries(
+          FACULTY_BACKGROUND_FIELDS.filter((key) => input[key] !== undefined).map(
+            (key) => [key, input[key]?.trim() || null],
+          ),
+        )
+      : {}),
   };
 }
+
+/** The old value when it can only be one department, such as "CSE" but not "PH, LU". */
+export const plainOldDepartment = (f: Pick<TimetableFacultyRecord, "dept">): string | null => {
+  const old = f.dept?.trim() ?? "";
+  return old && !old.includes(",") ? old : null;
+};
+
+const fullColumns = (rulesLive: boolean) =>
+  withCommitteeColumns(FACULTY_FULL_SELECT_COLUMNS, "timetable_faculty", rulesLive);
 
 export function isR7OffDayOutsideBounds(offDays: readonly string[]): boolean {
   return offDays.length < 2 || offDays.length > 3;
@@ -353,7 +420,6 @@ function normalizeFacultyRow(
     designation: raw.designation ? String(raw.designation) : null,
     off_days: Array.isArray(raw.off_days) ? raw.off_days.map(String) : [],
     is_active: raw.is_active !== false,
-    courses: Array.isArray(raw.courses) ? raw.courses.map(String) : [],
   };
 
   if (!extended) return base;
@@ -366,7 +432,11 @@ function normalizeFacultyRow(
 
   const prefModeRaw = String(raw.preferred_slots_mode ?? "soft").toLowerCase();
   const preferred_slots_mode: FacultyPreferredSlotsMode =
-    prefModeRaw === "strict" ? "strict" : "soft";
+    prefModeRaw === "strict" ||
+    prefModeRaw === "strict_days" ||
+    prefModeRaw === "inherit"
+      ? prefModeRaw
+      : "soft";
   const pendingModeRaw = String(
     raw.pending_availability_mode ?? "inherit",
   ).toLowerCase();
@@ -387,6 +457,19 @@ function normalizeFacultyRow(
     avoided_slots: committeeExt ? normalizeSlotList(raw.avoided_slots) : [],
     preferred_slots_mode: committeeExt ? preferred_slots_mode : "soft",
     pending_availability_mode: committeeExt ? pending_availability_mode : "inherit",
+    max_classes_per_day:
+      typeof raw.max_classes_per_day === "number" ? raw.max_classes_per_day : null,
+    // Undefined when the column does not exist yet: nothing to warn about.
+    ...(typeof raw.employment_type_confirmed === "boolean"
+      ? { employment_type_confirmed: raw.employment_type_confirmed }
+      : {}),
+    to_be_appointed: raw.to_be_appointed === true || isToBeAppointed(base.acronym),
+    ...Object.fromEntries(
+      FACULTY_BACKGROUND_FIELDS.filter((key) => raw[key] !== undefined).map((key) => [
+        key,
+        typeof raw[key] === "string" && raw[key].trim() ? raw[key].trim() : null,
+      ]),
+    ),
   };
 }
 
@@ -422,7 +505,7 @@ export async function fetchFaculty(
   if (cachedFacultyCommitteeExtSupported !== false) {
     const fullRes = await supabase
       .from("timetable_faculty")
-      .select(FACULTY_FULL_SELECT_COLUMNS)
+      .select(fullColumns(await isCommitteeRulesSchemaLive()))
       .order("acronym");
 
     if (!fullRes.error) {
@@ -474,7 +557,7 @@ export async function createFaculty(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const fullPayload = toFullFacultyWritePayload(input);
+    const fullPayload = toFullFacultyWritePayload(input, true);
     const duplicate = devPreviewFacultyStore.some(
       (f) => f.acronym === fullPayload.acronym,
     );
@@ -483,6 +566,7 @@ export async function createFaculty(
     }
     const created: TimetableFacultyRecord = {
       id: `preview-fac-${Date.now()}`,
+      dept: null,
       ...fullPayload,
     };
     devPreviewFacultyStore.push(created);
@@ -490,11 +574,12 @@ export async function createFaculty(
   }
 
   if (cachedFacultyCommitteeExtSupported !== false) {
-    const fullPayload = toFullFacultyWritePayload(input);
+    const rulesLive = await isCommitteeRulesSchemaLive();
+    const fullPayload = toFullFacultyWritePayload(input, rulesLive);
     const { data, error } = await supabase
       .from("timetable_faculty")
       .insert(fullPayload)
-      .select(FACULTY_FULL_SELECT_COLUMNS)
+      .select(fullColumns(rulesLive))
       .single();
 
     if (!error) {
@@ -550,7 +635,7 @@ export async function upsertFacultyByAcronym(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const fullPayload = toFullFacultyWritePayload(input);
+    const fullPayload = toFullFacultyWritePayload(input, true);
     const idx = devPreviewFacultyStore.findIndex(
       (f) => f.acronym === fullPayload.acronym,
     );
@@ -565,6 +650,7 @@ export async function upsertFacultyByAcronym(
     }
     const created: TimetableFacultyRecord = {
       id: `preview-fac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dept: null,
       ...fullPayload,
     };
     devPreviewFacultyStore.push(created);
@@ -572,11 +658,12 @@ export async function upsertFacultyByAcronym(
   }
 
   if (cachedFacultyCommitteeExtSupported !== false) {
-    const fullPayload = toFullFacultyWritePayload(input);
+    const rulesLive = await isCommitteeRulesSchemaLive();
+    const fullPayload = toFullFacultyWritePayload(input, rulesLive);
     const { data, error } = await supabase
       .from("timetable_faculty")
       .upsert(fullPayload, { onConflict: "acronym" })
-      .select(FACULTY_FULL_SELECT_COLUMNS)
+      .select(fullColumns(rulesLive))
       .single();
 
     if (!error) {
@@ -628,21 +715,25 @@ export async function updateFaculty(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const fullPayload = toFullFacultyWritePayload(input);
+    const fullPayload = toFullFacultyWritePayload(input, true);
     const idx = devPreviewFacultyStore.findIndex((f) => f.id === id);
     if (idx === -1) throw new Error("Faculty record not found.");
-    const updated: TimetableFacultyRecord = { id, ...fullPayload };
+    const updated: TimetableFacultyRecord = {
+      ...devPreviewFacultyStore[idx]!,
+      ...fullPayload,
+    };
     devPreviewFacultyStore[idx] = updated;
     return updated;
   }
 
   if (cachedFacultyCommitteeExtSupported !== false) {
-    const fullPayload = toFullFacultyWritePayload(input);
+    const rulesLive = await isCommitteeRulesSchemaLive();
+    const fullPayload = toFullFacultyWritePayload(input, rulesLive);
     const { data, error } = await supabase
       .from("timetable_faculty")
       .update(fullPayload)
       .eq("id", id)
-      .select(FACULTY_FULL_SELECT_COLUMNS)
+      .select(fullColumns(rulesLive))
       .single();
 
     if (!error) {
@@ -714,6 +805,68 @@ export async function bulkSetFacultyActive(
   }
 }
 
+/**
+ * Confirms the appointment type of several teachers (FAC-03), changing it first
+ * when `employmentType` is given.
+ */
+export async function bulkConfirmEmploymentType(
+  ids: readonly string[],
+  employmentType: FacultyEmploymentType | null,
+  isDevPreview: boolean,
+): Promise<void> {
+  if (ids.length === 0) return;
+  const patch = {
+    employment_type_confirmed: true,
+    ...(employmentType ? { employment_type: employmentType } : {}),
+  };
+  if (isDevPreview || !isSupabaseConfigured || !supabase) {
+    for (const f of devPreviewFacultyStore) {
+      if (ids.includes(f.id)) Object.assign(f, patch);
+    }
+    return;
+  }
+  const { error } = await supabase
+    .from("timetable_faculty")
+    .update(patch)
+    .in("id", [...ids]);
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+/**
+ * Sets the department several teachers work in. With `null`, each keeps the one
+ * recorded before, but only where that names a single department and nothing is
+ * set yet. Returns how many were changed.
+ */
+export async function bulkSetEmploymentDept(
+  faculty: readonly TimetableFacultyRecord[],
+  department: string | null,
+  isDevPreview: boolean,
+): Promise<number> {
+  const byDepartment = new Map<string, string[]>();
+  for (const f of faculty) {
+    const value = department?.trim() || (f.employment_dept ? null : plainOldDepartment(f));
+    if (value) byDepartment.set(value, [...(byDepartment.get(value) ?? []), f.id]);
+  }
+  let changed = 0;
+  for (const [employment_dept, ids] of byDepartment) {
+    if (isDevPreview || !isSupabaseConfigured || !supabase) {
+      for (const f of devPreviewFacultyStore) {
+        if (ids.includes(f.id)) Object.assign(f, { employment_dept });
+      }
+    } else {
+      const { error } = await supabase
+        .from("timetable_faculty")
+        .update({ employment_dept })
+        .in("id", ids);
+      if (error) throw new Error(error.message);
+    }
+    changed += ids.length;
+  }
+  return changed;
+}
+
 export async function deleteFacultyRecords(
   ids: readonly string[],
   isDevPreview: boolean,
@@ -737,4 +890,36 @@ export async function deleteFacultyRecords(
   if (error) {
     throw new Error(error.message);
   }
+}
+
+/**
+ * Keeps one Faculty record for every N1, N2 … that the assignments use, and
+ * removes those no class uses any more.
+ */
+export async function syncToBeAppointed(
+  used: ReadonlySet<string>,
+  faculty: readonly TimetableFacultyRecord[],
+  isDevPreview: boolean,
+): Promise<void> {
+  const known = new Set(faculty.map((f) => f.acronym));
+  for (const acronym of used) {
+    if (!isToBeAppointed(acronym) || known.has(acronym)) continue;
+    await createFaculty(
+      {
+        acronym,
+        full_name: TO_BE_APPOINTED_LABEL,
+        off_days: [],
+        is_active: true,
+        employment_dept: "CSE",
+        employment_type: "adjunct",
+        employment_type_confirmed: true,
+        to_be_appointed: true,
+      },
+      isDevPreview,
+    );
+  }
+  await deleteFacultyRecords(
+    faculty.filter((f) => f.to_be_appointed && !used.has(f.acronym)).map((f) => f.id),
+    isDevPreview,
+  );
 }

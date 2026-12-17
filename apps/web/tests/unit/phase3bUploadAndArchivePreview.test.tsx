@@ -1,21 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { RoutineArchiveTab } from "@/features/routine/components/RoutineArchiveTab";
 import { UploadRoutineTab } from "@/features/routine/components/UploadRoutineTab";
-import { AdminRoutinePage } from "@/features/routine/pages/AdminRoutinePage";
 import {
   EngineJobError,
   MAX_WORKBOOK_UPLOAD_BYTES,
   parseRenderedWorkbook,
 } from "@/features/routine/services/timetableEngineService";
-import { resolveLiveSchedulingGates } from "@/features/scheduling/services/schedulingCapabilities";
-
-const { probeMock } = vi.hoisted(() => ({
-  probeMock: vi.fn(),
-}));
 
 vi.mock("sonner", () => ({
   Toaster: () => null,
@@ -42,17 +36,6 @@ vi.mock("@/features/auth/AuthProvider", () => ({
   }),
 }));
 
-vi.mock("@/features/scheduling/services/schedulingCapabilities", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/features/scheduling/services/schedulingCapabilities")
-    >();
-  return {
-    ...actual,
-    probeLiveSchedulingCapabilities: (...args: unknown[]) => probeMock(...args),
-  };
-});
-
 function renderWithProviders(ui: React.ReactElement, initialEntry = "/admin/routine") {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -75,7 +58,6 @@ function renderWithProviders(ui: React.ReactElement, initialEntry = "/admin/rout
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  probeMock.mockReset();
 });
 
 describe("parseRenderedWorkbook client contract", () => {
@@ -187,7 +169,7 @@ describe("parseRenderedWorkbook client contract", () => {
   });
 });
 
-describe("UploadRoutineTab, RoutineArchiveTab v2a preview & Gate A/B badge", () => {
+describe("UploadRoutineTab, RoutineArchiveTab v2a preview", () => {
   it("rejects non-.xlsx files and parses valid .xlsx into 2D preview in UploadRoutineTab", async () => {
     renderWithProviders(<UploadRoutineTab />);
 
@@ -223,77 +205,5 @@ describe("UploadRoutineTab, RoutineArchiveTab v2a preview & Gate A/B badge", () 
 
     fireEvent.click(screen.getByTestId("archive-back-to-ledger-btn"));
     expect(await screen.findByTestId("routine-archive-view")).toBeTruthy();
-  });
-
-  it("renders Scheduling Workbench status badge cleanly in plain language without Gate A-D jargon", async () => {
-    probeMock.mockResolvedValueOnce(
-      resolveLiveSchedulingGates({
-        supabaseConfigured: true,
-        isDevPreview: false,
-        readRpcAvailable: true,
-        appendRpcAvailable: true,
-        scopeReadAuthorized: true,
-        revisionRowExists: false,
-      }),
-    );
-
-    renderWithProviders(<AdminRoutinePage />, "/admin/routine?tab=archive");
-
-    await waitFor(() => {
-      expect(screen.getByTestId("track2-workbench-gate-badge").textContent).toContain(
-        "Partial",
-      );
-    });
-
-    cleanup();
-
-    probeMock.mockResolvedValueOnce(
-      resolveLiveSchedulingGates({
-        supabaseConfigured: true,
-        isDevPreview: false,
-        readRpcAvailable: false,
-        appendRpcAvailable: false,
-        scopeReadAuthorized: false,
-        revisionRowExists: false,
-      }),
-    );
-
-    renderWithProviders(<AdminRoutinePage />, "/admin/routine?tab=archive");
-
-    await waitFor(() => {
-      expect(screen.getByTestId("track2-workbench-gate-badge").textContent).toContain(
-        "Unavailable",
-      );
-    });
-
-    cleanup();
-
-    probeMock.mockResolvedValueOnce(
-      resolveLiveSchedulingGates({
-        supabaseConfigured: true,
-        isDevPreview: false,
-        readRpcAvailable: true,
-        appendRpcAvailable: true,
-        scopeReadAuthorized: true,
-        revisionRowExists: true,
-        policySnapshotsAvailable: true,
-        validationArtifactPayloadAvailable: true,
-        catalogCoursesAvailable: true,
-        sectionPoliciesAvailable: true,
-        facultyExtendedAvailable: true,
-        roomsExtendedAvailable: true,
-        solverJobsAvailable: true,
-        routineVersionSnapshotAvailable: true,
-        routineTeacherCodesAvailable: true,
-      }),
-    );
-
-    renderWithProviders(<AdminRoutinePage />, "/admin/routine?tab=archive");
-
-    await waitFor(() => {
-      expect(screen.getByTestId("track2-workbench-gate-badge").textContent).toContain(
-        "Ready",
-      );
-    });
   });
 });

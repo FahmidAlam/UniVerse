@@ -129,7 +129,6 @@ def _make_cfg(
     settings = {
         "semester_label": "Fall 2026",
         "periods": PERIODS_7_FALL,
-        "weeks_in_term": 14,
         "friday_jummah_period": 4,
         "friday_no_p4": True,
         "online_periods": [8],
@@ -152,10 +151,6 @@ def _solve_rows(rows: list[dict], raw_cfg: dict, time_limit_s: float = 20.0):
     cfg = solver.load_config(override=raw_cfg)
     ds = ingest.ingest_bytes(
         build_workbook(rows),
-        weeks_in_term=cfg["weeks_in_term"],
-        fixed_sessions_per_week=cfg.get("fixed_sessions_per_week"),
-        committee_policy=cfg.get("committee_policy"),
-        courses_catalog=cfg.get("courses_catalog"),
     )
     res = solver.solve(ds, cfg, time_limit_s=time_limit_s, return_outcomes=True)
     return ds, cfg, res
@@ -197,24 +192,24 @@ def test_all_13_eee_pdf_faculty_respect_off_days_booked_slots_and_exclusive_labs
 
     # Assign realistic EEE theory, 1.0cr & 1.5cr EEE labs, and Physics labs across all 13 teachers
     rows = [
-        make_row(batch="67", section="A", code="PHY-1171", title="Physics", dept="EEE", teacher="MRI", classes=28, credit=3.0),
-        make_row(batch="67", section="A", code="PHY-1272", title="Physics Sessional", dept="EEE", teacher="MRI", classes=28, credit=1.5),
-        make_row(batch="67", section="B", code="PHY-1171", title="Physics", dept="EEE", teacher="MSU", classes=28, credit=3.0),
-        make_row(batch="67", section="B", code="PHY-1272", title="Physics Sessional", dept="EEE", teacher="MSU", classes=28, credit=1.5),
-        make_row(batch="66", section="A", code="EEE-1221", title="Electrical Circuits", dept="EEE", teacher="MMP", classes=28, credit=3.0),
-        make_row(batch="66", section="A", code="EEE-1222", title="Electrical Circuits Sessional", dept="EEE", teacher="MMP", classes=19, credit=1.0),
-        make_row(batch="66", section="B", code="EEE-1221", title="Electrical Circuits", dept="EEE", teacher="TCS", classes=28, credit=3.0),
-        make_row(batch="66", section="B", code="EEE-1222", title="Electrical Circuits Sessional", dept="EEE", teacher="STH", classes=19, credit=1.0),
-        make_row(batch="65", section="A", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="FMS", classes=28, credit=3.0),
-        make_row(batch="65", section="A", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="FMS", classes=19, credit=1.0),
-        make_row(batch="65", section="B", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="KLK", classes=28, credit=3.0),
-        make_row(batch="65", section="B", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="KLK", classes=28, credit=1.5),
-        make_row(batch="64", section="A", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="MTM", classes=28, credit=3.0),
-        make_row(batch="64", section="A", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="RDA", classes=28, credit=1.5),
-        make_row(batch="64", section="B", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="MFA", classes=28, credit=3.0),
-        make_row(batch="64", section="B", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="UMP", classes=19, credit=1.0),
-        make_row(batch="63", section="A", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="KCM", classes=28, credit=3.0),
-        make_row(batch="63", section="A", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="OTR", classes=19, credit=1.0),
+        make_row(batch="67", section="A", code="PHY-1171", title="Physics", dept="EEE", teacher="MRI", credit=3.0),
+        make_row(batch="67", section="A", code="PHY-1272", title="Physics Sessional", dept="EEE", teacher="MRI", credit=1.5),
+        make_row(batch="67", section="B", code="PHY-1171", title="Physics", dept="EEE", teacher="MSU", credit=3.0),
+        make_row(batch="67", section="B", code="PHY-1272", title="Physics Sessional", dept="EEE", teacher="MSU", credit=1.5),
+        make_row(batch="66", section="A", code="EEE-1221", title="Electrical Circuits", dept="EEE", teacher="MMP", credit=3.0),
+        make_row(batch="66", section="A", code="EEE-1222", title="Electrical Circuits Sessional", dept="EEE", teacher="MMP", credit=1.0),
+        make_row(batch="66", section="B", code="EEE-1221", title="Electrical Circuits", dept="EEE", teacher="TCS", credit=3.0),
+        make_row(batch="66", section="B", code="EEE-1222", title="Electrical Circuits Sessional", dept="EEE", teacher="STH", credit=1.0),
+        make_row(batch="65", section="A", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="FMS", credit=3.0),
+        make_row(batch="65", section="A", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="FMS", credit=1.0),
+        make_row(batch="65", section="B", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="KLK", credit=3.0),
+        make_row(batch="65", section="B", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="KLK", credit=1.5),
+        make_row(batch="64", section="A", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="MTM", credit=3.0),
+        make_row(batch="64", section="A", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="RDA", credit=1.5),
+        make_row(batch="64", section="B", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="MFA", credit=3.0),
+        make_row(batch="64", section="B", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="UMP", credit=1.0),
+        make_row(batch="63", section="A", code="EEE-2121", title="Electronic Devices", dept="EEE", teacher="KCM", credit=3.0),
+        make_row(batch="63", section="A", code="EEE-2122", title="Electronic Devices Sessional", dept="EEE", teacher="OTR", credit=1.0),
     ]
 
     cfg = _make_cfg(teachers=eee_teachers, rooms=rooms)
@@ -291,7 +286,7 @@ def test_eee_pdf_matrix_solves_real_fall2026_and_summer25_eee_phy_slices():
     ]
 
     for wb_path, label in ((FALL2026_WB, "Fall 2026"), (SUMMER25_WB, "Summer25")):
-        raw_ds = ingest.ingest_path(str(wb_path), weeks_in_term=14)
+        raw_ds = ingest.ingest_path(str(wb_path))
         slice_offerings = [
             o for o in raw_ds["offerings"]
             if not o["is_service"]
@@ -328,7 +323,6 @@ def test_eee_pdf_matrix_solves_real_fall2026_and_summer25_eee_phy_slices():
                 dept=o["course_dept"] or "EEE",
                 students=o["students"] or 45,
                 teacher=o["teachers"][0] if o["teachers"] else "TBA",
-                classes=o["classes_total"],
             )
             for o in slice_offerings
         ]
@@ -380,12 +374,11 @@ def test_credit_to_weekly_class_counts_across_ingest_preflight_solver_and_valida
     # (a) Ingest missing-count credit defaults
     ds_defaults = ingest.ingest_bytes(
         build_workbook([
-            make_row(batch="66", section="A", code="CSE-1101", title="Intro Theory", teacher="T1", classes=None, per_week=None, credit=3.0),
-            make_row(batch="66", section="A", code="CSE-1102", title="Intro Lab", teacher="T1", classes=None, per_week=None, credit=1.5),
-            make_row(batch="66", section="A", code="CSE-2202", title="Big Lab", teacher="T1", classes=None, per_week=None, credit=2.0),
-            make_row(batch="66", section="A", code="EEE-1222", title="Circuits Lab", dept="EEE", teacher="T2", classes=None, per_week=None, credit=1.0),
+            make_row(batch="66", section="A", code="CSE-1101", title="Intro Theory", teacher="T1", credit=3.0),
+            make_row(batch="66", section="A", code="CSE-1102", title="Intro Lab", teacher="T1", credit=1.5),
+            make_row(batch="66", section="A", code="CSE-2202", title="Big Lab", teacher="T1", credit=2.0),
+            make_row(batch="66", section="A", code="EEE-1222", title="Circuits Lab", dept="EEE", teacher="T2", credit=1.0),
         ]),
-        weeks_in_term=14,
     )
     req_by_code = {o["code"]: o["required_sessions"] for o in ds_defaults["offerings"]}
     assert req_by_code == {
@@ -417,12 +410,12 @@ def test_credit_to_weekly_class_counts_across_ingest_preflight_solver_and_valida
         {"code": "EEE-1222", "title": "Circuits Lab", "dept_code": "EEE", "credit": 1.0, "class_type": "lab", "default_weekly_sessions": 1, "is_active": True},
     ]
     rows = [
-        make_row(batch="61", section="A", code="CSE-3101", title="Algorithms", dept="CSE", teacher="T1", classes=28, credit=3.0),
-        make_row(batch="61", section="A", code="CSE-3105", title="Software Engineering", dept="CSE", teacher="T1", classes=19, credit=2.0),
-        make_row(batch="61", section="A", code="CSE-4115", title="Machine Learning (ML)", dept="CSE", teacher="T2", classes=19, credit=2.0),
-        make_row(batch="61", section="A", code="CSE-3102", title="Algorithms Lab", dept="CSE", teacher="T2", classes=28, credit=1.5),
-        make_row(batch="61", section="A", code="CSE-4116", title="Software Lab", dept="CSE", teacher="T3", classes=28, credit=2.0),
-        make_row(batch="61", section="A", code="EEE-1222", title="Circuits Lab", dept="EEE", teacher="T3", classes=19, credit=1.0),
+        make_row(batch="61", section="A", code="CSE-3101", title="Algorithms", dept="CSE", teacher="T1", credit=3.0),
+        make_row(batch="61", section="A", code="CSE-3105", title="Software Engineering", dept="CSE", teacher="T1", credit=2.0),
+        make_row(batch="61", section="A", code="CSE-4115", title="Machine Learning (ML)", dept="CSE", teacher="T2", credit=2.0),
+        make_row(batch="61", section="A", code="CSE-3102", title="Algorithms Lab", dept="CSE", teacher="T2", credit=1.5),
+        make_row(batch="61", section="A", code="CSE-4116", title="Software Lab", dept="CSE", teacher="T3", credit=2.0),
+        make_row(batch="61", section="A", code="EEE-1222", title="Circuits Lab", dept="EEE", teacher="T3", credit=1.0),
     ]
     cfg = _make_cfg(
         teachers=teachers,
@@ -468,32 +461,19 @@ def test_credit_to_weekly_class_counts_across_ingest_preflight_solver_and_valida
     assert len(by_code["EEE-1222"]) == 1
     assert by_code["EEE-1222"][0]["room"] == "ECL-1"
 
-    # (c) Preflight check agrees with all 6 courses (0 credit mismatches) and flags bad counts
-    pf_ok = preflight.validate_policy_readiness({
-        "policy_snapshot": {"low_credit_cse_theory_consecutive": False},
+    # (c) A course may keep its own number on the Courses page; preflight does not second-guess it.
+    own_number = copy.deepcopy(courses)
+    own_number[-1]["default_weekly_sessions"] = 2
+    report = preflight.validate_policy_readiness({
+        "policy_snapshot": {},
         "faculty": teachers,
         "rooms": rooms,
-        "courses": courses,
+        "courses": own_number,
         "sections": [],
-        "settings": {"periods": PERIODS_7_FALL, "low_credit_cse_theory_consecutive": False},
+        "settings": {"periods": PERIODS_7_FALL},
     })
-    assert pf_ok["ok"] is True
-    assert not any(w["id"] == "r12-r13-credit-sessions" for w in pf_ok["warnings"])
-
-    bad_courses = copy.deepcopy(courses)
-    bad_courses[-1]["default_weekly_sessions"] = 2  # 1.0cr lab wrong (expected 1)
-    bad_courses[1]["default_weekly_sessions"] = 2   # 2.0cr 1-slot theory wrong (expected 1)
-    pf_warn = preflight.validate_policy_readiness({
-        "policy_snapshot": {"low_credit_cse_theory_consecutive": False},
-        "faculty": teachers,
-        "rooms": rooms,
-        "courses": bad_courses,
-        "sections": [],
-        "settings": {"periods": PERIODS_7_FALL, "low_credit_cse_theory_consecutive": False},
-    })
-    mismatch = next(w for w in pf_warn["warnings"] if w["id"] == "r12-r13-credit-sessions")
-    assert any("EEE-1222" in e and "expected 1" in e for e in mismatch["affected_entities"])
-    assert any("CSE-3105" in e and "expected 1" in e for e in mismatch["affected_entities"])
+    assert report["ok"] is True
+    assert not any("credit" in w["id"] for w in report["warnings"])
 
 
 # ── 3. Exclusive Lab Pool Bindings (`ECL-1` & `Physics Lab`) ────────────────
@@ -544,10 +524,10 @@ def test_exclusive_ecl1_and_physics_lab_bindings_never_leak_or_fallback_to_tba()
         },
     ]
     rows = [
-        make_row(batch="67", section="A", code="EEE-2122", title="Electronics Lab", dept="EEE", teacher="MMP", classes=28, credit=1.5),
-        make_row(batch="67", section="A", code="PHY-1272", title="Physics Sessional", dept="EEE", teacher="MRI", classes=28, credit=1.5),
-        make_row(batch="67", section="A", code="PHY-1171", title="Physics", dept="EEE", teacher="MRI", classes=28, credit=3.0),
-        make_row(batch="67", section="A", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="CSE1", classes=28, credit=1.5),
+        make_row(batch="67", section="A", code="EEE-2122", title="Electronics Lab", dept="EEE", teacher="MMP", credit=1.5),
+        make_row(batch="67", section="A", code="PHY-1272", title="Physics Sessional", dept="EEE", teacher="MRI", credit=1.5),
+        make_row(batch="67", section="A", code="PHY-1171", title="Physics", dept="EEE", teacher="MRI", credit=3.0),
+        make_row(batch="67", section="A", code="CSE-1102", title="Programming Lab", dept="CSE", teacher="CSE1", credit=1.5),
     ]
 
     # Note: physics_lab_course_codes is intentionally empty [] to prove PHY-1272 STILL never leaks to ACL-1!

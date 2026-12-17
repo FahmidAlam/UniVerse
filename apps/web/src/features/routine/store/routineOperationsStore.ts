@@ -13,25 +13,34 @@ import type {
   SolverProgressDetail,
 } from "@/features/routine/types";
 
-const SESSION_JOB_KEY = "universe-active-solver-job";
+/** Kept in localStorage, so closing the tab does not lose a running routine. */
+export const ACTIVE_JOB_KEY = "universe-active-solver-job";
+
+function jobStorage(): Storage | null {
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export function readSessionJobId(): string | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.sessionStorage.getItem(SESSION_JOB_KEY);
+    const raw = jobStorage()?.getItem(ACTIVE_JOB_KEY);
     return raw && raw.trim() ? raw.trim() : null;
   } catch {
     return null;
   }
 }
 
-function persistSessionJobId(jobId: string | null): void {
+export function persistSessionJobId(jobId: string | null): void {
   if (typeof window === "undefined") return;
   try {
     if (jobId) {
-      window.sessionStorage.setItem(SESSION_JOB_KEY, jobId);
+      jobStorage()?.setItem(ACTIVE_JOB_KEY, jobId);
     } else {
-      window.sessionStorage.removeItem(SESSION_JOB_KEY);
+      jobStorage()?.removeItem(ACTIVE_JOB_KEY);
     }
   } catch {
     // Ignore storage quota errors
@@ -74,6 +83,11 @@ interface RoutineOperationsState {
   errorKind: EngineErrorKind | "validation" | null;
   errorMessage: string | null;
   solverDiagnostics: SolverOutcomeDiagnostics | null;
+  /** The stopped routine can be continued from its last finished step. */
+  canResume: boolean;
+  resumeCount: number;
+  /** The engine saved the input, so this run survives a restart of the server. */
+  survivesRestart: boolean;
 
   // Candidate results
   candidateResult: EngineResultResponse | null;
@@ -98,11 +112,12 @@ interface RoutineOperationsState {
   setLoadedProfile: (profile: GenerationProfileV1 | null, error: string | null) => void;
   setProfileError: (error: string | null) => void;
   startSubmitting: () => void;
-  setPollingJob: (jobId: string) => void;
+  setPollingJob: (jobId: string, survivesRestart?: boolean) => void;
   updateJobProgress: (
     state: EngineJobState,
     progress: number,
     progressDetail?: SolverProgressDetail | null,
+    resumeCount?: number,
   ) => void;
   setRateLimitedBackoff: (active: boolean) => void;
   setReconnectingInfo: (
@@ -119,6 +134,7 @@ interface RoutineOperationsState {
     kind: EngineErrorKind | "validation",
     message: string,
     diagnostics?: SolverOutcomeDiagnostics | null,
+    canResume?: boolean,
   ) => void;
   setCandidateWorkbookBlob: (blob: Blob | null) => void;
   setPublishResult: (res: PublishPipelineResult | null) => void;
@@ -133,7 +149,7 @@ interface RoutineOperationsState {
 }
 
 export const useRoutineOperationsStore = create<RoutineOperationsState>((set, get) => ({
-  generateInputMode: "upload",
+  generateInputMode: "sheet",
   selectedWorkbookName: null,
   selectedWorkbookSize: null,
   selectedWorkbookBytes: null,
@@ -153,6 +169,9 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
   errorKind: null,
   errorMessage: null,
   solverDiagnostics: null,
+  canResume: false,
+  resumeCount: 0,
+  survivesRestart: false,
 
   candidateResult: null,
   candidateWorkbookBlob: null,
@@ -183,6 +202,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
             errorKind: null,
             errorMessage: null,
             solverDiagnostics: null,
+            canResume: false,
             candidateResult: null,
             candidateWorkbookBlob: null,
             candidateConfigSnapshot: null,
@@ -208,6 +228,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       errorKind: null,
       errorMessage: null,
       solverDiagnostics: null,
+      canResume: false,
       candidateResult: null,
       candidateWorkbookBlob: null,
       publishResult: null,
@@ -232,6 +253,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       errorKind: null,
       errorMessage: null,
       solverDiagnostics: null,
+      canResume: false,
       candidateResult: null,
       candidateWorkbookBlob: null,
       publishResult: null,
@@ -250,6 +272,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       errorKind: null,
       errorMessage: null,
       solverDiagnostics: null,
+      canResume: false,
     }),
 
   setProfileError: (error) => set({ profileError: error }),
@@ -261,6 +284,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       solverPhase: "submitting",
       activeJobState: "queued",
       progress: 0,
+      resumeCount: 0,
       progressDetail: null,
       startedAtMs: Date.now(),
       elapsedMs: 0,
@@ -269,29 +293,33 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       errorKind: null,
       errorMessage: null,
       solverDiagnostics: null,
+      canResume: false,
       candidateResult: null,
       candidateWorkbookBlob: null,
       publishResult: null,
     });
   },
 
-  setPollingJob: (jobId) => {
+  setPollingJob: (jobId, survivesRestart = false) => {
     persistSessionJobId(jobId);
     const currentStart = get().startedAtMs;
     set({
       jobId,
       solverPhase: "polling",
+      survivesRestart,
       activeJobState: get().activeJobState ?? "queued",
       startedAtMs: currentStart ?? Date.now(),
       reconnectingInfo: null,
       errorKind: null,
       errorMessage: null,
       solverDiagnostics: null,
+      canResume: false,
     });
   },
 
-  updateJobProgress: (state, progress, progressDetail) =>
+  updateJobProgress: (state, progress, progressDetail, resumeCount) =>
     set((prev) => ({
+      resumeCount: resumeCount ?? prev.resumeCount,
       activeJobState: state,
       progress,
       progressDetail:
@@ -331,10 +359,11 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
     });
   },
 
-  failSolve: (kind, message, diagnostics = null) => {
-    // Keep sessionStorage jobId when the failure is a transient network/timeout drop
+  failSolve: (kind, message, diagnostics = null, canResume = false) => {
+    // Keep the stored jobId when the failure is a transient network/timeout drop
     // so the admin can click "Check Job Status" or reconnect after reload.
-    const recoverable = kind === "network" || kind === "timeout" || kind === "http";
+    const recoverable =
+      canResume || kind === "network" || kind === "timeout" || kind === "http";
     if (!recoverable) {
       persistSessionJobId(null);
     }
@@ -346,6 +375,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       errorKind: kind,
       errorMessage: message,
       solverDiagnostics: diagnostics,
+      canResume,
       isRateLimitedBackoff: false,
       reconnectingInfo: null,
       startedAtMs: null,
@@ -371,6 +401,7 @@ export const useRoutineOperationsStore = create<RoutineOperationsState>((set, ge
       errorKind: null,
       errorMessage: null,
       solverDiagnostics: null,
+      canResume: false,
     });
   },
 

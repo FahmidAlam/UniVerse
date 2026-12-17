@@ -201,7 +201,6 @@ describe("Cohesive Scheduling Policies: Friday Minimization, Unified Room Pools 
     const assembled = assembleEngineConfigFromRecords({
       rooms,
       faculty: [],
-      eligibility: [],
       settings: saved,
       hasSettings: true,
       includeGateCFields: true,
@@ -269,46 +268,6 @@ describe("Cohesive Scheduling Policies: Friday Minimization, Unified Room Pools 
     expect(cseLabPayload.is_gallery).toBe(false);
     expect(cseLabPayload.available_slots).toEqual([{ day: "Tuesday", period_idx: 4 }]);
   });
-
-  it("supports gallery override tag in workbookCourseScanner alongside theory/cse_lab/ecl_lab/physics_lab", () => {
-    const encoded = encodeRoomPoolOverrideNote("Combined cohort", "gallery");
-    expect(encoded).toBe("Combined cohort [pool:gallery]");
-    expect(parseRoomPoolOverride(encoded)).toBe("gallery");
-
-    const classified = classifyScannedCourses(
-      [
-        {
-          code: "CSE-1101",
-          title: "Structured Programming",
-          credit: 3.0,
-          conductingDept: "CSE",
-          sectionCount: 2,
-          serviceOfferingCount: 0,
-        },
-      ],
-      [
-        {
-          id: "c1",
-          code: "CSE-1101",
-          title: "Structured Programming",
-          department_id: null,
-          dept_code: "CSE",
-          credit: 3.0,
-          class_type: "theory",
-          is_service: false,
-          is_physics_lab: false,
-          default_weekly_sessions: 2,
-          is_active: true,
-          notes: "[pool:gallery]",
-          created_at: "",
-          updated_at: "",
-        },
-      ],
-    );
-    expect(classified[0]?.roomPool).toBe("gallery");
-    expect(classified[0]?.isCatalogOverridden).toBe(true);
-  });
-
   it("renders CSE Theory Overflow toggle and Minimize Friday Classes weight in TimetableSettingsPage", async () => {
     wrap(<TimetableSettingsPage />);
 
@@ -334,36 +293,6 @@ describe("Cohesive Scheduling Policies: Friday Minimization, Unified Room Pools 
     expect(await screen.findByText("Minimize Friday Classes")).toBeTruthy();
     expect(screen.getByTestId("weight-bar-friday_penalty")).toBeTruthy();
   });
-
-  it("pre-fills CSE Theory Overflow toggle in GenerateRoutineTab and supports per-run override", async () => {
-    const defaults = settingsService.getDefaultSettings();
-    await settingsService.saveTimetableSettings(
-      { ...defaults, allow_theory_in_cse_labs: true },
-      true,
-    );
-
-    wrap(<GenerateRoutineTab onInspectInGrid={vi.fn()} />);
-
-    const onBtn = await screen.findByTestId("generate-cse-lab-overflow-on-btn");
-    const offBtn = screen.getByTestId("generate-cse-lab-overflow-off-btn");
-
-    await waitFor(() => {
-      expect(onBtn.getAttribute("aria-pressed")).toBe("true");
-    });
-    expect(offBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(
-      screen.queryByTestId("generate-cse-lab-overflow-override-badge"),
-    ).toBeNull();
-
-    fireEvent.click(offBtn);
-    await waitFor(() => {
-      expect(offBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(
-        screen.getByTestId("generate-cse-lab-overflow-override-badge"),
-      ).toBeTruthy();
-    });
-  });
-
   it("shows unified room availability slot picker for general/gallery/cse_lab rooms in ManageRoomsPage", async () => {
     wrap(<ManageRoomsPage />);
 

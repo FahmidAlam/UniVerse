@@ -40,7 +40,7 @@ function makeRow(overrides: Partial<RoutineRow> = {}): RoutineRow {
 }
 
 describe("Phase 3 Validation Gate, Profile CRC32, RoomIdentity, Joint Sections & Clash Detection", () => {
-  it("blocks when validation is missing, ok is non-boolean, ok is false, or any of the 20 counters > 0", () => {
+  it("blocks when validation is missing, ok is non-boolean, ok is false, or any of the 19 counters > 0", () => {
     expect(blockingValidationErrorFor(null)).toMatch(/missing or incomplete/i);
     expect(blockingValidationErrorFor({ ok: "yes" })).toMatch(
       /missing or incomplete/i,
@@ -50,7 +50,7 @@ describe("Phase 3 Validation Gate, Profile CRC32, RoomIdentity, Joint Sections &
     );
     expect(blockingValidationErrorFor({ ok: true })).toBeNull();
 
-    expect(BLOCKING_VALIDATION_COUNTERS).toHaveLength(20);
+    expect(BLOCKING_VALIDATION_COUNTERS).toHaveLength(19);
     for (const desc of BLOCKING_VALIDATION_COUNTERS) {
       const msg = blockingValidationErrorFor({ ok: true, [desc.key]: 2 });
       expect(msg, `Counter ${desc.key} must block`).not.toBeNull();
@@ -63,12 +63,12 @@ describe("Phase 3 Validation Gate, Profile CRC32, RoomIdentity, Joint Sections &
     const coTaught = makeRow({
       id: "r-co",
       teacher_code: "EBH",
-      teachers: ["EBH", "MSR"],
+      teachers: ["EBH", "MSA"],
     });
     const mismatchScalar = makeRow({
       id: "r-svc",
       is_service: true,
-      teacher_code: "MRH",
+      teacher_code: "MMH",
       teachers: ["NT"],
     });
 
@@ -86,23 +86,21 @@ describe("Phase 3 Validation Gate, Profile CRC32, RoomIdentity, Joint Sections &
       activeRooms: 0,
       faculty: 10,
       activeFaculty: 0,
-      eligibility: 0,
       hasSettings: false,
     });
     expect(blocked.canPublish).toBe(false);
     expect(blocked.blockingReasons).toHaveLength(3);
-    expect(blocked.warnings).toHaveLength(1);
+    expect(blocked.warnings).toHaveLength(0);
 
-    const readyNoElig = assessBaselineConfigForPublish({
+    const ready = assessBaselineConfigForPublish({
       rooms: 30,
       activeRooms: 28,
       faculty: 40,
       activeFaculty: 38,
-      eligibility: 0,
       hasSettings: true,
     });
-    expect(readyNoElig.canPublish).toBe(true);
-    expect(readyNoElig.warnings).toHaveLength(1);
+    expect(ready.canPublish).toBe(true);
+    expect(ready.warnings).toHaveLength(0);
   });
 
   it("computes IEEE CRC32 and verifies GenerationProfileV1 against source workbook bytes", () => {
@@ -131,7 +129,7 @@ describe("Phase 3 Validation Gate, Profile CRC32, RoomIdentity, Joint Sections &
     });
 
     const parsed = parseGenerationProfile(profileText);
-    expect(parsed.config.settings.fixed_sessions_per_week).toBeNull();
+    expect(parsed.config.settings.periods).toHaveLength(1);
     expect(() => verifyGenerationProfileSource(parsed, bytes)).not.toThrow();
 
     const altered = new TextEncoder().encode("PK\x03\x04different-xlsx-payload");
@@ -171,7 +169,7 @@ describe("Phase 3 Validation Gate, Profile CRC32, RoomIdentity, Joint Sections &
         day: "Sunday",
         time_start: "10:10:00",
         time_end: "11:25:00",
-        teacher_code: "MSR",
+        teacher_code: "MSA",
         room: "TBA",
         batch: "59",
         section: "A",

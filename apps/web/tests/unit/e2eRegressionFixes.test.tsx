@@ -4,7 +4,6 @@ import { MotionConfig } from "motion/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/Tooltip";
-import { ManageCourseEligibilityPage } from "@/features/admin/pages/ManageCourseEligibilityPage";
 import { countR7Advisories } from "@/features/admin/services/adminDashboardService";
 import {
   ensureSolverSafePeriods,
@@ -15,7 +14,6 @@ import {
 } from "@/features/admin/services/settingsService";
 import { AcademicTimetableMatrix } from "@/features/routine/components/AcademicTimetableMatrix";
 import { CommitteeDaySheetView } from "@/features/routine/components/CommitteeDaySheetView";
-import { DistributionStudioTab } from "@/features/routine/components/DistributionStudioTab";
 import { RoutineSlotForm } from "@/features/routine/components/RoutineSlotForm";
 import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
 import { UploadRoutineTab } from "@/features/routine/components/UploadRoutineTab";
@@ -25,7 +23,6 @@ import { detectRoutineClashes } from "@/features/routine/services/routineService
 import * as timetableEngineService from "@/features/routine/services/timetableEngineService";
 import { buildStorageWorkbookPath } from "@/features/routine/services/timetableEngineService";
 import { scanTeachersFromXlsxBytes } from "@/features/routine/services/workbookFacultyScanner";
-import { useDistributionDraftStore } from "@/features/routine/store/distributionDraftStore";
 import { useRoutineOperationsStore } from "@/features/routine/store/routineOperationsStore";
 import type { RoutineRow, SolverOutcomeDiagnostics } from "@/features/routine/types";
 import { ThemeProvider } from "@/shared/theme/ThemeProvider";
@@ -130,73 +127,6 @@ function wrap(ui: React.ReactElement, initialEntries: string[] = ["/"]) {
 }
 
 describe("UniVerse E2E Regression & Integrity Fixes", () => {
-  it("excludes eligibility rows belonging to inactive/deleted faculty in assembleEngineConfigFromRecords()", () => {
-    const assembled = assembleEngineConfigFromRecords({
-      rooms: [
-        {
-          id: "r1",
-          name: "R-101",
-          building: "RAB",
-          is_lab: false,
-          is_gallery: false,
-          capacity: 50,
-          is_active: true,
-          dept: "CSE",
-        },
-      ],
-      faculty: [
-        {
-          id: "f1",
-          acronym: "ACT",
-          full_name: "Active Faculty",
-          dept: "CSE",
-          designation: "Lecturer",
-          off_days: ["Friday", "Saturday"],
-          is_active: true,
-          courses: [],
-        },
-        {
-          id: "f2",
-          acronym: "INA",
-          full_name: "Inactive Faculty",
-          dept: "CSE",
-          designation: "Lecturer",
-          off_days: ["Friday", "Saturday"],
-          is_active: false,
-          courses: [],
-        },
-      ],
-      eligibility: [
-        {
-          id: "e1",
-          acronym: "ACT",
-          course_code: "CSE-1101",
-          is_eligible: true,
-          priority: 1,
-          preferred_sections: [],
-          section_constraint_mode: "none",
-          created_at: "",
-          updated_at: "",
-        },
-        {
-          id: "e2",
-          acronym: "INA",
-          course_code: "CSE-1103",
-          is_eligible: true,
-          priority: 1,
-          preferred_sections: [],
-          section_constraint_mode: "none",
-          created_at: "",
-          updated_at: "",
-        },
-      ],
-      settings: getDefaultSettings(),
-      hasSettings: true,
-    });
-
-    expect(assembled.config.eligibility.map((e) => e.acronym)).toEqual(["ACT"]);
-  });
-
   it("preserves 4-before-break col G (break_col H) on save and prunes removed P7 from blocked_periods", () => {
     const periods = ensureSolverSafePeriods(fallPeriods);
     expect(periods.map((p) => p.col)).toEqual(["D", "E", "F", "G", "I", "J", "K"]);
@@ -256,46 +186,6 @@ describe("UniVerse E2E Regression & Integrity Fixes", () => {
     );
     expect(clashes.some((c) => c.type === "teacher")).toBe(true);
   });
-
-  it("normalizes codes/sections in distribution xlsx export and skips footer-only teacher rows", async () => {
-    const bytes = buildCourseDistributionXlsx([
-      {
-        id: "1",
-        batch: "66",
-        section: "B + C",
-        isService: false,
-        courseCode: "cse 2101",
-        courseTitle: "Algorithms",
-        credit: 3,
-        prerequisite: "",
-        conductingDept: "CSE",
-        students: 65,
-        teacher: "TBA",
-        totalClasses: 28,
-        classDuration: 1.5,
-        classesPerWeek: 2,
-      },
-      {
-        id: "2",
-        batch: "",
-        section: "",
-        courseCode: "",
-        courseTitle: "",
-        credit: null,
-        prerequisite: "",
-        conductingDept: "",
-        students: null,
-        teacher: "FOOTER_TOTAL",
-        totalClasses: null,
-        classDuration: null,
-        classesPerWeek: null,
-      },
-    ]);
-
-    const teachers = await scanTeachersFromXlsxBytes(bytes);
-    expect(teachers).toEqual([]);
-  });
-
   it("aligns dashboard R7 advisory counts with Hybrid R7/R6 policy", () => {
     expect(
       countR7Advisories([
@@ -382,7 +272,7 @@ describe("UniVerse E2E Regression & Integrity Fixes", () => {
     expect(screen.getByText(/CSE-1101/)).toBeTruthy();
   });
 
-  it("detects overlapping Friday Jummah window in RoutineSlotForm even when start time differs", () => {
+  it("detects overlapping Friday Jummah window in RoutineSlotForm even when start time differs", async () => {
     const settings = {
       ...getDefaultSettings(),
       periods: fallPeriods,
@@ -408,53 +298,10 @@ describe("UniVerse E2E Regression & Integrity Fixes", () => {
         }}
       />,
     );
-    expect(screen.getByText(/Friday P5 Jummah Hard Block/i)).toBeTruthy();
-    expect(screen.getByText(/reserved for Jummah prayer/i)).toBeTruthy();
+    expect(await screen.findByText(/This is Friday's Jummah slot/i)).toBeTruthy();
   });
 
-  it("resets resolvedEligibilityKeys when SolverDiagnosticsPanel receives a new diagnostics object", async () => {
-    const makeDiag = (teacher: string): SolverOutcomeDiagnostics => ({
-      outcome: "INPUT_ERROR",
-      raw_status: "INPUT_ERROR",
-      termination_reason: "input_validation_failed",
-      proven_infeasible: true,
-      conflicts: [
-        {
-          rule: "COURSE_ELIGIBILITY",
-          severity: "blocker",
-          conflict_kind: "not_in_allowlist",
-          message: `${teacher} not allowlisted`,
-          teacher,
-          course_code: "CSE-3101",
-        },
-      ],
-    });
-    const qc = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    });
-    const { rerender } = render(
-      <QueryClientProvider client={qc}>
-        <ThemeProvider>
-          <MemoryRouter>
-            <SolverDiagnosticsPanel diagnostics={makeDiag("AAA")} />
-          </MemoryRouter>
-        </ThemeProvider>
-      </QueryClientProvider>,
-    );
-    expect(screen.getByText(/Allow AAA for CSE-3101/)).toBeTruthy();
-    rerender(
-      <QueryClientProvider client={qc}>
-        <ThemeProvider>
-          <MemoryRouter>
-            <SolverDiagnosticsPanel diagnostics={makeDiag("BBB")} />
-          </MemoryRouter>
-        </ThemeProvider>
-      </QueryClientProvider>,
-    );
-    expect(screen.getByText(/Allow BBB for CSE-3101/)).toBeTruthy();
-  });
-
-  it("clears UploadRoutineTab candidate preview on failed re-parse and treats TBA properly in DistributionStudioTab", async () => {
+  it("clears UploadRoutineTab candidate preview on failed re-parse", async () => {
     vi.spyOn(timetableEngineService, "buildDevPreviewParsedWorkbook")
       .mockResolvedValueOnce({
         rows: [
@@ -516,35 +363,5 @@ describe("UniVerse E2E Regression & Integrity Fixes", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("upload-parsed-summary")).toBeNull();
     });
-
-    cleanup();
-    useDistributionDraftStore.getState().replaceRows([
-      {
-        id: "tba-row",
-        batch: "66",
-        section: "A",
-        courseCode: "CSE-1101",
-        courseTitle: "Intro",
-        credit: 3,
-        prerequisite: "",
-        conductingDept: "CSE",
-        students: 40,
-        teacher: "TBA",
-        totalClasses: 28,
-        classDuration: 1.5,
-        classesPerWeek: 2,
-      },
-    ]);
-    wrap(<DistributionStudioTab onGenerateFromSheet={vi.fn()} />);
-    expect(screen.getByRole("tab", { name: /Unknown Faculty\s*0/i })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /Pending TBA\s*1/i })).toBeTruthy();
-  });
-
-  it("renders ManageCourseEligibilityPage without stray errors in faculty column", async () => {
-    wrap(<ManageCourseEligibilityPage />, ["/?course=CSE-9999"]);
-    await screen.findByTestId("eligibility-coverage-strip");
-    expect(
-      screen.queryByText(/Select at least one active section/i),
-    ).toBeNull();
   });
 });

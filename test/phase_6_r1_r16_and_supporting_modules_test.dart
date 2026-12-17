@@ -67,7 +67,7 @@ class _MockTeacherService implements TeacherLocationService {
         section: 'A',
         subject: 'Structured Programming',
         subjectCode: 'CSE-1101',
-        teacherCode: 'MSR',
+        teacherCode: 'MSA',
         room: 'LAB-1',
         day: 'Sunday',
         timeStart: '09:00',
@@ -77,7 +77,7 @@ class _MockTeacherService implements TeacherLocationService {
   }
 
   @override
-  Future<List<String>> fetchUniqueTeachers() async => ['MSR'];
+  Future<List<String>> fetchUniqueTeachers() async => ['MSA'];
 
   @override
   Stream<List<RoutineEntry>> streamAllRoutines() => const Stream.empty();
@@ -94,7 +94,7 @@ class _MockRoomStatusService implements RoomStatusService {
         section: 'A',
         subject: 'Structured Programming',
         subjectCode: 'CSE-1101',
-        teacherCode: 'MSR',
+        teacherCode: 'MSA',
         room: 'LAB-1',
         day: 'Sunday',
         timeStart: '09:00',

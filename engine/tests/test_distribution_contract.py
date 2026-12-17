@@ -14,7 +14,7 @@ def source(rows):
 
 
 def test_source_bytes_are_hashed_and_never_mutated():
-    raw = source([make_row(code='CSE-1101', classes=14)])
+    raw = source([make_row(code='CSE-1101', weekly=1)])
     draft = distribution.DistributionDraft.create(raw)
     assert draft.source.sha256 == hashlib.sha256(raw).hexdigest()
     assert draft.source.bytes == raw
@@ -22,7 +22,7 @@ def test_source_bytes_are_hashed_and_never_mutated():
 
 
 def test_correction_is_audited_and_rejects_a_stale_revision():
-    draft = distribution.DistributionDraft.create(source([make_row(classes=14)]))
+    draft = distribution.DistributionDraft.create(source([make_row(weekly=1)]))
     next_draft = draft.correct(
         expected_revision=0, author_id='reviewer-1', reason='Committee confirmed count',
         changes=[distribution.CellCorrection(row=6, column='J', value=28)],
@@ -36,8 +36,8 @@ def test_correction_is_audited_and_rejects_a_stale_revision():
 
 def test_effective_revision_invalidates_derived_artifacts_and_normalizes_split_teachers():
     raw = source([
-        make_row(section='B+C', code='CSE-2101', teacher='AAA', classes=14),
-        make_row(section='B+C', code='CSE-2101', teacher='BBB', classes=14),
+        make_row(section='B+C', code='CSE-2101', teacher='AAA', weekly=1),
+        make_row(section='B+C', code='CSE-2101', teacher='BBB', weekly=1),
     ])
     draft = distribution.DistributionDraft.create(raw).mark_derived('normalization').mark_derived('generation')
     changed = draft.correct(expected_revision=0, author_id='reviewer-1', reason='Reviewed total',
@@ -47,18 +47,33 @@ def test_effective_revision_invalidates_derived_artifacts_and_normalizes_split_t
     offering, = normalized['offerings']
     assert offering['section'] == 'B+C'
     assert offering['teachers'] == ['AAA', 'BBB']
-    assert offering['classes_total'] == 35
+    assert offering['required_sessions'] == 1
     assert offering['source_rows'] == [6, 7]
 
 
-def test_formula_cells_retain_formula_and_fail_validation_without_cached_value():
-    raw = source([make_row(classes=14)])
+def test_class_count_formulas_are_kept_in_the_source_but_never_used():
+    raw = source([make_row(credit=3.0)])
     workbook = openpyxl.load_workbook(io.BytesIO(raw))
-    workbook['Course Distribution']['J6'] = '=7*2'
+    sheet = workbook['Course Distribution']
+    sheet['J6'], sheet['L6'] = '=IF(E6=2,19,IF(E6=1,19,28))', '=IF(J6=28,2,3)'
     output = io.BytesIO(); workbook.save(output)
     draft = distribution.DistributionDraft.create(output.getvalue())
-    cell = draft.source.cells[(6, 'J')]
-    assert cell.formula == '=7*2'
-    assert cell.cached_value is None
-    with pytest.raises(distribution.ValidationError, match='cached value'):
-        distribution.normalize(draft)
+    assert draft.source.cells[(6, 'L')].formula == '=IF(J6=28,2,3)'
+    offering, = distribution.normalize(draft)['offerings']
+    assert offering['required_sessions'] == 2 and offering['sessions_basis'] == 'credit_table'
+
+
+def test_other_sheets_are_never_opened():
+    workbook = openpyxl.load_workbook(io.BytesIO(source([make_row(weekly=1)])))
+    workbook.create_sheet('Teacher Load')['A1'] = 'not needed'
+    output = io.BytesIO(); workbook.save(output)
+    read = distribution.ingest.load_distribution(output.getvalue(), data_only=True)
+    assert read.sheetnames == ['Course Distribution']
+
+
+def test_a_file_without_the_sheet_names_the_sheets_it_has():
+    workbook = openpyxl.Workbook()
+    workbook.active.title = 'Something else'
+    output = io.BytesIO(); workbook.save(output)
+    with pytest.raises(distribution.ValidationError, match='Course Distribution'):
+        distribution.DistributionDraft.create(output.getvalue())

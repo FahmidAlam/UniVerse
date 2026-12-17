@@ -147,7 +147,6 @@ export function UploadRoutineTab() {
       check_settings_blocked_periods: false,
       check_teacher_off_days: false,
       check_room_and_lab_rules: false,
-      check_course_eligibility: false,
     });
 
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -464,9 +463,6 @@ export function UploadRoutineTab() {
       });
       void queryClient.invalidateQueries({
         queryKey: ["admin-dynamic-courses"],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["admin-eligibility-sections"],
       });
 
       if (outcome.secondaryAuditError) {
@@ -803,24 +799,20 @@ export function UploadRoutineTab() {
               <div className="flex items-center justify-between gap-3 px-3 py-2">
                 <div>
                   <div className="text-[12px] font-medium text-[var(--ink-primary)]">
-                    Check Lab &amp; Course Rules
+                    Check Lab Rooms
                   </div>
                   <div className="text-[11px] text-[var(--ink-muted)]">
-                    Verify lab courses use lab rooms and match Course Eligibility.
+                    Verify lab courses use lab rooms.
                   </div>
                 </div>
                 <Switch
-                  checked={
-                    validationPolicy.check_room_and_lab_rules &&
-                    validationPolicy.check_course_eligibility
-                  }
+                  checked={validationPolicy.check_room_and_lab_rules}
                   disabled={isParsing}
-                  data-testid="upload-toggle-lab-course-rules"
-                  aria-label="Check Lab and Course Rules"
+                  data-testid="upload-toggle-lab-rooms"
+                  aria-label="Check Lab Rooms"
                   onCheckedChange={(checked) =>
                     updateValidationPolicy({
                       check_room_and_lab_rules: checked,
-                      check_course_eligibility: checked,
                     })
                   }
                 />

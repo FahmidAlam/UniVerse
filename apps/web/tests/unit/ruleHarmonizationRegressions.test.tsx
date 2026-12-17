@@ -108,11 +108,11 @@ describe("validation ledger (GOV-03)", () => {
     const toggle = await screen.findByRole("button", {
       name: /Validation Diagnostic Ledger/i,
     });
-    expect(toggle.textContent).toContain("2 failing / 39 checks");
+    expect(toggle.textContent).toContain("2 failing / 46 checks");
     if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
 
     const ledger = screen.getByTestId("validation-ledger-rows");
-    expect(within(ledger).getAllByTestId(/^validation-row-/)).toHaveLength(39);
+    expect(within(ledger).getAllByTestId(/^validation-row-/)).toHaveLength(46);
     const ecl = within(ledger).getByTestId(
       "validation-row-r10_ecl_window_violations",
     );
@@ -194,7 +194,7 @@ describe("section gap limit (SEC-03)", () => {
       activeVersionValidation: validation,
       r7AdvisoryCount: 0,
       timetableFacultyCount: 2,
-      timetableCourseEligibilityCount: 2,
+      courseAssignmentCount: 2,
     });
 
   it("uses the limit the live routine was generated with, else the ceiling of 2", () => {
@@ -238,8 +238,6 @@ describe("settings policy ledger", () => {
       expect(row.textContent).toContain(rule.title);
       expect(row.textContent).toContain(domain.title);
     }
-    expect(screen.getByTestId("policy-ledger-CRS-01").textContent).toContain(
-      "1.0 cr -> 1/wk",
-    );
+    expect(screen.getByTestId("policy-ledger-CRS-01").textContent).toContain("1.5 cr: 2");
   });
 });

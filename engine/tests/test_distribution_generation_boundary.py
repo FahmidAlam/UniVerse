@@ -13,7 +13,7 @@ from conftest import build_workbook, make_config, make_row
 def test_generation_boundary_uses_accepted_distribution_normalization():
     config = solver.load_config(override=make_config(teachers=['AAA']))
     dataset = main.normalize_generation_distribution(
-        build_workbook([make_row(teacher='AAA', classes=14)]), config)
+        build_workbook([make_row(teacher='AAA', weekly=1)]), config)
 
     assert dataset['offerings'][0]['code'] == 'CSE-1101'
     assert dataset['source_contract']['revision'] == 0
@@ -21,7 +21,7 @@ def test_generation_boundary_uses_accepted_distribution_normalization():
 
 
 def test_generation_replays_a_persisted_accepted_revision():
-    raw = build_workbook([make_row(teacher='AAA', classes=14)])
+    raw = build_workbook([make_row(teacher='AAA', weekly=1)])
     source_contract = {
         'source_id': '10000000-0000-4000-8000-000000000001',
         'revision_id': '20000000-0000-4000-8000-000000000001',
@@ -49,7 +49,7 @@ def test_generation_replays_a_persisted_accepted_revision():
 
 
 def test_generation_rejects_a_persisted_contract_with_the_wrong_source_hash():
-    raw = build_workbook([make_row(teacher='AAA', classes=14)])
+    raw = build_workbook([make_row(teacher='AAA', weekly=1)])
     source_contract = {
         'source_id': '10000000-0000-4000-8000-000000000001',
         'revision_id': '20000000-0000-4000-8000-000000000001',
@@ -72,7 +72,7 @@ def test_completed_job_exposes_the_exact_source_contract_used_for_generation():
     try:
         main._run_job(
             job_id,
-            build_workbook([make_row(teacher='AAA', classes=14)]),
+            build_workbook([make_row(teacher='AAA', weekly=1)]),
             make_config(teachers=['AAA']),
             2,
         )
@@ -90,7 +90,7 @@ def test_completed_job_exposes_the_exact_source_contract_used_for_generation():
 
 def test_completed_job_retains_the_selected_persisted_revision_identity():
     job_id = 'persisted-source-contract-test'
-    raw = build_workbook([make_row(teacher='AAA', classes=14)])
+    raw = build_workbook([make_row(teacher='AAA', weekly=1)])
     source_contract = {
         'source_id': '10000000-0000-4000-8000-000000000001',
         'revision_id': '20000000-0000-4000-8000-000000000001',
@@ -117,7 +117,7 @@ def test_completed_job_retains_the_selected_persisted_revision_identity():
 
 
 def test_generation_rejects_persisted_contract_with_unaccepted_status():
-    raw = build_workbook([make_row(teacher='AAA', classes=14)])
+    raw = build_workbook([make_row(teacher='AAA', weekly=1)])
     source_contract = {
         'source_id': '10000000-0000-4000-8000-000000000001',
         'revision_id': '20000000-0000-4000-8000-000000000001',
@@ -135,7 +135,7 @@ def test_generation_rejects_persisted_contract_with_unaccepted_status():
 
 
 def test_generation_rejects_persisted_contract_with_invalid_uuid():
-    raw = build_workbook([make_row(teacher='AAA', classes=14)])
+    raw = build_workbook([make_row(teacher='AAA', weekly=1)])
     source_contract = {
         'source_id': 'invalid-uuid-string',
         'revision_id': '20000000-0000-4000-8000-000000000001',
@@ -153,7 +153,7 @@ def test_generation_rejects_persisted_contract_with_invalid_uuid():
 
 
 def test_generation_rejects_persisted_contract_with_provenance_mismatch():
-    raw = build_workbook([make_row(teacher='AAA', classes=14)])
+    raw = build_workbook([make_row(teacher='AAA', weekly=1)])
     source_contract = {
         'source_id': '10000000-0000-4000-8000-000000000001',
         'revision_id': '20000000-0000-4000-8000-000000000001',
@@ -177,7 +177,7 @@ def test_generation_rejects_persisted_contract_with_provenance_mismatch():
 
 
 def test_generation_rejects_duplicate_corrections_for_same_cell():
-    raw = build_workbook([make_row(teacher='AAA', classes=14)])
+    raw = build_workbook([make_row(teacher='AAA', weekly=1)])
     source_contract = {
         'source_id': '10000000-0000-4000-8000-000000000001',
         'revision_id': '20000000-0000-4000-8000-000000000001',
@@ -209,8 +209,8 @@ def test_generation_rejects_duplicate_corrections_for_same_cell():
             source_contract=source_contract)
 
 
-def test_generation_allows_persisted_correction_of_formula_without_cached_value():
-    raw = build_workbook([make_row(teacher='AAA', classes=14)])
+def test_the_class_count_columns_cannot_stop_or_change_a_run():
+    raw = build_workbook([make_row(teacher='AAA', weekly=1)])
     wb = openpyxl.load_workbook(io.BytesIO(raw))
     wb['Course Distribution']['J6'] = '=7*2'
     out = io.BytesIO()
@@ -219,11 +219,11 @@ def test_generation_allows_persisted_correction_of_formula_without_cached_value(
 
     cfg = solver.load_config(override=make_config(teachers=['AAA']))
 
-    # Uncorrected normalization fails because J6 formula has no cached value
-    with pytest.raises(distribution.ValidationError, match='cached value'):
-        main.normalize_generation_distribution(uncached_raw, cfg)
+    # J6 holds a formula without a stored result. The column is not read at all.
+    plain = main.normalize_generation_distribution(uncached_raw, cfg)
+    assert plain['offerings'][0]['required_sessions'] == 1
 
-    # Persisted accepted correction supplying effective value succeeds
+    # An older file with an accepted correction of that cell still opens, with the same answer.
     source_contract = {
         'source_id': '10000000-0000-4000-8000-000000000001',
         'revision_id': '20000000-0000-4000-8000-000000000001',
@@ -242,6 +242,6 @@ def test_generation_allows_persisted_correction_of_formula_without_cached_value(
 
     dataset = main.normalize_generation_distribution(
         uncached_raw, cfg, source_contract=source_contract)
-    assert dataset['offerings'][0]['classes_total'] == 14
+    assert dataset['offerings'][0]['required_sessions'] == 1
     assert dataset['source_contract']['revision_id'] == source_contract['revision_id']
 

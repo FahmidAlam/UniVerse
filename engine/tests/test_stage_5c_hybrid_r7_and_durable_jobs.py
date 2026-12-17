@@ -42,10 +42,6 @@ def _solve_xlsx(
     draft = distribution.DistributionDraft.create(xlsx_bytes)
     dataset = distribution.normalize(
         draft,
-        weeks_in_term=cfg["weeks_in_term"],
-        fixed_sessions_per_week=cfg.get("fixed_sessions_per_week"),
-        committee_policy=cfg.get("committee_policy"),
-        courses_catalog=cfg.get("courses_catalog") or None,
     )
     return solver.solve(
         dataset,
@@ -57,8 +53,8 @@ def _solve_xlsx(
 
 def test_hybrid_r7_resolves_undeclared_and_partial_permanent_off_days_and_ignores_unassigned():
     xlsx = build_workbook([
-        make_row(batch="66", section="A", code="CSE-1201", teacher="AA", classes=28, credit=1.5),
-        make_row(batch="66", section="A", code="CSE-1203", teacher="BB", classes=28, credit=1.5),
+        make_row(batch="66", section="A", code="CSE-1201", teacher="AA", credit=1.5),
+        make_row(batch="66", section="A", code="CSE-1203", teacher="BB", credit=1.5),
     ])
     cfg = _make_policy_config(
         periods=PERIODS_6_WITH_BREAK,
@@ -99,7 +95,7 @@ def test_hybrid_r7_resolves_undeclared_and_partial_permanent_off_days_and_ignore
 
 def test_strict_r7_rejects_undeclared_when_hybrid_disabled_but_ignores_unassigned():
     xlsx = build_workbook([
-        make_row(batch="66", section="A", code="CSE-1201", teacher="AA", classes=28, credit=1.5),
+        make_row(batch="66", section="A", code="CSE-1201", teacher="AA", credit=1.5),
     ])
     strict_bad = _make_policy_config(
         periods=PERIODS_6_WITH_BREAK,
@@ -264,7 +260,7 @@ def test_durable_job_store_hydrates_after_memory_wipe_and_uses_2027_secret_heade
     try:
         client = TestClient(main.app)
         xlsx = build_workbook([
-            make_row(batch="66", section="A", code="CSE-1201", teacher="AA", classes=28, credit=1.5),
+            make_row(batch="66", section="A", code="CSE-1201", teacher="AA", credit=1.5),
         ])
         cfg = _make_policy_config(
             periods=PERIODS_6_WITH_BREAK,

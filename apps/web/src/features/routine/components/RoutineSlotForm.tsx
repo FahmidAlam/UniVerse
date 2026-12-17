@@ -1,453 +1,445 @@
 import { WarningCircle } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/Button";
 import { ClockTime } from "@/core/utils/clockTime";
 import { normalizeCourseCode } from "@/core/utils/courseCode";
-import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
-import type { TimetableSettingsRecord } from "@/features/admin/services/settingsService";
-import { detectRoutineClashes } from "@/features/routine/services/routineService";
+import { isSpecialBatch } from "@/core/utils/specialCourses";
+import { TeacherSelect } from "@/features/admin/components/TeacherSelect";
+import {
+  activeSectionsByBatch,
+  memberSections,
+} from "@/features/admin/services/courseAssignments";
+import {
+  fetchSectionPolicies,
+  type SectionPolicyRecord,
+} from "@/features/admin/services/batchesService";
+import { fetchDistributionBoardSnapshot } from "@/features/admin/services/courseAssignmentsService";
+import {
+  fetchCatalogCourses,
+  type CatalogCourseRecord,
+} from "@/features/admin/services/coursesService";
+import {
+  ACADEMIC_WEEK_DAYS,
+  fetchFaculty,
+  type TimetableFacultyRecord,
+} from "@/features/admin/services/facultyService";
+import { fetchRooms, type TimetableRoomRecord } from "@/features/admin/services/roomsService";
+import {
+  resolveEffectiveFridayJummahPeriod,
+  type TimetableSettingsRecord,
+} from "@/features/admin/services/settingsService";
+import { useAuth } from "@/features/auth/AuthProvider";
+import { detectRoutineClashes, teacherCodesOf } from "@/features/routine/services/routineService";
+import {
+  normalizeBatchLabel,
+  resolveBoardRowIsService,
+  type DistributionBoardRow,
+} from "@/features/routine/services/workbookCourseScanner";
 import type { RoutineRow, RoutineWriteInput } from "@/features/routine/types";
+
+/** The lists the form chooses from. Each is edited on its own page. */
+interface RoutineSlotChoices {
+  courses: readonly CatalogCourseRecord[];
+  faculty: readonly TimetableFacultyRecord[];
+  rooms: readonly TimetableRoomRecord[];
+  sections: readonly SectionPolicyRecord[];
+  /** Course Assignments, to suggest the teacher and the joint sections. */
+  assignments: readonly DistributionBoardRow[];
+}
 
 interface RoutineSlotFormProps {
   initialValue?: Partial<RoutineRow>;
   existingRows: readonly RoutineRow[];
   ignoreId?: string | null;
   settings: TimetableSettingsRecord;
+  choices: RoutineSlotChoices;
   isSubmitting: boolean;
   submitLabel: string;
   onSubmit: (input: RoutineWriteInput) => Promise<void>;
   onCancel: () => void;
 }
 
-export function RoutineSlotForm({
+const CONTROL =
+  "h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--accent-brand)] focus:outline-none";
+const OTHER = "__other_department__";
+const AS_SAVED = "saved";
+
+const cleanSection = (value: string) =>
+  value.trim().replace(/\s*\+\s*/g, "+").toUpperCase();
+
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: ReactNode;
+  children: (id: string) => ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className="space-y-1">
+      <label htmlFor={id} className="block text-[12px] font-medium text-[var(--ink-primary)]">
+        {label}
+      </label>
+      {children(id)}
+      {hint && <p className="text-[11.5px] text-[var(--ink-muted)]">{hint}</p>}
+    </div>
+  );
+}
+
+/**
+ * One class of the published routine. Course, section, teacher, room and slot are
+ * chosen from their own pages, so a typing slip cannot create a new one.
+ */
+function RoutineSlotFields({
   initialValue,
   existingRows,
   ignoreId,
   settings,
+  choices,
   isSubmitting,
   submitLabel,
   onSubmit,
   onCancel,
 }: RoutineSlotFormProps) {
-  const defaultPeriod = settings.periods[0];
+  const sectionsByBatch = useMemo(
+    () => activeSectionsByBatch(choices.sections),
+    [choices.sections],
+  );
+  const savedBatch = normalizeBatchLabel(initialValue?.batch ?? "");
+  const special = isSpecialBatch(savedBatch);
+  const savedTeachers = teacherCodesOf(initialValue ?? {});
 
   const [day, setDay] = useState(initialValue?.day ?? "Sunday");
-  const [timeStart, setTimeStart] = useState(
-    initialValue?.time_start
-      ? ClockTime.toHm(initialValue.time_start)
-      : (defaultPeriod?.start ?? "08:50"),
+  const [slot, setSlot] = useState<string>(() => {
+    if (!initialValue?.time_start) return String(settings.periods[0]?.idx ?? "");
+    const match = settings.periods.find(
+      (p) =>
+        ClockTime.toHm(p.start) === ClockTime.toHm(initialValue.time_start!) &&
+        ClockTime.toHm(p.end) === ClockTime.toHm(initialValue.time_end ?? ""),
+    );
+    return match ? String(match.idx) : AS_SAVED;
+  });
+  const [courseCode, setCourseCode] = useState(
+    normalizeCourseCode(initialValue?.subject_code ?? ""),
   );
-  const [timeEnd, setTimeEnd] = useState(
-    initialValue?.time_end
-      ? ClockTime.toHm(initialValue.time_end)
-      : (defaultPeriod?.end ?? "10:05"),
+  const [batch, setBatch] = useState(
+    !savedBatch || special || sectionsByBatch.has(savedBatch) ? savedBatch : OTHER,
   );
-  const [subjectCode, setSubjectCode] = useState(
-    initialValue?.subject_code ?? "",
-  );
-  const [subject, setSubject] = useState(initialValue?.subject ?? "");
-  const [teacherCode, setTeacherCode] = useState(
-    initialValue?.teacher_code ?? "",
-  );
-  const [teacherName, setTeacherName] = useState(
-    initialValue?.teacher_name ?? "",
+  const [otherDept, setOtherDept] = useState(batch === OTHER ? savedBatch : "");
+  const [section, setSection] = useState(initialValue?.section ?? "");
+  /** `null` until a teacher is chosen here: then Course Assignments decides. */
+  const [chosenTeacher, setChosenTeacher] = useState<string | null>(
+    initialValue?.id || savedTeachers.length > 0 ? savedTeachers.join("/") : null,
   );
   const [room, setRoom] = useState(initialValue?.room ?? "");
-  const [batch, setBatch] = useState(initialValue?.batch ?? "");
-  const [section, setSection] = useState(initialValue?.section ?? "A");
-  const [semester, setSemester] = useState(
-    String(initialValue?.semester ?? 1),
-  );
-  const [isService, setIsService] = useState(
-    Boolean(initialValue?.is_service),
-  );
   const [isActive, setIsActive] = useState(initialValue?.is_active ?? true);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const normalizedTimeError = useMemo(() => {
-    const s = ClockTime.normalize(timeStart);
-    const e = ClockTime.normalize(timeEnd);
-    if (!s || !e) return "Enter valid 24-hour HH:MM start and end times.";
-    const sm = ClockTime.toMinutes(s);
-    const em = ClockTime.toMinutes(e);
-    if (sm === null || em === null || em <= sm) {
-      return "End time must be strictly after start time.";
-    }
-    return null;
-  }, [timeStart, timeEnd]);
+  const isOther = batch === OTHER;
+  const batchLabel = isOther ? otherDept.trim().toUpperCase() : batch;
+  const sectionKey = cleanSection(section);
+  const course = choices.courses.find((c) => normalizeCourseCode(c.code) === courseCode);
+  const title =
+    course?.title ??
+    (courseCode === normalizeCourseCode(initialValue?.subject_code ?? "")
+      ? (initialValue?.subject ?? "")
+      : "");
+  const courses = choices.courses.filter((c) => c.is_active && !c.is_special);
+  const teachers = choices.faculty.filter((f) => f.is_active && !f.to_be_appointed);
+  const placeholders = choices.faculty
+    .filter((f) => f.to_be_appointed)
+    .map((f) => f.acronym);
+  const rooms = choices.rooms.filter((r) => r.is_active);
 
-  const activeFridayJummahPeriod =
-    settings.friday_jummah_period !== undefined
-      ? settings.friday_jummah_period
-      : settings.friday_no_p4
-        ? 4
-        : null;
+  const sectionOptions = useMemo(() => {
+    const own = sectionsByBatch.get(batch) ?? [];
+    const joint = choices.assignments
+      .filter((r) => normalizeBatchLabel(r.batch) === batch && r.section.includes("+"))
+      .map((r) => cleanSection(r.section));
+    return [...new Set([...own, ...joint])].sort((a, b) => a.localeCompare(b));
+  }, [batch, choices.assignments, sectionsByBatch]);
 
-  const isFridayJummahBlocked = useMemo(() => {
-    if (day !== "Friday" || activeFridayJummahPeriod === null) return false;
-    const jummahPeriod = settings.periods.find(
-      (p) => p.idx === activeFridayJummahPeriod,
+  const assignment = useMemo(() => {
+    if (!courseCode || !batchLabel || (!sectionKey && !isOther)) return undefined;
+    const wanted = new Set(memberSections({ batch: batchLabel, section: sectionKey }));
+    return choices.assignments.find(
+      (r) =>
+        normalizeCourseCode(r.courseCode) === courseCode &&
+        memberSections(r).some((s) => wanted.has(s)),
     );
-    if (!jummahPeriod) return false;
-    const rowStartMin = ClockTime.toMinutes(ClockTime.normalizeOr(timeStart));
-    const rowEndMin = ClockTime.toMinutes(ClockTime.normalizeOr(timeEnd));
-    const jummahStartMin = ClockTime.toMinutes(jummahPeriod.start);
-    const jummahEndMin = ClockTime.toMinutes(jummahPeriod.end);
-    if (
-      rowStartMin !== null &&
-      rowEndMin !== null &&
-      jummahStartMin !== null &&
-      jummahEndMin !== null
-    ) {
-      return rowStartMin < jummahEndMin && rowEndMin > jummahStartMin;
-    }
-    const startNorm = ClockTime.toHm(ClockTime.normalizeOr(timeStart));
-    return startNorm === ClockTime.toHm(jummahPeriod.start);
-  }, [activeFridayJummahPeriod, day, settings.periods, timeEnd, timeStart]);
+  }, [batchLabel, choices.assignments, courseCode, isOther, sectionKey]);
+  const assigned = assignment?.teacherAcronyms.join("/") ?? "";
+  const teacher = chosenTeacher ?? assigned;
+  const teacherCodes = teacher ? teacher.split("/") : [];
 
-  const normalizedSectionInput = useMemo(
-    () => section.trim().replace(/\s*\+\s*/g, "+").toUpperCase(),
-    [section],
+  const period = settings.periods.find((p) => String(p.idx) === slot);
+  const timeStart = ClockTime.toHms(period?.start ?? initialValue?.time_start ?? "");
+  const timeEnd = ClockTime.toHms(period?.end ?? initialValue?.time_end ?? "");
+
+  const jummah = resolveEffectiveFridayJummahPeriod(settings);
+  const jummahPeriod = settings.periods.find((p) => p.idx === jummah);
+  const isFridayJummahBlocked =
+    day === "Friday" &&
+    jummahPeriod !== undefined &&
+    (ClockTime.toMinutes(timeStart) ?? 0) < (ClockTime.toMinutes(jummahPeriod.end) ?? 0) &&
+    (ClockTime.toMinutes(timeEnd) ?? 0) > (ClockTime.toMinutes(jummahPeriod.start) ?? 0);
+
+  const clashes = useMemo(
+    () =>
+      detectRoutineClashes(
+        {
+          day,
+          time_start: timeStart,
+          time_end: timeEnd,
+          teacher_code: null,
+          teacher_codes: teacher ? teacher.split("/") : [],
+          room,
+          batch: batchLabel,
+          section: sectionKey,
+        },
+        existingRows,
+        ignoreId,
+      ),
+    [batchLabel, day, existingRows, ignoreId, room, sectionKey, teacher, timeEnd, timeStart],
   );
 
-  const liveClashes = useMemo(() => {
-    if (normalizedTimeError || !batch.trim() || !normalizedSectionInput) return [];
-    return detectRoutineClashes(
-      {
-        day,
-        time_start: ClockTime.toHms(timeStart),
-        time_end: ClockTime.toHms(timeEnd),
-        teacher_code: teacherCode,
-        room,
-        batch,
-        section: normalizedSectionInput,
-      },
-      existingRows,
-      ignoreId,
-    );
-  }, [
-    batch,
-    day,
-    existingRows,
-    ignoreId,
-    normalizedSectionInput,
-    normalizedTimeError,
-    room,
-    teacherCode,
-    timeEnd,
-    timeStart,
-  ]);
-
-  const handlePeriodPreset = (periodIdx: number) => {
-    const found = settings.periods.find((p) => p.idx === periodIdx);
-    if (!found) return;
-    setTimeStart(ClockTime.toHm(found.start));
-    setTimeEnd(ClockTime.toHm(found.end));
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    setFormError(null);
-
-    if (normalizedTimeError) {
-      setFormError(normalizedTimeError);
+    const missing = [
+      !courseCode && "a course",
+      !batchLabel && (isOther ? "the department" : "a batch"),
+      !sectionKey && "a section",
+      !room && "a room",
+    ].filter(Boolean);
+    if (missing.length > 0) {
+      setFormError(`Choose ${missing.join(", ")}.`);
       return;
     }
     if (isFridayJummahBlocked) {
-      setFormError(
-        `Friday Period ${activeFridayJummahPeriod} is locked for the Jummah prayer window under committee policy.`,
-      );
+      setFormError("Friday's Jummah slot stays free.");
       return;
     }
-    if (!subjectCode.trim() || !subject.trim()) {
-      setFormError("Course code and course title are required.");
-      return;
-    }
-    if (!batch.trim() || !section.trim()) {
-      setFormError("Batch and section are required.");
-      return;
-    }
-
-    const semNum = Number.parseInt(semester, 10);
+    setFormError(null);
+    const first = choices.faculty.find((f) => f.acronym === teacherCodes[0]);
+    const sameTeacher = teacher === savedTeachers.join("/");
     try {
       await onSubmit({
         day,
-        time_start: ClockTime.toHms(timeStart),
-        time_end: ClockTime.toHms(timeEnd),
-        subject: subject.trim(),
-        subject_code: normalizeCourseCode(subjectCode),
-        teacher_code: teacherCode.trim() ? teacherCode.trim().toUpperCase() : null,
-        teacher_name: teacherName.trim() ? teacherName.trim() : null,
-        room: room.trim() ? room.trim().toUpperCase() : "TBA",
-        batch: batch.trim(),
-        section: normalizedSectionInput,
-        semester: Number.isFinite(semNum) && semNum >= 0 ? semNum : 1,
+        time_start: timeStart,
+        time_end: timeEnd,
+        subject: title || courseCode,
+        subject_code: courseCode,
+        teacher_code: teacherCodes[0] ?? null,
+        teacher_codes: teacherCodes,
+        teacher_name:
+          first?.full_name ?? (sameTeacher ? (initialValue?.teacher_name ?? null) : null),
+        room,
+        batch: batchLabel,
+        section: sectionKey,
+        semester: settings.semester_map[batchLabel] ?? initialValue?.semester ?? 0,
         is_active: isActive,
-        is_service: isService,
+        is_service: resolveBoardRowIsService(batchLabel, sectionKey, isOther ? true : undefined),
         routine_version_id: initialValue?.routine_version_id,
       });
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : "Could not save routine slot.",
-      );
+      setFormError(err instanceof Error ? err.message : "The class could not be saved.");
     }
   };
 
   return (
     <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
-      {/* Period Preset Quick Strip */}
-      <div>
-        <div className="mb-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)]">
-          Quick Period Boundary
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {settings.periods.map((p) => {
-            const active =
-              ClockTime.toHm(ClockTime.normalizeOr(timeStart)) ===
-                ClockTime.toHm(p.start) &&
-              ClockTime.toHm(ClockTime.normalizeOr(timeEnd)) ===
-                ClockTime.toHm(p.end);
-            return (
-              <button
-                key={p.idx}
-                type="button"
-                onClick={() => handlePeriodPreset(p.idx)}
-                className={`font-mono-tabular h-7 rounded-[5px] border px-2 text-[11.5px] transition-colors ${
-                  active
-                    ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] font-semibold text-[var(--accent-brand)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                }`}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Day">
+          {(id) => (
+            <select id={id} value={day} onChange={(e) => setDay(e.target.value)} className={CONTROL}>
+              {ACADEMIC_WEEK_DAYS.map((d) => (
+                <option key={d}>{d}</option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="Slot">
+          {(id) => (
+            <select
+              id={id}
+              value={slot}
+              onChange={(e) => setSlot(e.target.value)}
+              className={`${CONTROL} font-mono-tabular`}
+            >
+              {slot === AS_SAVED && (
+                <option value={AS_SAVED}>
+                  {`${ClockTime.toHm(timeStart)}–${ClockTime.toHm(timeEnd)} (not in Settings)`}
+                </option>
+              )}
+              {settings.periods.map((p) => (
+                <option key={p.idx} value={p.idx}>
+                  {`${p.idx} · ${ClockTime.toHm(p.start)}–${ClockTime.toHm(p.end)}`}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      </div>
+
+      {special ? (
+        <p className="text-[12.5px] text-[var(--ink-secondary)]">
+          <span className="font-mono-tabular font-semibold text-[var(--ink-primary)]">
+            {courseCode}
+          </span>
+          {` · ${title}. A Special course belongs to no batch.`}
+        </p>
+      ) : (
+        <>
+          <Field label="Course" hint={title || undefined}>
+            {(id) => (
+              <select
+                id={id}
+                value={courseCode}
+                onChange={(e) => setCourseCode(e.target.value)}
+                className={CONTROL}
               >
-                {p.idx >= 8 ? `OL P${p.idx}` : `P${p.idx}`}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+                <option value="">Choose a course</option>
+                {courseCode && !courses.some((c) => normalizeCourseCode(c.code) === courseCode) && (
+                  <option value={courseCode}>{`${courseCode} (not in Courses)`}</option>
+                )}
+                {courses.map((c) => (
+                  <option key={c.code} value={normalizeCourseCode(c.code)}>
+                    {`${c.code} · ${c.title}`}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div>
-          <label
-            htmlFor="slot-day"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Day
-          </label>
-          <select
-            id="slot-day"
-            value={day}
-            onChange={(e) => setDay(e.target.value)}
-            className="h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          >
-            {ACADEMIC_WEEK_DAYS.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label
-            htmlFor="slot-start"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Start (24h)
-          </label>
-          <input
-            id="slot-start"
-            type="text"
-            value={timeStart}
-            onChange={(e) => setTimeStart(e.target.value)}
-            placeholder="08:50"
-            className="font-mono-tabular h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="slot-end"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            End (24h)
-          </label>
-          <input
-            id="slot-end"
-            type="text"
-            value={timeEnd}
-            onChange={(e) => setTimeEnd(e.target.value)}
-            placeholder="10:05"
-            className="font-mono-tabular h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
-      </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Batch">
+              {(id) => (
+                <select
+                  id={id}
+                  value={batch}
+                  onChange={(e) => {
+                    setBatch(e.target.value);
+                    setSection("");
+                  }}
+                  className={CONTROL}
+                >
+                  <option value="">Choose a batch</option>
+                  {[...sectionsByBatch.keys()].map((b) => (
+                    <option key={b}>{b}</option>
+                  ))}
+                  <option value={OTHER}>Another department…</option>
+                </select>
+              )}
+            </Field>
+            {isOther ? (
+              <>
+                <Field label="Department" hint="Such as CE or EEE.">
+                  {(id) => (
+                    <input
+                      id={id}
+                      value={otherDept}
+                      onChange={(e) => setOtherDept(e.target.value)}
+                      className={`${CONTROL} font-mono-tabular uppercase`}
+                    />
+                  )}
+                </Field>
+                <Field label="Section">
+                  {(id) => (
+                    <input
+                      id={id}
+                      value={section}
+                      onChange={(e) => setSection(e.target.value)}
+                      className={`${CONTROL} font-mono-tabular`}
+                    />
+                  )}
+                </Field>
+              </>
+            ) : (
+              <Field label="Section">
+                {(id) => (
+                  <select
+                    id={id}
+                    value={sectionKey}
+                    disabled={!batch}
+                    onChange={(e) => setSection(e.target.value)}
+                    className={`${CONTROL} disabled:opacity-60`}
+                  >
+                    <option value="">Choose a section</option>
+                    {sectionKey && !sectionOptions.includes(sectionKey) && (
+                      <option value={sectionKey}>{`${sectionKey} (not in Batches)`}</option>
+                    )}
+                    {sectionOptions.map((s) => (
+                      <option key={s}>{s}</option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+            )}
+          </div>
+        </>
+      )}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <label
-            htmlFor="slot-subject-code"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Course Code
-          </label>
-          <input
-            id="slot-subject-code"
-            type="text"
-            value={subjectCode}
-            onChange={(e) => setSubjectCode(e.target.value)}
-            placeholder="e.g. CSE-3101"
-            className="font-mono-tabular h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="slot-room"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Room
-          </label>
-          <input
-            id="slot-room"
-            type="text"
-            value={room}
-            onChange={(e) => setRoom(e.target.value)}
-            placeholder="e.g. RAB-302 or ACL-1"
-            className="font-mono-tabular h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
+        <Field label="Teacher">
+          {(id) => (
+            <TeacherSelect
+              id={id}
+              value={teacher}
+              teachers={teachers}
+              placeholders={placeholders}
+              allowNew={false}
+              className={CONTROL}
+              onChange={setChosenTeacher}
+            />
+          )}
+        </Field>
+        <Field label="Room">
+          {(id) => (
+            <select
+              id={id}
+              value={room}
+              onChange={(e) => setRoom(e.target.value)}
+              className={`${CONTROL} font-mono-tabular`}
+            >
+              <option value="">Choose a room</option>
+              {room && room !== "TBA" && !rooms.some((r) => r.name === room) && (
+                <option value={room}>{`${room} (not an active room)`}</option>
+              )}
+              {rooms.map((r) => (
+                <option key={r.name}>{r.name}</option>
+              ))}
+              <option value="TBA">No room yet</option>
+            </select>
+          )}
+        </Field>
       </div>
+      {assignment && assigned !== teacher && (
+        <p data-testid="teacher-differs" className="text-[12px] text-[var(--sem-joint-ink)]">
+          {`Course Assignments has ${assigned || "no teacher"} for this class. The next routine uses that. `}
+          <Link
+            to={`/admin/timetable/course-assignments?course=${encodeURIComponent(courseCode)}`}
+            className="font-semibold text-[var(--accent-brand)] hover:underline"
+          >
+            Change it there
+          </Link>
+        </p>
+      )}
 
-      <div>
-        <label
-          htmlFor="slot-subject"
-          className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-        >
-          Course Title
-        </label>
+      <label className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--ink-primary)]">
         <input
-          id="slot-subject"
-          type="text"
-          value={subject}
-          onChange={(e) => setSubject(e.target.value)}
-          placeholder="e.g. Database Management Systems"
-          className="h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
+          type="checkbox"
+          checked={isActive}
+          onChange={(e) => setIsActive(e.target.checked)}
+          className="h-4 w-4 accent-[var(--accent-brand)]"
         />
-      </div>
+        <span>Shown to students and teachers</span>
+      </label>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <label
-            htmlFor="slot-teacher-code"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Faculty Acronym
-          </label>
-          <input
-            id="slot-teacher-code"
-            type="text"
-            value={teacherCode}
-            onChange={(e) => setTeacherCode(e.target.value)}
-            placeholder="e.g. EBH"
-            className="font-mono-tabular h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="slot-teacher-name"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Faculty Full Name (optional)
-          </label>
-          <input
-            id="slot-teacher-name"
-            type="text"
-            value={teacherName}
-            onChange={(e) => setTeacherName(e.target.value)}
-            placeholder="e.g. Md. Ebrahim Hossain"
-            className="h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-3 gap-2.5">
-        <div>
-          <label
-            htmlFor="slot-batch"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Batch
-          </label>
-          <input
-            id="slot-batch"
-            type="text"
-            value={batch}
-            onChange={(e) => setBatch(e.target.value)}
-            placeholder="58"
-            className="font-mono-tabular h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="slot-section"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Section
-          </label>
-          <input
-            id="slot-section"
-            type="text"
-            value={section}
-            onChange={(e) => setSection(e.target.value)}
-            placeholder="A or B+C"
-            className="font-mono-tabular h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label
-            htmlFor="slot-semester"
-            className="mb-1 block text-[12px] font-medium text-[var(--ink-primary)]"
-          >
-            Semester
-          </label>
-          <input
-            id="slot-semester"
-            type="number"
-            min={0}
-            max={12}
-            value={semester}
-            onChange={(e) => setSemester(e.target.value)}
-            className="font-mono-tabular h-9 w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--ink-primary)] focus:outline-none"
-          />
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-4 pt-1 text-[12.5px]">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--ink-primary)]">
-          <input
-            type="checkbox"
-            checked={isService}
-            onChange={(e) => setIsService(e.target.checked)}
-            className="h-4 w-4 accent-[var(--accent-brand)]"
-          />
-          <span>Service / GED course</span>
-        </label>
-        <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--ink-primary)]">
-          <input
-            type="checkbox"
-            checked={isActive}
-            onChange={(e) => setIsActive(e.target.checked)}
-            className="h-4 w-4 accent-[var(--accent-brand)]"
-          />
-          <span>Active slot</span>
-        </label>
-      </div>
-
-      {/* Live Client-Side Clash Diagnostics */}
-      {(liveClashes.length > 0 || isFridayJummahBlocked) && (
+      {(clashes.length > 0 || isFridayJummahBlocked) && (
         <div
           role="alert"
           data-testid="routine-slot-clash-warning"
@@ -457,51 +449,80 @@ export function RoutineSlotForm({
             <WarningCircle size={15} className="shrink-0" aria-hidden="true" />
             <span>
               {isFridayJummahBlocked
-                ? `Friday P${activeFridayJummahPeriod} Jummah Hard Block`
-                : `${liveClashes.length} schedule clash warning(s) detected`}
+                ? "This is Friday's Jummah slot. No class can be saved in it."
+                : `${clashes.length} ${clashes.length === 1 ? "clash" : "clashes"} at this time`}
             </span>
           </div>
-          {isFridayJummahBlocked && (
-            <p className="leading-[1.45]">
-              Friday Period {activeFridayJummahPeriod} is reserved for Jummah prayer and cannot be saved.
-            </p>
-          )}
-          {liveClashes.map((c, idx) => (
-            <p key={`${c.type}-${c.conflictingRow.id}-${idx}`} className="leading-[1.45]">
+          {clashes.map((c, i) => (
+            <p key={`${c.type}-${c.conflictingRow.id}-${i}`} className="leading-[1.45]">
               {c.message}
             </p>
           ))}
         </div>
       )}
 
-      {(formError || normalizedTimeError) && (
+      {formError && (
         <div
           role="alert"
           className="rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3 py-2 text-[12px] text-[var(--sem-conflict-ink)]"
         >
-          {formError ?? normalizedTimeError}
+          {formError}
         </div>
       )}
 
       <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
-        <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={isSubmitting}
-          onClick={onCancel}
-        >
+        <Button type="button" variant="secondary" size="sm" disabled={isSubmitting} onClick={onCancel}>
           Cancel
         </Button>
         <Button
           type="submit"
           variant="primary"
           size="sm"
-          disabled={isSubmitting || isFridayJummahBlocked || Boolean(normalizedTimeError)}
+          disabled={isSubmitting || isFridayJummahBlocked}
         >
-          {isSubmitting ? "Saving..." : submitLabel}
+          {isSubmitting ? "Saving…" : submitLabel}
         </Button>
       </div>
     </form>
   );
+}
+
+/** Loads the lists, then shows the form. */
+export function RoutineSlotForm(props: Omit<RoutineSlotFormProps, "choices">) {
+  const { isDevPreview } = useAuth();
+  const choices = useQuery({
+    queryKey: ["routine-slot-choices", isDevPreview],
+    queryFn: async (): Promise<RoutineSlotChoices> => {
+      const [courses, faculty, rooms, sections, board] = await Promise.all([
+        fetchCatalogCourses(isDevPreview),
+        fetchFaculty(isDevPreview),
+        fetchRooms(isDevPreview),
+        fetchSectionPolicies(isDevPreview),
+        fetchDistributionBoardSnapshot(isDevPreview),
+      ]);
+      return {
+        courses: courses.courses,
+        faculty,
+        rooms,
+        sections: sections.sections,
+        assignments: board?.rows ?? [],
+      };
+    },
+    // A refetch while the form is open must not change what it offers.
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  if (choices.isError) {
+    return (
+      <p role="alert" className="text-[12.5px] text-[var(--sem-conflict-ink)]">
+        {`The lists to choose from could not be read. ${
+          choices.error instanceof Error ? choices.error.message : ""
+        }`}
+      </p>
+    );
+  }
+  if (!choices.data) {
+    return <p className="text-[12.5px] text-[var(--ink-muted)]">Loading courses and sections…</p>;
+  }
+  return <RoutineSlotFields {...props} choices={choices.data} />;
 }

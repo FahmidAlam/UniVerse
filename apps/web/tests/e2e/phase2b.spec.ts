@@ -97,11 +97,11 @@ test.describe("UniVerse Academic Ledger — Phase 2A Fixes & Sub-Phase 2B E2E", 
       waitUntil: "networkidle",
     });
 
-    // Fix 4: 240px sidebar renders unclipped "Workbench" + "LOCKED" without ellipsis truncation
+    // Fix 4: 240px sidebar renders unclipped "Committee Rules" without ellipsis truncation
     const aside = page.locator("aside").first();
-    const workbenchLabel = aside.getByText("Workbench", { exact: true });
-    await expect(workbenchLabel).toBeVisible();
-    const ellipsisMetrics = await workbenchLabel.evaluate((el) => ({
+    const rulesLabel = aside.getByText("Committee Rules", { exact: true });
+    await expect(rulesLabel).toBeVisible();
+    const ellipsisMetrics = await rulesLabel.evaluate((el) => ({
       scrollWidth: el.scrollWidth,
       clientWidth: el.clientWidth,
     }));
@@ -138,15 +138,15 @@ test.describe("UniVerse Academic Ledger — Phase 2A Fixes & Sub-Phase 2B E2E", 
       );
     }
 
-    const serviceBox = await page
-      .getByRole("heading", { name: "External Service Course Handling" })
+    const lastBox = await page
+      .getByTestId("guest-pending-availability-section")
       .boundingBox();
     const dirtyRulesBox = await page
       .getByTestId("sticky-dirty-bar")
       .boundingBox();
-    expect(serviceBox).not.toBeNull();
+    expect(lastBox).not.toBeNull();
     expect(dirtyRulesBox).not.toBeNull();
-    expect(dirtyRulesBox!.y).toBeGreaterThan(serviceBox!.y + serviceBox!.height);
+    expect(dirtyRulesBox!.y).toBeGreaterThan(lastBox!.y + lastBox!.height);
 
     await page.evaluate(() => window.scrollTo(0, 0));
     await saveScreenshot(page, "07_settings_rules_1440x900.png", true);

@@ -47,6 +47,8 @@ import {
   resolveMiddayBreak,
 } from "@/core/utils/breakPolicy";
 import { ClockTime } from "@/core/utils/clockTime";
+import { groupLabel, isSpecialBatch } from "@/core/utils/specialCourses";
+import { isToBeAppointed, TO_BE_APPOINTED_LABEL } from "@/core/utils/teacherPlaceholders";
 import { matchesJointSection, RoomIdentity } from "@/core/utils/roomIdentity";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import {
@@ -163,7 +165,7 @@ function getSlotOverrideTooltip(
     notes.push(`Room alias ${row.room} resolves to ${canonicalRoom}.`);
   }
   if (row.is_service) {
-    notes.push("External GED / Service course occupying teacher & room time.");
+    notes.push("A class for another department. It takes the teacher's time.");
   }
   return notes.length > 0 ? notes.join(" ") : null;
 }
@@ -221,7 +223,6 @@ const BACK_LINK_BY_ORIGIN: Record<string, { label: string; to: string }> = {
   batches: { label: "Back to Batches & Sections", to: "/admin/timetable/batches" },
   dashboard: { label: "Back to Dashboard", to: "/admin/dashboard" },
   generate: { label: "Back to Generate Routine", to: "/admin/routine?tab=generate" },
-  workbench: { label: "Back to Workbench", to: "/admin/scheduling" },
 };
 
 export function AcademicTimetableMatrix({
@@ -676,8 +677,12 @@ export function AcademicTimetableMatrix({
         groupKeys = [
           {
             key: label,
-            label,
-            sub: row.is_service ? "Service" : `Sem ${row.semester}`,
+            label: groupLabel(row),
+            sub: isSpecialBatch(row.batch)
+              ? row.subject_code
+              : row.is_service
+                ? "Other dept."
+                : `Sem ${row.semester}`,
           },
         ];
       } else if (lens === "faculty") {
@@ -894,9 +899,7 @@ export function AcademicTimetableMatrix({
     const primaryLabel =
       lens === "section"
         ? primaryTeacher
-        : lens === "faculty"
-          ? `${row.batch}-${row.section}`
-          : `${row.batch}-${row.section}`;
+        : groupLabel(row);
 
     const secondaryLabel =
       lens === "room" ? primaryTeacher : row.room;
@@ -925,9 +928,9 @@ export function AcademicTimetableMatrix({
           <span className="font-mono-tabular text-[11.5px] font-semibold leading-tight whitespace-nowrap">
             {row.subject_code}
           </span>
-          {row.is_service && (
-            <span className="rounded bg-[var(--bg-elevated)]/80 px-1 py-[1px] font-mono-tabular text-[9.5px] font-semibold uppercase">
-              GED
+          {(row.is_service || isSpecialBatch(row.batch)) && (
+            <span className="rounded bg-[var(--bg-elevated)]/80 px-1 py-[1px] text-[9.5px] font-semibold">
+              {row.is_service ? "Other dept." : "Special"}
             </span>
           )}
         </div>
@@ -1101,7 +1104,11 @@ export function AcademicTimetableMatrix({
               Joint {row.batch}-{row.section}
             </Badge>
           )}
-          {row.is_service && <Badge tone="neutral">Service / GED</Badge>}
+          {row.is_service && <Badge tone="neutral">Other department</Badge>}
+          {isSpecialBatch(row.batch) && <Badge tone="neutral">Special</Badge>}
+          {teacherCodes.some(isToBeAppointed) && (
+            <Badge tone="joint">{TO_BE_APPOINTED_LABEL}</Badge>
+          )}
           {effectiveSource === "candidate" && (
             <Badge tone="joint">Unpublished Candidate</Badge>
           )}
@@ -1130,7 +1137,7 @@ export function AcademicTimetableMatrix({
           <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
             <span className="text-[var(--ink-secondary)]">Cohort</span>
             <span className="font-mono-tabular font-medium text-[var(--ink-primary)]">
-              Batch {row.batch}-{row.section} (Sem {row.semester})
+              {isSpecialBatch(row.batch) ? "Special course" : `Batch ${groupLabel(row)} (Sem ${row.semester})`}
             </span>
           </div>
           <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
@@ -1789,8 +1796,10 @@ export function AcademicTimetableMatrix({
                   : isLabCourse(row)
                     ? "lab"
                     : "theory";
-                const courseFlagLabel = row.is_service
-                  ? "Service"
+                const courseFlagLabel = isSpecialBatch(row.batch)
+                  ? "Special"
+                  : row.is_service
+                  ? "Other department"
                   : isSharedFaculty
                     ? "Co-Taught"
                     : null;
@@ -1828,7 +1837,7 @@ export function AcademicTimetableMatrix({
                       </div>
                       <div className="mt-1 flex items-center justify-between gap-2 sm:mt-0.5">
                         <span className="truncate text-[12px] text-[var(--ink-muted)]">
-                          Batch {row.batch}-{row.section} ·{" "}
+                          {groupLabel(row)} ·{" "}
                           {row.teacher_code ?? "TBA"}
                         </span>
                         <Badge

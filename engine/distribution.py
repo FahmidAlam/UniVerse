@@ -20,7 +20,6 @@ import ingest
 
 
 SHEET = 'Course Distribution'
-FORMULA_COLUMNS = frozenset({'J', 'L'})
 EDITABLE_COLUMNS = frozenset('ABCDEFGHIJKL')
 
 
@@ -82,8 +81,8 @@ class DistributionDraft:
     def create(cls, raw: bytes) -> 'DistributionDraft':
         if not raw:
             raise ValidationError('Workbook bytes are required')
-        formulas = openpyxl.load_workbook(io.BytesIO(raw), data_only=False)
-        cached = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
+        formulas = ingest.load_distribution(raw, data_only=False)
+        cached = ingest.load_distribution(raw, data_only=True)
         if SHEET not in formulas.sheetnames:
             raise ValidationError(f'Workbook has no {SHEET!r} sheet')
         formula_sheet, cached_sheet = formulas[SHEET], cached[SHEET]
@@ -169,27 +168,36 @@ class DistributionDraft:
         output = io.BytesIO(); workbook.save(output)
         return output.getvalue()
 
+    def effective_workbook(self) -> openpyxl.Workbook:
+        """The distribution sheet with the corrections applied, ready to read.
 
-def normalize(draft: DistributionDraft, *, weeks_in_term: int = 14,
-              fixed_sessions_per_week: int | None = None,
-              committee_policy=None,
-              courses_catalog: dict | None = None,
+        A formula cell gives the result Excel saved. In a corrected row that result
+        may be out of date, so there it reads as empty and the credit rules decide.
+        """
+        workbook = ingest.load_distribution(self.source.bytes, data_only=False)
+        sheet = workbook[self.source.sheet]
+        for (row, column), value in self.effective_values.items():
+            sheet[f'{column}{row}'] = value
+        corrected = {row for row, _column in self.effective_values}
+        for cells in sheet.iter_rows():
+            for cell in cells:
+                if cell.data_type == 'f':
+                    source = self.source.cells.get((cell.row, cell.column_letter))
+                    cell.value = source.cached_value if source and cell.row not in corrected else None
+        return workbook
+
+
+def normalize(draft: DistributionDraft, *, classes_per_week: dict | None = None,
               schedule_external_cohorts: bool = False) -> dict:
-    """Validate formula provenance then return legacy-engine compatible input.
+    """Return legacy-engine compatible input for the draft's effective workbook.
 
     The legacy solver still consumes the ingest dictionary.  This adapter keeps
     that one parser/normalizer as the compatibility boundary until all solver
     consumers accept ``domain.NormalizedInput`` directly.
     """
-    for key, cell in draft.source.cells.items():
-        if cell.column in FORMULA_COLUMNS and cell.formula and key not in draft.effective_values and cell.cached_value is None:
-            raise ValidationError(f'Row {cell.row} column {cell.column} formula has no cached value')
-    result = ingest.ingest_bytes(
-        draft.effective_bytes(),
-        weeks_in_term,
-        fixed_sessions_per_week,
-        committee_policy=committee_policy,
-        courses_catalog=courses_catalog,
+    result = ingest.ingest_workbook(
+        draft.effective_workbook(),
+        classes_per_week=classes_per_week,
         schedule_external_cohorts=schedule_external_cohorts,
     )
     result['source_contract'] = {
@@ -269,19 +277,13 @@ def draft_from_persisted_revision(raw: bytes, contract: Mapping[str, object]) ->
 
 
 def normalize_persisted_revision(raw: bytes, contract: Mapping[str, object], *,
-                                 weeks_in_term: int = 14,
-                                 fixed_sessions_per_week: int | None = None,
-                                 committee_policy=None,
-                                 courses_catalog: dict | None = None,
+                                 classes_per_week: dict | None = None,
                                  schedule_external_cohorts: bool = False) -> dict:
     """Normalize an accepted database revision without mutating source bytes."""
     draft = draft_from_persisted_revision(raw, contract)
     result = normalize(
         draft,
-        weeks_in_term=weeks_in_term,
-        fixed_sessions_per_week=fixed_sessions_per_week,
-        committee_policy=committee_policy,
-        courses_catalog=courses_catalog,
+        classes_per_week=classes_per_week,
         schedule_external_cohorts=schedule_external_cohorts,
     )
     result['source_contract'].update({

@@ -14,7 +14,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -48,6 +48,15 @@ SOLVER_JOB_SUMMARY_COLUMNS = (
     "semester_label,state,progress,outcome,raw_status,termination_reason,"
     "proven_infeasible,workbook_storage_path,error,stats,created_by,created_at,updated_at"
 )
+
+#: Columns added with save-and-resume; left out until the migration is applied.
+RESUME_COLUMNS = "resume_count,can_resume,input_fingerprint"
+_RESUME_SCHEMA_RECHECK_S = 300.0
+_resume_schema: tuple[bool, float] | None = None
+
+#: Set by the API layer: called with a job whose engine process died. Returns the
+#: job to show when it is being continued, or None to let it be marked failed.
+resume_hook: Callable[[dict[str, Any], str | None], dict[str, Any] | None] | None = None
 
 _WORKBOOK_BUCKET = "timetables"
 _PROGRESS_PATCH_MIN_DELTA = 0.12
@@ -136,6 +145,10 @@ def _maybe_mark_orphaned_job(
     age_s = (datetime.now(timezone.utc) - ts).total_seconds()
     if age_s < get_stale_job_timeout_s():
         return job
+    if resume_hook is not None:
+        resumed = resume_hook(job, caller_token)
+        if resumed is not None:
+            return resumed
 
     logger.warning(
         "Detected orphaned solver job %s (state=%s, stale %.1fs) — marking failed.",
@@ -241,15 +254,71 @@ def _remote_context(caller_token: str | None = None) -> tuple[str, dict[str, str
     return supabase_url, headers
 
 
+def resume_schema_ready(caller_token: str | None = None) -> bool:
+    """True when the save-and-resume table and columns exist in this database."""
+    global _resume_schema
+    if _resume_schema is not None:
+        ready, checked_at = _resume_schema
+        if ready or time.monotonic() - checked_at < _RESUME_SCHEMA_RECHECK_S:
+            return ready
+    ctx = _remote_context(caller_token=caller_token)
+    if ctx is None:
+        return False
+    supabase_url, headers = ctx
+    try:
+        with _http_client() as client:
+            resp = client.get(
+                f"{supabase_url}/rest/v1/solver_job_inputs",
+                params={"select": "job_id", "limit": "1"},
+                headers=headers,
+            )
+    except Exception as exc:  # noqa: BLE001 — unknown, so ask again next time
+        logger.warning("Save-and-resume check failed: %s", type(exc).__name__)
+        return False
+    _resume_schema = (resp.status_code == 200, time.monotonic())
+    return _resume_schema[0]
+
+
+def list_interrupted_jobs() -> list[dict[str, Any]]:
+    """Jobs that never reached an end state, newest first."""
+    ctx = _remote_context(caller_token=None)
+    if ctx is None:
+        return []
+    supabase_url, headers = ctx
+    try:
+        with _http_client() as client:
+            resp = client.get(
+                f"{supabase_url}/rest/v1/solver_jobs",
+                params={
+                    "select": _with_resume_columns(SOLVER_JOB_STATUS_COLUMNS),
+                    "state": "in.(queued,ingesting,solving,rendering)",
+                    "order": "created_at.desc",
+                    "limit": "20",
+                },
+                headers=headers,
+            )
+        rows = resp.json() if resp.status_code == 200 else []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Interrupted job query failed: %s", type(exc).__name__)
+        return []
+    return [_hydrate_job_row(row) for row in rows] if isinstance(rows, list) else []
+
+
+def _with_resume_columns(columns: str, caller_token: str | None = None) -> str:
+    return f"{columns},{RESUME_COLUMNS}" if resume_schema_ready(caller_token) else columns
+
+
 def is_durable_enabled(caller_token: str | None = None) -> bool:
     return _remote_context(caller_token=caller_token) is not None
 
 
 def clear_memory_jobs() -> None:
     """Test helper to simulate a process restart losing volatile memory."""
+    global _resume_schema
     with _MEMORY_LOCK:
         _MEMORY_JOBS.clear()
         _LOCAL_ACTIVE_JOBS.clear()
+        _resume_schema = None
 
 
 def _serialize_db_patch(patch: dict[str, Any]) -> dict[str, Any]:
@@ -278,6 +347,8 @@ def _serialize_db_patch(patch: dict[str, Any]) -> dict[str, Any]:
         "created_by",
         "updated_at",
     }
+    if _resume_schema is not None and _resume_schema[0]:
+        allowed |= set(RESUME_COLUMNS.split(","))
     payload: dict[str, Any] = {}
     for key, value in patch.items():
         if key in allowed:
@@ -324,6 +395,9 @@ def _hydrate_job_row(row: dict[str, Any]) -> dict[str, Any]:
         "created_by": row.get("created_by"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
+        "resume_count": row.get("resume_count"),
+        "can_resume": row.get("can_resume"),
+        "input_fingerprint": row.get("input_fingerprint"),
     }
     if job["state"] == "failed" and job.get("outcome"):
         job["structured_terminal"] = True
@@ -410,6 +484,7 @@ def create_job(
     policy_snapshot_id: str | None = None,
     semester_label: str | None = None,
     created_by: str | None = None,
+    input_fingerprint: str | None = None,
     caller_token: str | None = None,
 ) -> dict[str, Any]:
     now = _now_iso()
@@ -435,6 +510,9 @@ def create_job(
         record["semester_label"] = semester_label
     if created_by:
         record["created_by"] = created_by
+    if input_fingerprint:
+        record["input_fingerprint"] = input_fingerprint
+    resume_schema_ready(caller_token)
 
     with _MEMORY_LOCK:
         _MEMORY_JOBS[job_id] = record
@@ -577,7 +655,11 @@ def get_job_status(
         with _http_client() as client:
             resp = client.get(
                 f"{supabase_url}/rest/v1/solver_jobs",
-                params={"job_id": f"eq.{job_id}", "select": SOLVER_JOB_STATUS_COLUMNS, "limit": "1"},
+                params={
+                    "job_id": f"eq.{job_id}",
+                    "select": _with_resume_columns(SOLVER_JOB_STATUS_COLUMNS, caller_token),
+                    "limit": "1",
+                },
                 headers=headers,
             )
             if resp.status_code != 200:
@@ -615,7 +697,11 @@ def get_job(
         with _http_client() as client:
             resp = client.get(
                 f"{supabase_url}/rest/v1/solver_jobs",
-                params={"job_id": f"eq.{job_id}", "select": SOLVER_JOB_COLUMNS, "limit": "1"},
+                params={
+                    "job_id": f"eq.{job_id}",
+                    "select": _with_resume_columns(SOLVER_JOB_COLUMNS, caller_token),
+                    "limit": "1",
+                },
                 headers=headers,
             )
             if resp.status_code != 200:
@@ -690,7 +776,7 @@ def list_jobs(
     if ctx is not None:
         supabase_url, headers = ctx
         params: dict[str, str] = {
-            "select": SOLVER_JOB_SUMMARY_COLUMNS,
+            "select": _with_resume_columns(SOLVER_JOB_SUMMARY_COLUMNS, caller_token),
             "order": "created_at.desc",
             "limit": str(bounded_limit),
         }
@@ -743,6 +829,9 @@ def _to_summary(row: dict[str, Any]) -> dict[str, Any]:
         "created_by": row.get("created_by"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
+        "resume_count": int(row.get("resume_count") or 0),
+        "can_resume": bool(row.get("can_resume")),
+        "input_fingerprint": row.get("input_fingerprint"),
     }
 
 

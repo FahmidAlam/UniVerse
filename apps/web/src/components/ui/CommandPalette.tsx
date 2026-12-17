@@ -1,16 +1,13 @@
-import { ArrowRight, LockSimple, MagnifyingGlass } from "@phosphor-icons/react";
+import { ArrowRight, MagnifyingGlass } from "@phosphor-icons/react";
 import { Command } from "cmdk";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Badge } from "@/components/ui/Badge";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/Dialog";
 import {
   CAPABILITY_GROUP_LABELS,
   CAPABILITY_REGISTRY,
-  resolveLiveCapabilityDescriptor,
   type CapabilityGroup,
 } from "@/core/capabilities";
-import type { SchedulingGateState } from "@/features/scheduling/types";
 
 const GROUP_ORDER: readonly CapabilityGroup[] = [
   "operations",
@@ -38,29 +35,24 @@ const ROUTINE_TAB_JUMP_ITEMS = [
     path: "/admin/routine?tab=archive",
   },
   {
-    id: "jump.routine.distribution",
-    label: "Course Eligibility Matrix",
-    subtitle: "Edit saved course offerings, teachers, and section assignments",
-    path: "/admin/timetable/course-eligibility",
+    id: "jump.course-assignments",
+    label: "Course Assignments",
+    subtitle: "Who teaches which course in which section",
+    path: "/admin/timetable/course-assignments",
   },
 ] as const;
 
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  liveGates?: SchedulingGateState | null;
 }
 
 export function CommandPalette({
   open,
   onOpenChange,
-  liveGates,
 }: CommandPaletteProps) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
-  const capabilities = CAPABILITY_REGISTRY.map((cap) =>
-    resolveLiveCapabilityDescriptor(cap, liveGates),
-  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -112,7 +104,7 @@ export function CommandPalette({
             </Command.Empty>
 
             {GROUP_ORDER.map((group) => {
-              const items = capabilities.filter((c) => c.group === group);
+              const items = CAPABILITY_REGISTRY.filter((c) => c.group === group);
               return (
                 <Command.Group
                   key={group}
@@ -123,7 +115,6 @@ export function CommandPalette({
                     <Command.Item
                       key={cap.id}
                       data-testid={`command-palette-item-${cap.id}`}
-                      data-capability-status={cap.status}
                       value={`${cap.label} ${cap.pageTitle} ${cap.path}`}
                       onSelect={() => {
                         onOpenChange(false);
@@ -138,22 +129,6 @@ export function CommandPalette({
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
-                        {cap.sidebarBadge && (
-                          <Badge
-                            tone={
-                              cap.status === "fail-closed-gate"
-                                ? "joint"
-                                : "neutral"
-                            }
-                            mono
-                            className="text-[10px]"
-                          >
-                            {cap.status === "fail-closed-gate" && (
-                              <LockSimple size={11} aria-hidden="true" />
-                            )}
-                            <span>{cap.sidebarBadge}</span>
-                          </Badge>
-                        )}
                         <ArrowRight
                           size={14}
                           className="text-[var(--ink-muted)]"

@@ -80,7 +80,7 @@ export function AcademicBentoGrid({ className }: { className?: string }) {
       data-testid="academic-bento-grid"
       className={cn("grid grid-cols-1 gap-4 md:grid-cols-12", className)}
     >
-      {/* Card 1 (Wide): 20-Point Validation Gate */}
+      {/* Card 1 (Wide): 19-Point Validation Gate */}
       <BentoCard tone="lab" className="md:col-span-7">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -91,7 +91,7 @@ export function AcademicBentoGrid({ className }: { className?: string }) {
                 aria-hidden="true"
               />
               <h3 className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-                20-Point Validation Gate
+                19-Point Validation Gate
               </h3>
             </div>
             <p className="mt-1.5 max-w-[54ch] text-[13px] leading-[1.55] text-[var(--ink-secondary)]">
@@ -100,7 +100,7 @@ export function AcademicBentoGrid({ className }: { className?: string }) {
             </p>
           </div>
           <span className="font-mono-tabular shrink-0 rounded-[var(--r-pill)] border border-[var(--sem-lab-border)] bg-[var(--sem-lab-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--sem-lab-ink)]">
-            20 / 20 gate
+            19 / 19 gate
           </span>
         </div>
 
@@ -127,9 +127,9 @@ export function AcademicBentoGrid({ className }: { className?: string }) {
         <div className="mt-3 flex justify-center py-1">
           <BentoGauge
             size="md"
-            value={20}
-            max={20}
-            unit="/20"
+            value={19}
+            max={19}
+            unit="/19"
             label="Validation Checks"
             subCaption="Pre-publish structural audit"
             data-testid="bento-validation-gauge"

@@ -23,8 +23,8 @@ def test_changed_source_fields_and_scoped_resources_survive_generation(season, g
     batch='93' if winter else '81'
     code='CSE-7301' if winter else 'CSE-2101'
     start,end=('10:20','11:20') if winter else ('08:10','09:25')
-    rows=[make_row(batch=batch,section='B+C',code=code,title='Changed Course' if winter else 'Original Course',teacher=teacher,classes=14),
-          make_row(batch=batch,section='B',code='CSE-9003',teacher=None,classes=14)]
+    rows=[make_row(batch=batch,section='B+C',code=code,title='Changed Course' if winter else 'Original Course',teacher=teacher, weekly=1),
+          make_row(batch=batch,section='B',code='CSE-9003',teacher=None, weekly=1)]
     raw=make_config(teachers=[teacher],days=['Monday','Tuesday'],periods=[period(1,start,end,'D')],semester_map={batch:3 if winter else 1})
     raw['rooms']=[dict(name='ROOM-202' if winter else 'ROOM-101',is_lab=False,capacity=40)]
     cfg=solver.load_config(raw)
@@ -46,7 +46,7 @@ def test_changed_source_fields_and_scoped_resources_survive_generation(season, g
 
 
 def test_removed_faculty_does_not_receive_implicit_replacement():
-    ds=ingest.ingest_bytes(build_workbook([make_row(teacher='REMOVED',classes=14)]))
+    ds=ingest.ingest_bytes(build_workbook([make_row(teacher='REMOVED', weekly=1)]))
     result=solver.solve(ds,solver.load_config(make_config(teachers=['REPLACEMENT'])),time_limit_s=2)
     assert result['rows'][0]['teacher_code']=='REMOVED'
     assert result['validation']['unresolved_teachers']==1
@@ -76,7 +76,7 @@ def test_unsafe_template_period_columns_fail_explicitly(columns):
 
 @pytest.mark.parametrize('label,flag', [('M. Sc',False),('95',True)])
 def test_explicit_source_service_flag_wins_over_batch_label(label,flag):
-    wb=openpyxl.load_workbook(io.BytesIO(build_workbook([make_row(batch=label,classes=14)])))
+    wb=openpyxl.load_workbook(io.BytesIO(build_workbook([make_row(batch=label, weekly=1)])))
     ws=wb['Course Distribution'];ws.cell(5,13,'Is Service');ws.cell(6,13,flag)
     data=io.BytesIO();wb.save(data)
     ds=ingest.ingest_bytes(data.getvalue())
@@ -84,7 +84,7 @@ def test_explicit_source_service_flag_wins_over_batch_label(label,flag):
 
 
 def test_ambiguous_explicit_service_flag_is_not_silently_guessed():
-    wb=openpyxl.load_workbook(io.BytesIO(build_workbook([make_row(classes=14)])))
+    wb=openpyxl.load_workbook(io.BytesIO(build_workbook([make_row(weekly=1)])))
     ws=wb['Course Distribution'];ws.cell(5,13,'Is Service');ws.cell(6,13,'maybe')
     data=io.BytesIO();wb.save(data)
     with pytest.raises(ValueError,match='Is Service'):

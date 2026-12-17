@@ -76,7 +76,7 @@ sequenceDiagram
     participant Engine as Render FastAPI Engine<br/>(main.py + auth.py + solver.py + job_store.py)
     participant Mobile as Flutter Mobile<br/>(RoutineEntry.fromMap)
 
-    Web->>Supa: Parallel SELECT timetable_rooms, timetable_faculty,<br/>timetable_course_eligibility, timetable_settings (id=1), catalog_courses
+    Web->>Supa: Parallel SELECT timetable_rooms, timetable_faculty,<br/>timetable_distribution_boards, timetable_settings (id=1), catalog_courses
     Web->>Web: Client OOXML Preflight Scanners:<br/>1) workbookFacultyScanner -> ImportMissingFacultyModal<br/>2) workbookCourseScanner -> CourseRoomPoolReviewModal (5 pools)
     Web->>Engine: POST /api/timetable/generate (Bearer JWT, file, config, time_limit_s=60..1200 default 600)
     Engine->>Supa: Insert durable public.solver_jobs row + 15s heartbeat
@@ -154,7 +154,7 @@ Triggers: `pull_request`, `push` to `branches: [main]`, `workflow_dispatch` (`pe
 
 - **Service Blueprint (`render.yaml`):** `universe-timetable-engine`, `runtime: python` (`PYTHON_VERSION=3.12.7`), `rootDir: engine`, `plan: free` (`512 MB` RAM), `startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --workers 1`, `healthCheckPath: /`.
 - **Memory & Concurrency Env Vars (`render.yaml`):** `SOLVER_NUM_WORKERS=1`, `SOLVER_WORKERS=1`, `SOLVER_MAX_MEMORY_MB=320`, `SOLVER_LINEARIZATION_LEVEL=0`, `MAX_CONCURRENT_SOLVES=1`.
-- **Hosted Auth:** Live Render runs `ENGINE_AUTH_MODE=enforced` (overriding the blueprint's `optional` fallback) with strict `ALLOWED_ORIGINS` pointed at Production Supabase (`yxqyrjyzxitrgkhgauli`). Local Staging (`oqwvxplteqtlrhktsplj`) engine E2E tests run local `uvicorn`.
+- **Hosted Auth:** Live Render runs `ENGINE_AUTH_MODE=enforced` (also set in `render.yaml`) with strict `ALLOWED_ORIGINS` pointed at Production Supabase (`yxqyrjyzxitrgkhgauli`). Local Staging (`oqwvxplteqtlrhktsplj`) engine E2E tests run local `uvicorn`.
 
 ### 2.3 Cloudflare Pages Dual-Environment Static Architecture (`apps/web/public/`)
 
@@ -187,5 +187,5 @@ All major Wave 1, Wave 2A, Wave 2B (Stages 5A–5C), and Committee Matrix enhanc
 | **Phase 4A-1 & 5B Hardening** (`20261022140809`–`20261122160000`, `20261127220000`) | Canonical catalog, immutable Course Distribution contract, `SET search_path = ''`, `anon` revokes, scoped Storage policies + MIME/size parity, FastAPI `ENGINE_AUTH_MODE=enforced` & OOXML/`429` guards. |
 | **Phase 3B & Archive v2a/v2b** (`engine/parse_rendered.py`, `20261127180000`) | Non-mutating OOXML rendered-workbook parser, `/admin/routine?tab=upload`, Archive direct Storage download + 2D preview + 1-click `restore_routine_version()` rollback. |
 | **Stage 5A–5C (Gates C & D + Mobile Parity)** (`20261127120000`, `20261127180000`) | `catalog_courses`, `section_policies`, `policy_snapshots`, `validate-policy-readiness`, `solver_jobs` + startup orphan sweep, `routines.teacher_codes text[]`, archiving `publish_routine()`, `send-push` `B+C` split, Flutter `sb_publishable_` default & `teacher_codes` indexing, pruned Flutter Web (`web/`, `lib/features/admin/`). |
-| **Committee Rules, 5-Pool Rooms & Cloud Scaling** (`20261201`–`20261215`) | Section-scoped eligibility (`preferred_sections`), dynamic `friday_jummah_period` + Friday minimization, `timetable_distribution_boards`, `schedule_external_cohorts`, `allow_theory_in_cse_labs`, 5-pool unified rooms + tri-semester isolation, hard min-2 & daily load caps (section 2–5/6, faculty 0–4/5), 2-phase online minimization, `DaySlotMatrixPicker` Quick Fill, `600s` default / 20m scaled polling + live `progress_detail`, and `Scheduling Health` (`0–100`) + `ScheduleComparisonCard`. |
-| **Spring 2027 Clean Reset/Seed Pipeline** (`engine/tools/generate_spring_2027_seed.py`) | Generates idempotent Staging/Local SQL (`supabase/seed/reset_and_seed_spring_2027.sql` + `seed_spring_2027_eligibility_and_matrix.sql`) from local distribution workbook + committee PDFs with red-row filtering and credit precedence. |
+| **Committee Rules, 5-Pool Rooms & Cloud Scaling** (`20261201`–`20261215`) | Section-scoped eligibility (`preferred_sections`, since retired), dynamic `friday_jummah_period` + Friday minimization, `timetable_distribution_boards`, `schedule_external_cohorts`, `allow_theory_in_cse_labs`, 5-pool unified rooms + tri-semester isolation, hard min-2 & daily load caps (section 2–5/6, faculty 0–4/5), 2-phase online minimization, `DaySlotMatrixPicker` Quick Fill, `600s` default / 20m scaled polling + live `progress_detail`, and `Scheduling Health` (`0–100`) + `ScheduleComparisonCard`. |
+| **Spring 2027 clean start** (`supabase/seed/private/clean_start_spring_2027_part_*.sql`, kept out of Git) | Replaces all teachers, batches, courses, rooms, assignments and routines with this semester's data and publishes the routine. Run by the owner after a backup. |

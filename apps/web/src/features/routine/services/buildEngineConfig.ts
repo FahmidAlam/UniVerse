@@ -11,10 +11,6 @@ import {
   type CatalogCourseRecord,
 } from "@/features/admin/services/coursesService";
 import {
-  fetchEligibilityRecords,
-  type CourseEligibilityRecord,
-} from "@/features/admin/services/eligibilityService";
-import {
   fetchFaculty,
   isFacultyExtendedSchemaLive,
   type TimetableFacultyRecord,
@@ -37,6 +33,7 @@ import {
   readActivePolicySnapshot,
   type PolicySnapshotRecord,
 } from "@/features/scheduling/services/policySnapshotService";
+import { isMissingFunctionOrSchemaError } from "@/services/schemaErrors";
 import type {
   BaselineConfigCounts,
   EngineConfigPayload,
@@ -63,7 +60,6 @@ export interface AssembledEngineConfig {
 export function assembleEngineConfigFromRecords({
   rooms,
   faculty,
-  eligibility,
   settings,
   hasSettings,
   includeGateCFields = false,
@@ -73,7 +69,6 @@ export function assembleEngineConfigFromRecords({
 }: {
   rooms: readonly TimetableRoomRecord[];
   faculty: readonly TimetableFacultyRecord[];
-  eligibility: readonly CourseEligibilityRecord[];
   settings: TimetableSettingsRecord;
   hasSettings: boolean;
   includeGateCFields?: boolean;
@@ -83,16 +78,6 @@ export function assembleEngineConfigFromRecords({
 }): AssembledEngineConfig {
   const activeRooms = rooms.filter((r) => r.is_active);
   const activeFaculty = faculty.filter((f) => f.is_active);
-  const activeFacultyAcronyms = new Set(
-    activeFaculty.map((f) => f.acronym.trim().toUpperCase()).filter(Boolean),
-  );
-  const filteredEligibility =
-    faculty.length > 0
-      ? eligibility.filter((e) =>
-          activeFacultyAcronyms.has(e.acronym.trim().toUpperCase()),
-        )
-      : eligibility;
-
   const normalizedPeriods = ensureSolverSafePeriods(settings.periods).map(
     (p) => ({
       idx: p.idx,
@@ -118,44 +103,27 @@ export function assembleEngineConfigFromRecords({
       calendar_system: s.calendar_system,
     }));
 
-  const mergedPhysicsCodes = Array.from(
-    new Set([
-      ...(policySnapshot?.physics_lab_course_codes ?? []).map((c) =>
-        normalizeCourseCode(c),
-      ),
-      ...catalogCourses
-        .filter(
-          (c) =>
-            c.is_active &&
-            (c.is_physics_lab ||
-              parseRoomPoolOverride(c.notes) === "physics_lab"),
-        )
-        .map((c) => normalizeCourseCode(c.code)),
-    ].filter(Boolean)),
-  ).sort();
-
-  const mergedConsecutiveTheoryCodes = Array.from(
+  const physicsCodes = Array.from(
     new Set(
-      [
-        ...(Array.isArray(policySnapshot?.policy_payload?.consecutive_theory_course_codes)
-          ? policySnapshot.policy_payload.consecutive_theory_course_codes.map(
-              (c) => normalizeCourseCode(String(c)),
-            )
-          : []),
-        ...catalogCourses
-          .filter(
-            (c) =>
-              c.is_active &&
-              c.class_type === "theory" &&
-              c.theory_slot_mode === "consecutive_pair",
-          )
-          .map((c) => normalizeCourseCode(c.code)),
-      ].filter(Boolean),
+      catalogCourses
+        .filter((c) => c.is_active && (c.is_physics_lab || parseRoomPoolOverride(c.notes) === "physics_lab"))
+        .map((c) => normalizeCourseCode(c.code)),
     ),
   ).sort();
 
-  const lowCreditConsecutive =
-    settings.low_credit_cse_theory_consecutive !== false;
+  const consecutiveTheoryCodes = Array.from(
+    new Set(
+      catalogCourses
+        .filter(
+          (c) =>
+            c.is_active &&
+            c.class_type === "theory" &&
+            c.theory_slot_mode === "consecutive_pair",
+        )
+        .map((c) => normalizeCourseCode(c.code)),
+    ),
+  ).sort();
+
   const guestPendingMode =
     settings.guest_pending_availability_mode === "open_until_declared"
       ? "open_until_declared"
@@ -166,15 +134,11 @@ export function assembleEngineConfigFromRecords({
     fridayJummahPeriod,
     settings.blocked_periods,
   );
-  const regularPeriodCount = periodLayout.periods.filter(
-    (p) => !settings.online_periods.includes(p.idx),
-  ).length;
-  const effectiveDailySlotCount =
-    policySnapshot?.policy_payload?.daily_slot_count ??
-    (regularPeriodCount === 6 ? 6 : 7);
   const effectivePolicyPayload = policySnapshot
     ? {
         ...policySnapshot.policy_payload,
+        // Timetable Settings holds the one switch for online classes (CAL-05).
+        allow_online_slot: Boolean(settings.allow_online_periods),
         schema_version: policySnapshot.schema_version ?? 1,
         default_section_weekend: policySnapshot.default_section_weekend,
         section_weekend_overrides: activeSectionOverrides,
@@ -182,17 +146,15 @@ export function assembleEngineConfigFromRecords({
         max_section_internal_gap: policySnapshot.max_section_internal_gap,
         allow_sessional_across_break:
           policySnapshot.allow_sessional_across_break,
-        physics_lab_course_codes: mergedPhysicsCodes,
+        physics_lab_course_codes: physicsCodes,
         friday_jummah_period: fridayJummahPeriod,
         friday_no_p4: fridayJummahPeriod === 4,
         allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
-        low_credit_cse_theory_consecutive: lowCreditConsecutive,
         guest_pending_availability_mode: guestPendingMode,
-        consecutive_theory_course_codes: mergedConsecutiveTheoryCodes,
+        consecutive_theory_course_codes: consecutiveTheoryCodes,
       }
     : {
         ...DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload,
-        daily_slot_count: effectiveDailySlotCount,
         allow_online_slot: Boolean(settings.allow_online_periods),
         schema_version: 1,
         default_section_weekend: [
@@ -205,13 +167,12 @@ export function assembleEngineConfigFromRecords({
           DEFAULT_POLICY_SNAPSHOT_FORM.maxSectionInternalGap,
         allow_sessional_across_break:
           DEFAULT_POLICY_SNAPSHOT_FORM.allowSessionalAcrossBreak,
-        physics_lab_course_codes: mergedPhysicsCodes,
+        physics_lab_course_codes: physicsCodes,
         friday_jummah_period: fridayJummahPeriod,
         friday_no_p4: fridayJummahPeriod === 4,
         allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
-        low_credit_cse_theory_consecutive: lowCreditConsecutive,
         guest_pending_availability_mode: guestPendingMode,
-        consecutive_theory_course_codes: mergedConsecutiveTheoryCodes,
+        consecutive_theory_course_codes: consecutiveTheoryCodes,
       };
 
   const config: EngineConfigPayload = {
@@ -220,10 +181,11 @@ export function assembleEngineConfigFromRecords({
     friday_jummah_period: fridayJummahPeriod,
     schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
     allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
-    low_credit_cse_theory_consecutive: lowCreditConsecutive,
+    classes_per_week: settings.classes_per_week,
+    match_room_sizes: Boolean(settings.match_room_sizes),
     guest_pending_availability_mode: guestPendingMode,
-    ...(mergedConsecutiveTheoryCodes.length > 0
-      ? { consecutive_theory_course_codes: mergedConsecutiveTheoryCodes }
+    ...(consecutiveTheoryCodes.length > 0
+      ? { consecutive_theory_course_codes: consecutiveTheoryCodes }
       : {}),
     rooms: activeRooms.map((r) => ({
       name: r.name,
@@ -245,7 +207,7 @@ export function assembleEngineConfigFromRecords({
     teachers: activeFaculty.map((f) => ({
       acronym: f.acronym,
       full_name: f.full_name,
-      dept: f.dept,
+      dept: f.employment_dept ?? null,
       off_days: [...f.off_days],
       ...(includeGateCFields
         ? {
@@ -258,16 +220,14 @@ export function assembleEngineConfigFromRecords({
             avoided_slots: [...(f.avoided_slots ?? [])],
             preferred_slots_mode: f.preferred_slots_mode ?? "soft",
             pending_availability_mode: f.pending_availability_mode ?? "inherit",
+            ...(f.max_classes_per_day
+              ? { max_classes_per_day: f.max_classes_per_day }
+              : {}),
+            ...(f.employment_type_confirmed !== undefined
+              ? { employment_type_confirmed: f.employment_type_confirmed }
+              : {}),
           }
         : {}),
-    })),
-    eligibility: filteredEligibility.map((e) => ({
-      acronym: e.acronym.trim().toUpperCase(),
-      course_code: normalizeCourseCode(e.course_code),
-      eligible: e.is_eligible,
-      priority: e.priority,
-      preferred_sections: [...(e.preferred_sections ?? [])],
-      section_constraint_mode: e.section_constraint_mode ?? "none",
     })),
     ...(settings.working_days.length > 0
       ? { days: [...settings.working_days] }
@@ -287,13 +247,19 @@ export function assembleEngineConfigFromRecords({
               calendar_system: s.calendar_system,
               weekend_override_days: s.weekend_override_days,
               student_count: s.student_count,
+              ...(s.avoid_days && s.avoid_days.length > 0
+                ? {
+                    avoid_days: [...s.avoid_days],
+                    avoid_day_rank: s.avoid_day_rank ?? null,
+                  }
+                : {}),
             })),
         }
       : {}),
     ...(includeGateCFields && catalogCourses.length > 0
       ? {
           courses: catalogCourses
-            .filter((c) => c.is_active)
+            .filter((c) => c.is_active && !c.is_special)
             .map((c) => ({
               code: normalizeCourseCode(c.code),
               title: c.title,
@@ -304,6 +270,12 @@ export function assembleEngineConfigFromRecords({
               is_physics_lab: c.is_physics_lab,
               default_weekly_sessions: c.default_weekly_sessions,
               theory_slot_mode: c.theory_slot_mode ?? "default",
+              ...(c.fixed_rooms && c.fixed_rooms.length > 0
+                ? { fixed_rooms: [...c.fixed_rooms] }
+                : {}),
+              ...(c.lab_layout && c.lab_layout !== "inherit"
+                ? { lab_layout: c.lab_layout }
+                : {}),
               notes: c.notes,
             })),
         }
@@ -313,11 +285,6 @@ export function assembleEngineConfigFromRecords({
       periods: periodLayout.periods,
       break_after_period: periodLayout.breakAfterPeriod,
       break_col: periodLayout.breakCol,
-      weeks_in_term: settings.weeks_in_term,
-      ...(settings.fixed_sessions_per_week !== null &&
-      settings.fixed_sessions_per_week > 0
-        ? { fixed_sessions_per_week: settings.fixed_sessions_per_week }
-        : {}),
       blocked_periods: syncedBlockedPeriods,
       online_periods: [...settings.online_periods],
       allow_online_periods: settings.allow_online_periods,
@@ -328,7 +295,6 @@ export function assembleEngineConfigFromRecords({
       service_scope: settings.service_scope,
       schedule_external_cohorts: Boolean(settings.schedule_external_cohorts),
       allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
-      low_credit_cse_theory_consecutive: lowCreditConsecutive,
       guest_pending_availability_mode: guestPendingMode,
       weights: { ...settings.weights },
     },
@@ -346,8 +312,8 @@ export function assembleEngineConfigFromRecords({
     allowSessionalAcrossBreak: Boolean(
       policySnapshot?.allow_sessional_across_break,
     ),
-    physicsLabCourseCount: mergedPhysicsCodes.length,
-    catalogCoursesCount: catalogCourses.filter((c) => c.is_active).length,
+    physicsLabCourseCount: physicsCodes.length,
+    catalogCoursesCount: catalogCourses.filter((c) => c.is_active && !c.is_special).length,
     sectionPoliciesCount: sectionPolicies.filter((s) => s.is_active).length,
   };
 
@@ -359,7 +325,6 @@ export function assembleEngineConfigFromRecords({
       activeRooms: activeRooms.length,
       faculty: faculty.length,
       activeFaculty: activeFaculty.length,
-      eligibility: eligibility.length,
       hasSettings,
     },
     gateCSummary,
@@ -367,15 +332,22 @@ export function assembleEngineConfigFromRecords({
   };
 }
 
+const cannotRead = (what: string) => (err: unknown): never => {
+  throw new Error(
+    `The saved ${what} could not be read, so the routine would ignore them. ${
+      err instanceof Error ? err.message : ""
+    }`.trim(),
+  );
+};
+
 export async function fetchBaselineConfigAndBuild(
   isDevPreview: boolean,
 ): Promise<AssembledEngineConfig> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const [rooms, faculty, eligibility, settings, coursesRes, sectionsRes] =
+    const [rooms, faculty, settings, coursesRes, sectionsRes] =
       await Promise.all([
         fetchRooms(true),
         fetchFaculty(true),
-        fetchEligibilityRecords(true),
         fetchTimetableSettings(true),
         fetchCatalogCourses(true),
         fetchSectionPolicies(true),
@@ -393,8 +365,7 @@ export async function fetchBaselineConfigAndBuild(
       max_section_internal_gap: DEFAULT_POLICY_SNAPSHOT_FORM.maxSectionInternalGap,
       allow_sessional_across_break:
         DEFAULT_POLICY_SNAPSHOT_FORM.allowSessionalAcrossBreak,
-      physics_lab_course_codes:
-        DEFAULT_POLICY_SNAPSHOT_FORM.physicsLabCourseCodes,
+      physics_lab_course_codes: [],
       policy_payload: DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload,
       policy_hash: "dev-preview-policy",
       created_by: null,
@@ -403,7 +374,6 @@ export async function fetchBaselineConfigAndBuild(
     return assembleEngineConfigFromRecords({
       rooms,
       faculty,
-      eligibility,
       settings,
       hasSettings: true,
       includeGateCFields: true,
@@ -416,7 +386,6 @@ export async function fetchBaselineConfigAndBuild(
   const [
     rooms,
     faculty,
-    eligibilityRecords,
     settingsExistsResp,
     settingsObj,
     facultyExt,
@@ -427,7 +396,6 @@ export async function fetchBaselineConfigAndBuild(
   ] = await Promise.all([
     fetchRooms(false),
     fetchFaculty(false),
-    fetchEligibilityRecords(false),
     supabase
       .from("timetable_settings")
       .select("id")
@@ -436,9 +404,15 @@ export async function fetchBaselineConfigAndBuild(
     fetchTimetableSettings(false),
     isFacultyExtendedSchemaLive(false).catch(() => false),
     isRoomExtendedSchemaLive(false).catch(() => false),
-    fetchCatalogCourses(false).catch(() => ({ live: false, courses: [] })),
-    fetchSectionPolicies(false).catch(() => ({ live: false, sections: [] })),
-    readActivePolicySnapshot({}).catch(() => null),
+    // These answer "not there yet" themselves before the database update. Any other
+    // failure must stop here: a routine made without the saved rules looks right
+    // and is not.
+    fetchCatalogCourses(false).catch(cannotRead("courses")),
+    fetchSectionPolicies(false).catch(cannotRead("batches and sections")),
+    readActivePolicySnapshot({}).catch((err: unknown) => {
+      if (err instanceof Error && isMissingFunctionOrSchemaError(err)) return null;
+      return cannotRead("committee policy")(err);
+    }),
   ]);
 
   if (settingsExistsResp.error) {
@@ -448,7 +422,6 @@ export async function fetchBaselineConfigAndBuild(
   return assembleEngineConfigFromRecords({
     rooms,
     faculty,
-    eligibility: eligibilityRecords,
     settings: settingsObj,
     hasSettings: settingsExistsResp.data !== null,
     includeGateCFields: facultyExt || roomsExt || Boolean(policySnap),

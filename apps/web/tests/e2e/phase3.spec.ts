@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
+import { addCourseAndSection, addSection, importAssignments } from "./assignments";
 
 const SPEC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SCREENSHOT_DIR = path.resolve(
@@ -131,14 +132,14 @@ const CANDIDATE_SERVICE_ROWS = [
     subject: "Physics for Computing",
     subject_code: "PHY-1101",
     teacher_name: "Md. Rashidul Hasan",
-    teacher_code: "MRH",
+    teacher_code: "MMH",
     room: "RAB-106",
     batch: "61",
     section: "A",
     semester: 1,
     is_active: true,
     is_service: true,
-    teachers: ["MRH"],
+    teachers: ["MMH"],
   },
 ];
 
@@ -175,6 +176,22 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
               service: "universe-timetable-engine",
               version: "2.0.0",
               ok: true,
+            }),
+          });
+          return;
+        }
+
+        if (pathname === "/api/timetable/check") {
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              ready: true,
+              blockers: [],
+              warnings: [],
+              notes: [],
+              capacity: [],
+              totals: { courses: 3, classes: 3, teachers: 3, other_department_classes: 0 },
             }),
           });
           return;
@@ -226,7 +243,7 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
               ? [
                   {
                     ...CANDIDATE_ROWS[0]!,
-                    teachers: ["EBH", "MSR"],
+                    teachers: ["EBH", "MSA"],
                   },
                   CANDIDATE_ROWS[1]!,
                 ]
@@ -320,8 +337,6 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
       .getByTestId("sticky-dirty-bar")
       .getByRole("button", { name: "Save Settings" })
       .click();
-    // Phase 3 Fix #8: On-Campus renders as muted plain text (zero repetitive theory badges)
-    await expect(page.getByText("On-Campus", { exact: true }).first()).toBeVisible();
     await saveScreenshot(
       page,
       path.join(PHASE4_SCREENSHOT_DIR, "04_p3_fix_settings_table_1440x900.png"),
@@ -429,6 +444,8 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
     await page.getByRole("button", { name: "Section", exact: true }).click();
 
     // --- 2. ROUTINE OPERATIONS: MANAGE PUBLISHED TAB (?tab=manage) ---
+    await addCourseAndSection(page, "CSE-3199", "58", "A");
+    await addSection(page, "58", "B");
     await page
       .locator("aside nav")
       .first()
@@ -444,17 +461,18 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
       "routine_versions",
     );
 
-    // Open Add Slot -> trigger live clash warning against Sunday 08:50 EBH / RAB-302 / 58-B+C
-    await page.getByRole("button", { name: /Add Slot/i }).click();
-    await page.selectOption("#slot-day", "Sunday");
-    await page.fill("#slot-start", "08:50");
-    await page.fill("#slot-end", "10:05");
-    await page.fill("#slot-subject-code", "CSE-3199");
-    await page.fill("#slot-subject", "Clash Verification Course");
-    await page.fill("#slot-teacher-code", "EBH");
-    await page.fill("#slot-room", "RAB-302");
-    await page.fill("#slot-batch", "58");
-    await page.fill("#slot-section", "B");
+    // Add Class -> live clash warning against Sunday 08:50 EBH / RAB-302 / 58-B+C
+    await page.getByRole("button", { name: "Add Class" }).first().click();
+    const form = page.locator("form").filter({ has: page.getByLabel("Course", { exact: true }) });
+    const pick = (label: string, value: string) =>
+      form.getByLabel(label, { exact: true }).selectOption(value);
+    await pick("Day", "Sunday");
+    await pick("Slot", "1");
+    await pick("Course", "CSE-3199");
+    await pick("Batch", "58");
+    await pick("Section", "B");
+    await pick("Teacher", "EBH");
+    await pick("Room", "RAB-302");
 
     await expect(page.getByTestId("routine-slot-clash-warning")).toContainText(
       "Teacher clash: EBH",
@@ -472,11 +490,10 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
       fullPage: true,
     });
 
-    // Fix slot to Saturday (non-clashing) and create
-    await page.selectOption("#slot-day", "Saturday");
-    await page.fill("#slot-room", "RAB-309");
-    await page.fill("#slot-section", "A");
-    await page.getByRole("button", { name: "Create Slot" }).click();
+    // Move to Saturday (non-clashing) and create
+    await pick("Day", "Saturday");
+    await pick("Section", "A");
+    await form.getByRole("button", { name: "Add Class" }).click();
     await expect(
       page.locator("table").getByText("CSE-3199", { exact: true }),
     ).toBeVisible();
@@ -487,20 +504,13 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
     await page.getByLabel("Select all visible rows").click();
 
     // --- 3. GENERATE ROUTINE TAB (?tab=generate): 404 RESTART, CO-TEACHER BLOCK, CLEAN SOLVE & PUBLISH ---
-    await page
-      .getByRole("navigation", { name: "Routine operations" })
-      .getByRole("link", { name: "Generate Routine" })
-      .click();
+    await importAssignments(page, [
+      "59,A,CSE-3101,Databases,3,,CSE,40,EBH",
+      "61,A,CSE-2201,Algorithms,3,,CSE,40,MSA",
+    ]);
+    await page.getByRole("link", { name: "Generate Routine" }).click();
     await expect(page).toHaveURL(/\/admin\/routine\?tab=generate/);
-
-    await page
-      .getByTestId("workbook-file-input")
-      .setInputFiles({
-        name: "Main_Distribution_Spring2026_Committee_Verified_Draft.xlsx",
-        mimeType:
-          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        buffer: Buffer.from("PK\x03\x04mock-distribution-workbook"),
-      });
+    await expect(page.getByTestId("generate-from-sheet-summary")).toContainText("2 rows ready");
 
     // 3a. Render 404 Unknown job_id recovery
     engineScenario = "restart-404";
@@ -521,7 +531,7 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
       page.getByRole("button", { name: "Publish to Active Routine" }),
     ).toBeDisabled();
 
-    // Expand 20-counter validation diagnostic ledger (Fix #4: zero raw key suffixes)
+    // Expand the validation diagnostic ledger (Fix #4: zero raw key suffixes)
     await expect(page.locator("main")).not.toContainText("Settings Row (id=1)");
     await page
       .getByRole("button", { name: /Validation Diagnostic Ledger/i })
@@ -533,7 +543,7 @@ test.describe("UniVerse Academic Ledger — Phase 3 Operational Routine Console 
     engineScenario = "clean-done";
     await page.getByRole("button", { name: "Run CP-SAT Solver" }).click();
     await expect(page.getByTestId("validation-verdict-badge")).toContainText(
-      "Passed (20/20)",
+      "Passed (19/19)",
       { timeout: 15000 },
     );
     await expect(

@@ -17,19 +17,23 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import ingest  # noqa: E402
+
 HEADERS = ["Batch", "Section", "Course Code", "Course Title", "Credit",
            "Prerequisite", "Conducting Department", "No. Of Students",
            "Teacher", "No. Of Classes", "Class Duration", "Class/Week"]
 
 
 def make_row(batch="66", section="A", code="CSE-1101", title=None, credit=3.0,
-             teacher="AAA", classes=28, duration=1.5, per_week=2, dept=None,
-             students=None):
-    """One distribution row. `classes` is the WHOLE-TERM class count."""
+             teacher="AAA", weekly=None, dept=None, students=None):
+    """One distribution row. `weekly` picks the credit that meets so many times a week."""
+    if weekly is not None:
+        lab = ingest._infer_is_lab(code, title or "", 1.0)
+        table = ingest.DEFAULT_CLASSES_PER_WEEK["lab" if lab else "theory"]
+        credit = next(float(c) for c, n in table.items() if n == weekly)
     return {"batch": batch, "section": section, "code": code,
             "title": title or f"Course {code}", "credit": credit,
-            "teacher": teacher, "classes": classes, "duration": duration,
-            "per_week": per_week, "dept": dept, "students": students}
+            "teacher": teacher, "dept": dept, "students": students}
 
 
 def build_workbook(rows, sheet="Course Distribution") -> bytes:
@@ -52,9 +56,10 @@ def build_workbook(rows, sheet="Course Distribution") -> bytes:
         ws.cell(row=rr, column=7, value=r["dept"])
         ws.cell(row=rr, column=8, value=r["students"])
         ws.cell(row=rr, column=9, value=r["teacher"])
-        ws.cell(row=rr, column=10, value=r["classes"])
-        ws.cell(row=rr, column=11, value=r["duration"])
-        ws.cell(row=rr, column=12, value=r["per_week"])
+        # Misleading on purpose: the engine must never read these three columns.
+        ws.cell(row=rr, column=10, value=70)
+        ws.cell(row=rr, column=11, value=9)
+        ws.cell(row=rr, column=12, value=5)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -90,7 +95,6 @@ def make_config(teachers=("AAA", "BBB", "CCC"), off_days=None, periods=None,
         "semester_label": "Test Term",
         "periods": periods if periods is not None else DEFAULT_PERIODS,
         "friday_no_p4": False,
-        "weeks_in_term": 14,
         "weights": {"different_days": 8, "compactness": 3, "late_slot": 1},
     }
     base.update(settings)
