@@ -104,6 +104,8 @@ def _groups(batch, section):
 
 
 def load_config(override: dict | None = None) -> dict:
+    """Normalize the settings sent with a request. Without them, read `config.json`,
+    which holds an old semester and is only for tests and command-line use."""
     if override:
         return _normalize_config(override)
     return _normalize_config(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
@@ -344,11 +346,7 @@ def _normalize_config(cfg: dict) -> dict:
             )
         ):
             has_extended_teacher_fields = True
-        pref_mode = str(t.get("preferred_slots_mode") or "soft").strip().lower()
-        if pref_mode == "inherit":
-            pref_mode = committee_policy.green_slots_mode if committee_policy is not None else "soft"
-        if pref_mode not in ("soft", "strict", "strict_days"):
-            pref_mode = "soft"
+        pref_mode = policy_constraints.resolve_preferred_mode(t, committee_policy)
         daily_max = t.get("max_classes_per_day")
         pending_mode = str(t.get("pending_availability_mode") or "inherit").strip().lower()
         if pending_mode not in ("inherit", "strict_whitelist", "open_until_declared"):
@@ -367,6 +365,8 @@ def _normalize_config(cfg: dict) -> dict:
             "preferred_slots_mode": pref_mode,
             "pending_availability_mode": pending_mode,
             "max_classes_per_day": int(daily_max) if daily_max not in (None, "") else None,
+            "required_rooms_theory": list(t.get("required_rooms_theory") or []),
+            "required_rooms_lab": list(t.get("required_rooms_lab") or []),
             "is_active": bool(t.get("is_active", True)),
             "dept": t.get("dept"),
         }
@@ -570,19 +570,9 @@ def _normalize_config(cfg: dict) -> dict:
     else:
         friday_penalty_weight = policy_constraints.DEFAULT_FRIDAY_LOAD_PENALTY_WEIGHT
 
-    # CRS-02: the same table says whether 2-credit CSE theory runs as a double class.
-    # A configuration saved before the table existed still carries the old switch.
-    low_credit = settings.get(
-        "low_credit_cse_theory_consecutive", cfg.get("low_credit_cse_theory_consecutive")
-    )
-    if raw_table in (None, "", {}) and low_credit:
-        classes_per_week["theory"]["2"] = 2
-    low_credit_cse_theory_consecutive = classes_per_week["theory"].get("2", 1) >= 2
-
     raw_guest_pending = (
         settings.get("guest_pending_availability_mode")
         or cfg.get("guest_pending_availability_mode")
-        or (committee_policy.guest_pending_availability_mode if committee_policy is not None else None)
         or "strict_whitelist"
     )
     guest_pending_availability_mode = str(raw_guest_pending).strip().lower()
@@ -629,7 +619,6 @@ def _normalize_config(cfg: dict) -> dict:
         "other_rooms": other_rooms,
         "room_pools": room_pools,
         "allow_theory_in_cse_labs": allow_theory_in_cse_labs,
-        "low_credit_cse_theory_consecutive": low_credit_cse_theory_consecutive,
         "guest_pending_availability_mode": guest_pending_availability_mode,
         "consecutive_theory_course_codes": sorted(consecutive_theory_codes),
         "max_faculty_classes_per_day": max_faculty_classes_per_day,
@@ -646,15 +635,13 @@ def _normalize_config(cfg: dict) -> dict:
         "names": names,
         "teacher_profiles": teacher_profiles,
         "committee_policy": committee_policy,
+        "unknown_policy_keys": domain.unknown_policy_keys(raw_policy),
         "physics_lab_course_codes": sorted(physics_codes_raw),
         "raw_section_overrides": raw_sections,
         "sections_catalog": sections_catalog,
         "batch_calendars": batch_calendars,
         "courses_catalog": courses_catalog,
         "course_room_overrides": course_room_overrides,
-        "strict_adjunct_day_bands": bool(
-            cfg.get("strict_adjunct_day_bands", settings.get("strict_adjunct_day_bands", False))
-        ),
         "has_extended_policy_fields": has_extended_policy_fields,
         "semester_label": settings.get("semester_label"),
         "semester_map": settings.get("semester_map", cfg.get("semester_map")) or {},
@@ -1530,7 +1517,15 @@ def uses_committee_solver(dataset: dict, cfg: dict) -> bool:
         (policy is not None and policy.has_committee_rules())
         or any(o.get("fixed_rooms") for o in dataset.get("offerings", []))
         or any(s.get("avoid_days") for s in (cfg.get("sections_catalog") or {}).values())
-        or any(t.get("max_classes_per_day") for t in (cfg.get("teacher_profiles") or {}).values())
+        or any(s.get("required_off_days") for s in (cfg.get("sections_catalog") or {}).values())
+        or any(
+            t.get("max_classes_per_day") or t.get("required_rooms_theory") or t.get("required_rooms_lab")
+            for t in (cfg.get("teacher_profiles") or {}).values()
+        )
+        or any(
+            r.get("excluded_batches_theory") or r.get("excluded_batches_lab")
+            for r in (cfg.get("room_metadata") or {}).values()
+        )
     )
 
 
@@ -1604,7 +1599,10 @@ def _solve_committee_routine(
         placed.append(({"s": waiting_sessions[oid].pop(0), "day": day, "period": period}, room))
     report(0.96, {"phase": "checks", "label": "Checking the routine against every rule"})
     rows, service_rows = _build_rows(placed, cfg, days, pmeta)
-    validation = _validate(dataset, cfg, rows + service_rows, days, pmeta)
+    validation = _validate(
+        dataset, {**cfg, "proven_preferred_overflow": found["preferred_overflow"]}, rows + service_rows, days, pmeta
+    )
+    validation["soft_metrics"]["released_preferences"] = found["released"]
 
     pairs, beside = _lab_theory_counts(rows + service_rows, found["problem"], topology)
     validation["lab_theory_pairs"] = pairs

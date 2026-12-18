@@ -64,6 +64,10 @@ All migrations below are additive and idempotent-safe when applied in chronologi
     - **Rollback:** `supabase/reconciliation/rollback_20261212000000_allow_theory_in_cse_labs_setting.sql`
 12. `supabase/migrations/20261215000000_committee_test_config_enhancements.sql` (faculty `avoided_slots`, `preferred_slots_mode`, `pending_availability_mode`, `'contractual'`; room `booked_slots`, `unavailable_days`, `calendar_pool`; settings `low_credit_cse_theory_consecutive`, `guest_pending_availability_mode`; `catalog_courses.theory_slot_mode`)
     - **Rollback:** `supabase/reconciliation/rollback_20261215000000_committee_test_config_enhancements.sql`
+13. `supabase/migrations/20261219000000_section_days_off_and_room_rules.sql` (5 columns: section required days off, batches kept out of a room, rooms a teacher asked for). Adds columns only; existing RLS covers them.
+    - **Verify:** `supabase/tests/section_days_off_and_room_rules_verification.sql` (rolls back; prints `PASS`)
+    - **Rollback:** `supabase/reconciliation/rollback_20261219000000_section_days_off_and_room_rules.sql`
+    - The website and engine work before it runs; only these inputs stay locked.
 
 ---
 

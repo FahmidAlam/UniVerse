@@ -1,6 +1,6 @@
 import { normalizeCourseCode } from "@/core/utils/courseCode";
 import { isSpecialBatch, SPECIAL_BATCH } from "@/core/utils/specialCourses";
-import { classProblems } from "@/features/admin/services/appointTeacher";
+import { classProblems, requestedRooms } from "@/features/admin/services/appointTeacher";
 import type { CatalogCourseRecord } from "@/features/admin/services/coursesService";
 import type { TimetableFacultyRecord } from "@/features/admin/services/facultyService";
 import {
@@ -16,7 +16,6 @@ import {
 import { slotCovers } from "@/features/admin/services/teacherSlots";
 import { detectRoutineClashes, teacherCodesOf } from "@/features/routine/services/routineService";
 import type { RoutineRow, RoutineWriteInput } from "@/features/routine/types";
-import type { GreenSlotsMode } from "@/features/scheduling/services/committeeRulePolicy";
 
 /** Special courses such as ACM: placed by hand, never by the solver (CRS-09). */
 
@@ -56,18 +55,19 @@ export function freeSlots({
   routine,
   rooms,
   settings,
-  greenMode,
 }: {
   course: CatalogCourseRecord;
   teacher: TimetableFacultyRecord;
   routine: readonly RoutineRow[];
   rooms: readonly TimetableRoomRecord[];
   settings: TimetableSettingsRecord;
-  greenMode: GreenSlotsMode;
 }): FreeSlot[] {
   const jummah = resolveEffectiveFridayJummahPeriod(settings);
   const theirs = routine.filter((r) => teacherCodesOf(r).includes(teacher.acronym));
-  const usable = roomsFor(course, rooms);
+  const wanted = requestedRooms(teacher, course.class_type);
+  const usable = roomsFor(course, rooms).filter(
+    (r) => wanted.length === 0 || wanted.includes(r.name),
+  );
   const found: FreeSlot[] = [];
   for (const day of settings.working_days) {
     for (const period of settings.periods) {
@@ -80,7 +80,7 @@ export function freeSlots({
         continue;
       }
       const at = { day, time_start: period.start, time_end: period.end };
-      if (classProblems(teacher, at, theirs, settings.periods, greenMode).length > 0) continue;
+      if (classProblems(teacher, at, theirs, settings.periods).length > 0) continue;
       const free = usable
         .filter((room) => {
           const open = room.available_slots ?? [];

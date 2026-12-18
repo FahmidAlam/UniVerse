@@ -68,12 +68,15 @@ describe("Committee Rules", () => {
     expect(inCard("CAL").getByTestId("policy-online-state").textContent).toContain(
       "Change in Settings",
     );
-    inCard("SEC").getByLabelText("Default Consecutive Section Weekend");
+    // The solver picks each section's days off, so no default is offered.
+    expect(screen.queryByLabelText("Default Consecutive Section Weekend")).toBeNull();
+    inCard("SEC").getByLabelText("Maximum total gaps between classes for a cohort");
+    inCard("SEC").getByTestId("policy-two-class-days");
     inCard("SEC").getByLabelText(/Batch Max Off-Day Spread/);
-    inCard("SEC").getByLabelText(/Max Consecutive Section Gap/);
+    inCard("SEC").getByLabelText(/Longest wait in a row/);
     inCard("FAC").getByTestId("auto-resolve-off-days-switch");
-    inCard("FAC").getByLabelText("Faculty Preference Weight");
-    inCard("FAC").getByLabelText(/SUST Adjunct Max Gap/);
+    inCard("FAC").getByLabelText("Weight of Avoided Slots");
+    inCard("FAC").getByLabelText(/Guest Teacher: Longest Wait/);
     inCard("CRS").getByTestId("allow-sessional-across-break-switch");
     expect(screen.queryByRole("group", { name: "Daily slot count" })).toBeNull();
     expect(screen.queryByLabelText(/Physics Lab Course/)).toBeNull();

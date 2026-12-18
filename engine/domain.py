@@ -540,55 +540,11 @@ class SectionWeekendOverride:
         }
 
 
-@dataclass(frozen=True)
-class AdjunctDayBandPolicy:
-    two_courses_max_days: int = 2
-    three_courses_min_days: int = 3
-    three_courses_max_days: int = 4
-    four_plus_courses_min_days: int = 4
-    four_plus_courses_max_days: int = 5
-
-    def __post_init__(self):
-        for val in (
-            self.two_courses_max_days,
-            self.three_courses_min_days,
-            self.three_courses_max_days,
-            self.four_plus_courses_min_days,
-            self.four_plus_courses_max_days,
-        ):
-            if isinstance(val, bool) or not isinstance(val, int) or not 1 <= val <= 7:
-                raise ValueError('Adjunct day-band values must be integers between 1 and 7')
-        if self.three_courses_min_days > self.three_courses_max_days:
-            raise ValueError('Invalid 3-course adjunct day band')
-        if self.four_plus_courses_min_days > self.four_plus_courses_max_days:
-            raise ValueError('Invalid 4+-course adjunct day band')
-
-    @classmethod
-    def from_dict(cls, data: Any) -> 'AdjunctDayBandPolicy':
-        if not data:
-            return cls()
-        if not isinstance(data, dict):
-            raise ValueError('adjunct_day_bands must be a JSON object')
-        return cls(
-            two_courses_max_days=int(data.get('two_courses_max_days', 2)),
-            three_courses_min_days=int(data.get('three_courses_min_days', 3)),
-            three_courses_max_days=int(data.get('three_courses_max_days', 4)),
-            four_plus_courses_min_days=int(data.get('four_plus_courses_min_days', 4)),
-            four_plus_courses_max_days=int(data.get('four_plus_courses_max_days', 5)),
-        )
-
-    def to_dict(self) -> dict[str, int]:
-        return {
-            'two_courses_max_days': self.two_courses_max_days,
-            'three_courses_min_days': self.three_courses_min_days,
-            'three_courses_max_days': self.three_courses_max_days,
-            'four_plus_courses_min_days': self.four_plus_courses_min_days,
-            'four_plus_courses_max_days': self.four_plus_courses_max_days,
-        }
-
-
 #: `strict` = only these slots all week; `strict_days` = only these slots on the
 #: days that have them, other days stay open; `inherit` = follow the policy.
+#: `first` is the committee's rule: preferred slots must be used, and only classes
+#: that cannot fit there go elsewhere. The others belong to older saved policies.
+GREEN_SLOT_MODES = ('first', 'soft', 'strict_days', 'strict')
 PREFERRED_SLOT_MODES = ('inherit', 'soft', 'strict', 'strict_days')
 #: Where the lab of a double-class theory goes (CRS-07).
 LAB_LAYOUTS = ('off', 'one_beside_one_other_day')
@@ -598,6 +554,10 @@ RULE_STRENGTHS = ('hard', 'preferred')
 
 def _policy_bool(value: Any, default: bool = False) -> bool:
     return default if value is None else bool(value)
+
+
+def _names(values: Any) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(str(v).strip() for v in (values or ()) if str(v).strip()))
 
 
 def _bounded_int(value: Any, name: str, low: int, high: int) -> int:
@@ -701,7 +661,33 @@ COMMITTEE_RULE_FIELDS = (
     'double_theory_lab_layout',
     'two_credit_lab_pair_required',
     'online_first_prefixes',
+    'section_max_total_gaps',
+    'faculty_min_classes_per_day',
+    'count_booked_in_daily_load',
+    'adjunct_prefer_consecutive_off_days',
 )
+
+
+#: Columns of a saved policy row that are not rules.
+_POLICY_ROW_KEYS = frozenset({
+    'policy_payload', 'id', 'label', 'version', 'is_active', 'policy_hash', 'created_by', 'created_at',
+    'updated_at', 'scheduling_scope_id', 'revision_id',
+})
+#: Old keys that earlier saved policies still hold. Read by nothing.
+RETIRED_POLICY_KEYS = frozenset({
+    'adjunct_day_bands', 'strict_adjunct_day_bands', 'low_credit_cse_theory_consecutive',
+    'guest_pending_availability_mode', 'pool_cse_labs_for_theory',
+})
+
+
+def unknown_policy_keys(raw: Any) -> list[str]:
+    """Keys in a policy that no rule reads, for example a misspelt name."""
+    if not isinstance(raw, dict):
+        return []
+    nested = raw.get('policy_payload')
+    names = {str(k) for k in raw} | {str(k) for k in (nested if isinstance(nested, dict) else {})}
+    known = set(CommitteePolicySnapshot.__dataclass_fields__) | _POLICY_ROW_KEYS | RETIRED_POLICY_KEYS
+    return sorted(names - known)
 
 
 @dataclass(frozen=True)
@@ -720,6 +706,8 @@ class FacultyPolicyProfile:
     is_active: bool = True
     dept: str | None = None
     max_classes_per_day: int | None = None
+    required_rooms_theory: tuple[str, ...] = ()
+    required_rooms_lab: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _trim(self.acronym):
@@ -730,6 +718,11 @@ class FacultyPolicyProfile:
             raise ValueError(f'Unknown preferred_slots_mode: {self.preferred_slots_mode!r}')
         if self.pending_availability_mode not in ('inherit', 'strict_whitelist', 'open_until_declared'):
             raise ValueError(f'Unknown pending_availability_mode: {self.pending_availability_mode!r}')
+
+    @property
+    def is_guest(self) -> bool:
+        """A teacher from another university, placed only in their own slots (FAC-02)."""
+        return self.employment_type == 'guest' or self.is_sust_adjunct
 
     @classmethod
     def from_dict(cls, data: Any) -> 'FacultyPolicyProfile':
@@ -760,6 +753,8 @@ class FacultyPolicyProfile:
                 _bounded_int(daily_max, 'max_classes_per_day', 1, 12)
                 if daily_max not in (None, '') else None
             ),
+            required_rooms_theory=_names(data.get('required_rooms_theory')),
+            required_rooms_lab=_names(data.get('required_rooms_lab')),
         )
 
 
@@ -776,6 +771,8 @@ class RoomPolicyProfile:
     calendar_pool: str = 'all'
     is_active: bool = True
     dept: str | None = None
+    excluded_batches_theory: tuple[str, ...] = ()
+    excluded_batches_lab: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _trim(self.name):
@@ -805,6 +802,8 @@ class RoomPolicyProfile:
             calendar_pool=cal_pool,
             is_active=bool(data.get('is_active', True)),
             dept=str(data['dept']).strip() if data.get('dept') else None,
+            excluded_batches_theory=_names(data.get('excluded_batches_theory')),
+            excluded_batches_lab=_names(data.get('excluded_batches_lab')),
         )
 
 
@@ -867,13 +866,11 @@ class CommitteePolicySnapshot:
     section_weekend_overrides: tuple[SectionWeekendOverride, ...] = ()
     batch_max_off_day_spread: int = 1
     max_section_internal_gap: int = 1
-    adjunct_day_bands: AdjunctDayBandPolicy = AdjunctDayBandPolicy()
     faculty_preference_weight: int = 85
     sust_adjunct_single_half_day: bool = True
     sust_adjunct_max_gap: int = 2
     allow_sessional_across_break: bool = False
     physics_lab_course_codes: tuple[str, ...] = ()
-    low_credit_cse_theory_consecutive: bool = True
     three_credit_theory_spread: bool = True
     active_room_pool: tuple[str, ...] = ()
     daily_slot_count: int = 7
@@ -888,7 +885,6 @@ class CommitteePolicySnapshot:
     section_hard_max_classes_per_day: int = 6
     friday_load_penalty_weight: int = 45
     allow_theory_in_cse_labs: bool = False
-    guest_pending_availability_mode: str = 'strict_whitelist'
     consecutive_theory_course_codes: tuple[str, ...] = ()
     # Committee rules (see COMMITTEE_RULE_FIELDS).
     faculty_min_days_off: int | None = None
@@ -907,6 +903,10 @@ class CommitteePolicySnapshot:
     double_theory_lab_layout: str = 'off'
     two_credit_lab_pair_required: bool = False
     online_first_prefixes: tuple[str, ...] = ()
+    section_max_total_gaps: int | None = None
+    faculty_min_classes_per_day: int | None = None
+    count_booked_in_daily_load: bool = False
+    adjunct_prefer_consecutive_off_days: bool = False
 
     def __post_init__(self):
         if self.faculty_min_days_off is not None:
@@ -919,7 +919,13 @@ class CommitteePolicySnapshot:
         _bounded_int(
             self.friday_preferred_max_classes, 'friday_preferred_max_classes', 2, self.friday_max_classes
         )
-        if self.green_slots_mode not in ('soft', 'strict_days', 'strict'):
+        if self.section_max_total_gaps is not None:
+            _bounded_int(self.section_max_total_gaps, 'section_max_total_gaps', 0, 5)
+        if self.faculty_min_classes_per_day is not None:
+            _bounded_int(self.faculty_min_classes_per_day, 'faculty_min_classes_per_day', 1, 3)
+            if self.faculty_min_classes_per_day > self.max_faculty_classes_per_day:
+                raise ValueError('faculty_min_classes_per_day cannot exceed max_faculty_classes_per_day')
+        if self.green_slots_mode not in GREEN_SLOT_MODES:
             raise ValueError(f'Unknown green_slots_mode: {self.green_slots_mode!r}')
         if self.double_theory_lab_layout not in LAB_LAYOUTS:
             raise ValueError(f'Unknown double_theory_lab_layout: {self.double_theory_lab_layout!r}')
@@ -954,8 +960,6 @@ class CommitteePolicySnapshot:
             raise ValueError('section_min_classes_per_day cannot exceed section_target_max_classes_per_day')
         if isinstance(self.friday_load_penalty_weight, bool) or not 0 <= self.friday_load_penalty_weight <= 500:
             raise ValueError('friday_load_penalty_weight must be between 0 and 500')
-        if self.guest_pending_availability_mode not in ('strict_whitelist', 'open_until_declared'):
-            raise ValueError(f'Unknown guest_pending_availability_mode: {self.guest_pending_availability_mode!r}')
 
     @classmethod
     def from_dict(cls, data: Any) -> 'CommitteePolicySnapshot':
@@ -1017,9 +1021,6 @@ class CommitteePolicySnapshot:
             for code in (merged.get('consecutive_theory_course_codes') or ())
             if str(code).strip()
         }))
-        raw_guest_mode = str(merged.get('guest_pending_availability_mode') or 'strict_whitelist').strip().lower()
-        if raw_guest_mode not in ('strict_whitelist', 'open_until_declared'):
-            raw_guest_mode = 'strict_whitelist'
 
         return cls(
             schema_version=int(merged.get('schema_version', 1)),
@@ -1027,13 +1028,11 @@ class CommitteePolicySnapshot:
             section_weekend_overrides=overrides,
             batch_max_off_day_spread=int(merged.get('batch_max_off_day_spread', 1)),
             max_section_internal_gap=int(merged.get('max_section_internal_gap', 1)),
-            adjunct_day_bands=AdjunctDayBandPolicy.from_dict(merged.get('adjunct_day_bands')),
             faculty_preference_weight=int(merged.get('faculty_preference_weight', 85)),
             sust_adjunct_single_half_day=bool(merged.get('sust_adjunct_single_half_day', True)),
             sust_adjunct_max_gap=int(merged.get('sust_adjunct_max_gap', 2)),
             allow_sessional_across_break=bool(merged.get('allow_sessional_across_break', False)),
             physics_lab_course_codes=physics_codes,
-            low_credit_cse_theory_consecutive=bool(merged.get('low_credit_cse_theory_consecutive', True)),
             three_credit_theory_spread=bool(merged.get('three_credit_theory_spread', True)),
             active_room_pool=room_pool,
             daily_slot_count=int(merged.get('daily_slot_count', 7)),
@@ -1053,7 +1052,6 @@ class CommitteePolicySnapshot:
                     merged.get('pool_cse_labs_for_theory', False),
                 )
             ),
-            guest_pending_availability_mode=raw_guest_mode,
             consecutive_theory_course_codes=consecutive_theory_codes,
             **cls._committee_rules_from(merged),
         )
@@ -1096,6 +1094,10 @@ class CommitteePolicySnapshot:
             'online_first_prefixes': tuple(dict.fromkeys(
                 str(p).strip().upper() for p in (merged.get('online_first_prefixes') or ()) if str(p).strip()
             )),
+            'section_max_total_gaps': optional_int('section_max_total_gaps'),
+            'faculty_min_classes_per_day': optional_int('faculty_min_classes_per_day'),
+            'count_booked_in_daily_load': _policy_bool(merged.get('count_booked_in_daily_load')),
+            'adjunct_prefer_consecutive_off_days': _policy_bool(merged.get('adjunct_prefer_consecutive_off_days')),
         }
 
     def day_target_for(self, calendar: str) -> CalendarDayTarget | None:
@@ -1114,6 +1116,10 @@ class CommitteePolicySnapshot:
             or self.friday_layout
             or self.double_theory_lab_layout != 'off'
             or self.two_credit_lab_pair_required
+            or self.green_slots_mode == 'first'
+            or self.section_max_total_gaps is not None
+            or self.faculty_min_classes_per_day is not None
+            or self.adjunct_prefer_consecutive_off_days
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -1123,13 +1129,11 @@ class CommitteePolicySnapshot:
             'section_weekend_overrides': [o.to_dict() for o in self.section_weekend_overrides],
             'batch_max_off_day_spread': self.batch_max_off_day_spread,
             'max_section_internal_gap': self.max_section_internal_gap,
-            'adjunct_day_bands': self.adjunct_day_bands.to_dict(),
             'faculty_preference_weight': self.faculty_preference_weight,
             'sust_adjunct_single_half_day': self.sust_adjunct_single_half_day,
             'sust_adjunct_max_gap': self.sust_adjunct_max_gap,
             'allow_sessional_across_break': self.allow_sessional_across_break,
             'physics_lab_course_codes': list(self.physics_lab_course_codes),
-            'low_credit_cse_theory_consecutive': self.low_credit_cse_theory_consecutive,
             'three_credit_theory_spread': self.three_credit_theory_spread,
             'active_room_pool': list(self.active_room_pool),
             'daily_slot_count': self.daily_slot_count,
@@ -1144,7 +1148,6 @@ class CommitteePolicySnapshot:
             'section_hard_max_classes_per_day': self.section_hard_max_classes_per_day,
             'friday_load_penalty_weight': self.friday_load_penalty_weight,
             'allow_theory_in_cse_labs': self.allow_theory_in_cse_labs,
-            'guest_pending_availability_mode': self.guest_pending_availability_mode,
             'consecutive_theory_course_codes': list(self.consecutive_theory_course_codes),
             'faculty_min_days_off': self.faculty_min_days_off,
             'light_load_extra_day_off': self.light_load_extra_day_off,
@@ -1162,6 +1165,10 @@ class CommitteePolicySnapshot:
             'double_theory_lab_layout': self.double_theory_lab_layout,
             'two_credit_lab_pair_required': self.two_credit_lab_pair_required,
             'online_first_prefixes': list(self.online_first_prefixes),
+            'section_max_total_gaps': self.section_max_total_gaps,
+            'faculty_min_classes_per_day': self.faculty_min_classes_per_day,
+            'count_booked_in_daily_load': self.count_booked_in_daily_load,
+            'adjunct_prefer_consecutive_off_days': self.adjunct_prefer_consecutive_off_days,
         }
 
     def policy_hash(self) -> str:

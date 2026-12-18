@@ -23,6 +23,7 @@ For exhaustive table schemas, RLS matrices, functions, and environment diffs, se
   - `20261206000000_schedule_external_cohorts_setting.sql` (`timetable_settings.schedule_external_cohorts`)
   - `20261212000000_allow_theory_in_cse_labs_setting.sql` (`timetable_settings.allow_theory_in_cse_labs`)
   - `20261215000000_committee_test_config_enhancements.sql` (faculty `avoided_slots`, `preferred_slots_mode`, `pending_availability_mode`, `'contractual'`; room `booked_slots`, `unavailable_days`, `calendar_pool`; settings `low_credit_cse_theory_consecutive`, `guest_pending_availability_mode`; `catalog_courses.theory_slot_mode`).
+  - `20261219000000_section_days_off_and_room_rules.sql` (`section_policies.required_off_days`; room `excluded_batches_theory`, `excluded_batches_lab`; faculty `required_rooms_theory`, `required_rooms_lab`)
 
 ---
 

@@ -1,7 +1,7 @@
 # UniVerse — Exact Inventory of All System Rules
 
 > **Purpose:** Complete, source-verified inventory of every scheduling, validation, ingest, room, faculty, section, distribution, and database rule currently present in UniVerse — capturing its **exact current ID (or lack of ID)**, exact mechanics/thresholds, and every place it appears across `engine/`, `supabase/`, `apps/web/`, and `lib/`.
-> **Status (2026-12-17):** Harmonization complete; 8 committee rules added (§0.4). §0 is the current state. §1–§5 are the audit baseline taken before the change and keep the old names on purpose.
+> **Status (2026-12-17):** Harmonization complete; 8 committee rules added (§0.4), then 6 more on 2026-12-18 (`SEC-09` to `SEC-11`, `FAC-12`, `RM-10`, `RM-11`). §0 is the current state. §1–§5 are the audit baseline taken before the change and keep the old names on purpose.
 
 ---
 
@@ -28,16 +28,21 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 | `SEC-06` | Classes for Other Departments | Section & Cohort Schedules | — | hard | `other_department_room_violations` |
 | `SEC-07` | Weekly Class Days by Calendar | Section & Cohort Schedules | — | hybrid | `section_weekly_day_violations` |
 | `SEC-08` | Section Days to Avoid | Section & Cohort Schedules | — | soft | — |
+| `SEC-09` | Two-Class Days | Section & Cohort Schedules | — | hard | `section_closing_pair_violations` |
+| `SEC-10` | Required Section Days Off | Section & Cohort Schedules | — | hard | `section_required_day_off_violations` |
+| `SEC-11` | Total Gaps in a Section's Day | Section & Cohort Schedules | — | hard | `section_total_gap_violations` |
 | `FAC-01` | Faculty Booked & External Slots | Faculty Availability & Workload | `R4` | hard | `r4_external_block_violations` |
 | `FAC-02` | Guest & External Faculty Availability | Faculty Availability & Workload | `R5` | hard | `r5_guest_availability_violations` |
 | `FAC-03` | Adjunct Teaching-Day Limits | Faculty Availability & Workload | `R6` · `D4` | hybrid | `r6_adjunct_band_violations` |
 | `FAC-04` | Permanent Faculty Off-Days | Faculty Availability & Workload | `R7` · `D3` | hybrid | `r7_permanent_offday_violations`, `dayoff_violations` |
-| `FAC-05` | Faculty Preferred & Avoided Slots | Faculty Availability & Workload | `R8` | hybrid | `r8_strict_window_violations` |
+| `FAC-05` | Faculty Preferred & Avoided Slots | Faculty Availability & Workload | `R8` | hybrid | `r8_strict_window_violations`, `preferred_slot_violations` |
 | `FAC-06` | SUST Adjunct Compactness | Faculty Availability & Workload | `R9` | hybrid | `r9_sust_gap_violations` |
 | `FAC-07` | Faculty Daily Class Load | Faculty Availability & Workload | `FACULTY_DAILY_CAP` | hybrid | `faculty_daily_cap_violations` |
 | `FAC-08` | Contractual Faculty Mode | Faculty Availability & Workload | — | hard | — |
 | `FAC-09` | Weekly Days Off for Every Teacher | Faculty Availability & Workload | — | hybrid | `faculty_weekly_days_off_violations` |
 | `FAC-10` | Adjunct Compact Days | Faculty Availability & Workload | — | hybrid | `adjunct_compactness_violations` |
+| `FAC-11` | Teachers to Be Appointed | Faculty Availability & Workload | — | hard | — |
+| `FAC-12` | Adjunct Days Off Together | Faculty Availability & Workload | — | soft | — |
 | `CRS-01` | Sessional Weekly Classes & 2+1 Pattern | Courses, Credits & Assignments | `R12` · `D5` | hybrid | `r12_sessional_pattern_violations` |
 | `CRS-02` | Theory Credit Pattern & Low-Credit Blocks | Courses, Credits & Assignments | `R13` · `D2` | hard | `r13_low_credit_theory_violations` |
 | `CRS-03` | One Class of a Course per Day | Courses, Credits & Assignments | — | hybrid | `same_day_sessions` |
@@ -55,6 +60,8 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 | `RM-07` | Tri-Semester Room Isolation | Rooms, Lab Pools & Capacity | — | hard | `tri_semester_room_pool_violations` |
 | `RM-08` | Room Capacity & Joint-Section Gallery Priority | Rooms, Lab Pools & Capacity | — | hybrid | `room_capacity_violations` |
 | `RM-09` | Fixed Course Rooms | Rooms, Lab Pools & Capacity | — | hard | `fixed_room_violations` |
+| `RM-10` | Rooms Closed to a Batch | Rooms, Lab Pools & Capacity | — | hard | `batch_room_violations` |
+| `RM-11` | Rooms Requested by a Teacher | Rooms, Lab Pools & Capacity | — | hard | `teacher_room_violations` |
 | `ING-01` | Distribution Source Integrity | Distribution & Workbook Ingestion | `CD1` | ingest | — |
 | `ING-02` | Offering Consolidation & Co-Teachers | Distribution & Workbook Ingestion | — | ingest | `teacher_assignment_mismatches` |
 | `ING-03` | Hidden, Red & Struck-Out Row Exclusion | Distribution & Workbook Ingestion | — | ingest | — |
@@ -88,6 +95,11 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 | `CAL-07` Friday Class Arrangement | Committee Rules | `policy_payload` |
 | `SEC-07` Weekly Class Days by Calendar | Committee Rules; calendar per batch in Batches | `policy_payload`, `section_policies.calendar_system` |
 | `SEC-08` Section Days to Avoid | Batches | `section_policies.avoid_days`, `avoid_day_rank` |
+| `SEC-10` Required Section Days Off | Batches | `section_policies.required_off_days` |
+| `SEC-11` Total Gaps a Day | Committee Rules | `policy_payload.section_max_total_gaps` |
+| `FAC-12` Adjunct Days Off Together | Committee Rules | `policy_payload.adjunct_prefer_consecutive_off_days` |
+| `RM-10` Rooms Closed to a Batch | Rooms | `timetable_rooms.excluded_batches_theory`, `excluded_batches_lab` |
+| `RM-11` Rooms Requested by a Teacher | Faculty | `timetable_faculty.required_rooms_theory`, `required_rooms_lab` |
 | `FAC-09` Weekly Days Off for Every Teacher | Committee Rules | `policy_payload` |
 | `FAC-10` Adjunct Compact Days | Committee Rules | `policy_payload` |
 | `CRS-07` Labs of a Double-Class Theory | Committee Rules; one course in Courses | `policy_payload`, `catalog_courses.lab_layout` |

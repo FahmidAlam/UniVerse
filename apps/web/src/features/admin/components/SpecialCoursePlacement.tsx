@@ -26,8 +26,6 @@ import {
   fetchRoutines,
 } from "@/features/routine/services/routineService";
 import type { RoutineRow } from "@/features/routine/types";
-import { readCommitteeRules } from "@/features/scheduling/services/committeeRulePolicy";
-import { readActivePolicySnapshot } from "@/features/scheduling/services/policySnapshotService";
 
 const CONTROL =
   "h-[38px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] focus:border-[var(--accent-brand)] focus:outline-none disabled:opacity-60";
@@ -85,22 +83,19 @@ export function SpecialCoursePlacement({
   const context = useQuery({
     queryKey: ["special-placement", isDevPreview],
     queryFn: async () => {
-      const [board, faculty, rooms, settings, version, policy] = await Promise.all([
+      const [board, faculty, rooms, settings, version] = await Promise.all([
         fetchDistributionBoardSnapshot(isDevPreview),
         fetchFaculty(isDevPreview),
         fetchRooms(isDevPreview),
         fetchTimetableSettings(isDevPreview),
         fetchActiveRoutineVersion(isDevPreview),
-        isDevPreview ? null : readActivePolicySnapshot({}),
       ]);
-      const payload = { ...(policy?.policy_payload ?? {}) } as Record<string, unknown>;
       return {
         board,
         faculty,
         rooms,
         settings,
         version,
-        greenMode: readCommitteeRules(payload).green_slots_mode,
       };
     },
     retry: false,

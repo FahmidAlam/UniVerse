@@ -34,6 +34,7 @@ import {
   type BulkActionItem,
   type DataLedgerColumn,
 } from "@/components/ui/DataLedgerTable";
+import { ListPicker } from "@/components/ui/ListPicker";
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
@@ -57,13 +58,13 @@ import {
   fetchFaculty,
   INSTITUTIONAL_DEPARTMENTS,
   isFacultyExtendedSchemaLive,
+  isGuestTeacher,
   isR7OffDayHardConflict,
   isR7OffDayOutsideBounds,
   plainOldDepartment,
   updateFaculty,
   type FacultyEmploymentType,
   type FacultyPendingAvailabilityMode,
-  type FacultyPreferredSlotsMode,
   type TimetableFacultyRecord,
 } from "@/features/admin/services/facultyService";
 import {
@@ -80,11 +81,14 @@ import {
 import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import { semesterOf } from "@/features/admin/services/semesterReviewService";
 import { fetchDistributionBoardSnapshot } from "@/features/admin/services/courseAssignmentsService";
+import { fetchRooms } from "@/features/admin/services/roomsService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { cn } from "@/lib/utils";
 import {
   COMMITTEE_RULES_LOCKED_REASON,
+  ROOM_RULES_LOCKED_REASON,
   useCommitteeRulesSchema,
+  useRoomRulesSchema,
 } from "@/services/committeeRulesSchema";
 
 type FacultyFilter =
@@ -106,38 +110,6 @@ const departmentOf = (f: TimetableFacultyRecord) => f.employment_dept?.trim() ||
 /** "CE, EEE": the other departments of these assignments, each once. */
 const otherDepartmentNames = (items: readonly { otherDepartment: boolean; batch: string }[]) =>
   [...new Set(items.filter((a) => a.otherDepartment).map((a) => a.batch))].sort().join(", ");
-
-const GREEN_SLOT_MODES: ReadonlyArray<{
-  id: FacultyPreferredSlotsMode;
-  label: string;
-  hint: string;
-  needsRulesSchema: boolean;
-}> = [
-  {
-    id: "inherit",
-    label: "Follow Policy",
-    hint: "Uses the green-slot rule chosen in Committee Rules.",
-    needsRulesSchema: true,
-  },
-  {
-    id: "soft",
-    label: "Preferred",
-    hint: "The solver tries these slots first but may use others.",
-    needsRulesSchema: false,
-  },
-  {
-    id: "strict_days",
-    label: "Strict on These Days",
-    hint: "On a day with green slots, only those slots are used. Other days stay open.",
-    needsRulesSchema: true,
-  },
-  {
-    id: "strict",
-    label: "Only These Slots",
-    hint: "Every class of this teacher goes inside the selected slots.",
-    needsRulesSchema: false,
-  },
-];
 
 const slotEntrySchema = z.object({
   day: z.string(),
@@ -181,6 +153,8 @@ const facultySchema = z.object({
     "strict_whitelist",
     "open_until_declared",
   ]),
+  required_rooms_theory: z.array(z.string()).max(20),
+  required_rooms_lab: z.array(z.string()).max(20),
 });
 
 type FacultyFormValues = z.infer<typeof facultySchema>;
@@ -207,6 +181,8 @@ function toFormValues(fac: TimetableFacultyRecord | null): FacultyFormValues {
       preferred_slots_mode: "inherit",
       max_classes_per_day: "",
       pending_availability_mode: "inherit",
+      required_rooms_theory: [],
+      required_rooms_lab: [],
     };
   }
   return {
@@ -231,6 +207,8 @@ function toFormValues(fac: TimetableFacultyRecord | null): FacultyFormValues {
       ? String(fac.max_classes_per_day)
       : "",
     pending_availability_mode: fac.pending_availability_mode ?? "inherit",
+    required_rooms_theory: [...(fac.required_rooms_theory ?? [])],
+    required_rooms_lab: [...(fac.required_rooms_lab ?? [])],
   };
 }
 
@@ -290,6 +268,13 @@ export function ManageFacultyPage() {
   });
   const isExtendedLive = extendedLiveQuery.data ?? false;
   const rulesLive = useCommitteeRulesSchema(isDevPreview) ?? false;
+  const roomRulesLive = useRoomRulesSchema(isDevPreview) ?? false;
+  const roomsQuery = useQuery({
+    queryKey: ["admin-timetable-rooms", isDevPreview],
+    queryFn: () => fetchRooms(isDevPreview),
+    retry: false,
+  });
+  const activeRooms = (roomsQuery.data ?? []).filter((r) => r.is_active);
 
   // Slot pickers mark the configured Jummah period, not a fixed one.
   const settingsQuery = useQuery({
@@ -360,11 +345,20 @@ export function ManageFacultyPage() {
   const watchedPreferredSlotsMode = watch("preferred_slots_mode");
   const watchedPendingAvailabilityMode = watch("pending_availability_mode");
 
-  // Before the database update only "preferred" and "only these" exist.
-  const greenMode: FacultyPreferredSlotsMode =
-    !rulesLive && watchedPreferredSlotsMode !== "strict"
-      ? "soft"
-      : watchedPreferredSlotsMode;
+  const isGuest = isGuestTeacher({
+    employment_type: watchedEmploymentType,
+    is_sust_adjunct: watch("is_sust_adjunct"),
+  });
+  /** Classes never leave the preferred slots. Always so for a guest. */
+  const onlyTheseSlots = isGuest || watchedPreferredSlotsMode === "strict";
+  const semesterGuestRule =
+    settingsQuery.data?.guest_pending_availability_mode === "open_until_declared"
+      ? "open_until_declared"
+      : "strict_whitelist";
+  const waitsForSlots =
+    (watchedPendingAvailabilityMode === "inherit"
+      ? semesterGuestRule
+      : watchedPendingAvailabilityMode) === "strict_whitelist";
 
   const openInspector = (target: string | "new" | null) => {
     if (isDirty && target !== selectedId) {
@@ -442,6 +436,8 @@ export function ManageFacultyPage() {
         employment_type_confirmed: true,
         pending_availability_mode:
           values.pending_availability_mode as FacultyPendingAvailabilityMode,
+        required_rooms_theory: values.required_rooms_theory,
+        required_rooms_lab: values.required_rooms_lab,
       };
       if (selectedId === "new" || !selectedId) {
         return createFaculty(input, isDevPreview);
@@ -686,17 +682,24 @@ export function ManageFacultyPage() {
                 Guest
               </Badge>
             )}
-            {f.is_sust_adjunct && (
+            {f.is_sust_adjunct && f.employment_type !== "guest" && (
               <Badge tone="lab" mono>
-                SUST
+                Guest, SUST
               </Badge>
             )}
-            {f.preferred_slots_mode === "strict" &&
+            {(isGuestTeacher(f) || f.preferred_slots_mode === "strict") &&
               (f.preferred_slots?.length ?? 0) > 0 && (
                 <Badge tone="theory" mono>
-                  Strict {f.preferred_slots?.length}s
+                  Only {f.preferred_slots?.length} slots
                 </Badge>
               )}
+            {[...(f.required_rooms_theory ?? []), ...(f.required_rooms_lab ?? [])].length >
+              0 && (
+              <Badge tone="neutral" mono>
+                Only in{" "}
+                {[...(f.required_rooms_theory ?? []), ...(f.required_rooms_lab ?? [])].join(", ")}
+              </Badge>
+            )}
           </div>
           {f.designation && (
             <div className="truncate text-[11.5px] text-[var(--ink-muted)]">
@@ -1584,12 +1587,11 @@ export function ManageFacultyPage() {
                       >
                         <div>
                           <div className="font-medium text-[var(--ink-primary)]">
-                            SUST Adjunct Compactness{" "}
-                            <RuleBadge rule="FAC-06" />
+                            Guest teacher <RuleBadge rule="FAC-06" />
                           </div>
                           <div className="text-[11.5px] text-[var(--ink-muted)]">
-                            Applies only to traveling SUST adjuncts: prefer all daily classes
-                            either before or after the break, with at most 2-slot daily gaps.
+                            Comes from another university. Classes stay inside their own
+                            slots, close together on a day.
                           </div>
                         </div>
                         <Controller
@@ -1628,13 +1630,35 @@ export function ManageFacultyPage() {
 
                 {watchedEmploymentType === "guest" && (
                   <div className="space-y-2.5">
+                    <DaySlotMatrixPicker
+                      jummahPeriod={jummahPeriod}
+                      testId="faculty-guest-available-slots"
+                      label="Guest Declared Available Slots"
+                      ruleId="FAC-02"
+                      description="Select approved teaching slots once provided by the external department."
+                      disabledDays={watchedOffDays}
+                      value={watchedAvailableSlots}
+                      onChange={(next) =>
+                        setValue("available_slots", next, { shouldDirty: true })
+                      }
+                      tone="lab"
+                    />
+                  </div>
+                )}
+
+                {isGuest &&
+                  watchedAvailableSlots.length === 0 &&
+                  watchedPreferredSlots.length === 0 && (
                     <div className="flex flex-col gap-1.5 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                      <label
-                        htmlFor="faculty-pending-availability-mode"
-                        className="text-[12px] font-semibold text-[var(--ink-primary)]"
-                      >
-                        When Available Slots Are Empty (Pending External Schedule)
-                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label
+                          htmlFor="faculty-pending-availability-mode"
+                          className="text-[12px] font-semibold text-[var(--ink-primary)]"
+                        >
+                          Until their slots are entered
+                        </label>
+                        <RuleBadge rule="FAC-02" />
+                      </div>
                       <Controller
                         name="pending_availability_mode"
                         control={control}
@@ -1651,56 +1675,82 @@ export function ManageFacultyPage() {
                             className="h-[34px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-brand)]"
                           >
                             <option value="inherit">
-                              Inherit Global Default (Timetable Settings)
+                              {`Same as Settings (${
+                                semesterGuestRule === "strict_whitelist"
+                                  ? "Wait for their slots"
+                                  : "Treat them as free"
+                              })`}
                             </option>
-                            <option value="strict_whitelist">
-                              Strict Whitelist Only (Block If Empty)
-                            </option>
-                            <option value="open_until_declared">
-                              Open Until Declared (Allow Solve Before Slots Filled)
-                            </option>
+                            <option value="strict_whitelist">Wait for their slots</option>
+                            <option value="open_until_declared">Treat them as free</option>
                           </select>
                         )}
                       />
+                      <p
+                        role="status"
+                        className={cn(
+                          "text-[11.5px]",
+                          waitsForSlots
+                            ? "text-[var(--sem-conflict-ink)]"
+                            : "text-[var(--ink-muted)]",
+                        )}
+                      >
+                        {waitsForSlots
+                          ? "No routine can be made with their courses until slots are entered below."
+                          : "The routine is made as if every slot is open, with a warning that names them."}
+                      </p>
                     </div>
+                  )}
 
-                    <DaySlotMatrixPicker
-                      jummahPeriod={jummahPeriod}
-                      testId="faculty-guest-available-slots"
-                      label="Guest Declared Available Slots"
-                      ruleId="FAC-02"
-                      description="Select approved teaching slots once provided by the external department."
-                      disabledDays={watchedOffDays}
-                      value={watchedAvailableSlots}
-                      onChange={(next) =>
-                        setValue("available_slots", next, { shouldDirty: true })
-                      }
-                      tone="lab"
-                    />
-                    {watchedAvailableSlots.length === 0 &&
-                      (watchedPendingAvailabilityMode === "open_until_declared" ? (
-                        <div
-                          role="status"
-                          className="flex items-start gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] text-[var(--ink-secondary)]"
-                        >
-                          <Info size={15} className="mt-0.5 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
-                          <span>
-                            Open Until Declared: this external instructor can be scheduled on non-off, non-booked slots until their specific window is filled in.
-                          </span>
-                        </div>
-                      ) : (
-                        <div
-                          role="status"
-                          className="flex items-start gap-2 rounded-[var(--r-control)] border border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] px-3 py-2 text-[12px] text-[var(--sem-conflict-ink)]"
-                        >
-                          <WarningCircle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
-                          <span>
-                            Blocked (Strict Whitelist): Guest faculty with 0 available slots cannot be scheduled unless switched to Open Until Declared.
-                          </span>
-                        </div>
-                      ))}
+                <div className="space-y-3 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                      Requested rooms
+                      <RuleBadge rule="RM-11" />
+                    </div>
+                    <p className="text-[11.5px] text-[var(--ink-muted)]">
+                      {roomRulesLive
+                        ? "This teacher's classes are placed only in these rooms. Leave empty for normal rooms. The rooms stay open to others."
+                        : ROOM_RULES_LOCKED_REASON}
+                    </p>
                   </div>
-                )}
+                  {(
+                    [
+                      ["required_rooms_theory", "Theory classes only in", false],
+                      ["required_rooms_lab", "Lab classes only in", true],
+                    ] as const
+                  ).map(([name, label, lab]) => {
+                    const names = activeRooms.filter((r) => r.is_lab === lab).map((r) => r.name);
+                    return (
+                      <div key={name} className="flex flex-col gap-1.5">
+                        <label
+                          htmlFor={`faculty-${name}`}
+                          className="text-[12px] font-medium text-[var(--ink-primary)]"
+                        >
+                          {label}
+                        </label>
+                        <Controller
+                          name={name}
+                          control={control}
+                          render={({ field }) => (
+                            <ListPicker
+                              id={`faculty-${name}`}
+                              testId={`faculty-${name}`}
+                              value={field.value}
+                              options={names}
+                              knownOptions={roomsQuery.isSuccess ? names : undefined}
+                              disabled={!roomRulesLive || roomsQuery.isLoading}
+                              addLabel={
+                                roomsQuery.isError ? "Rooms could not be loaded" : "Add a room"
+                              }
+                              onChange={field.onChange}
+                            />
+                          )}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
 
                 {/* Universal Per-Faculty Booked, Preferred (Soft/Strict) & Avoided Slots (All Categories) */}
                 <div className="space-y-2">
@@ -1753,7 +1803,7 @@ export function ManageFacultyPage() {
                   >
                     <span className="flex flex-wrap items-center gap-2">
                       {`Preferred Teaching Slots (${watchedPreferredSlots.length}${
-                        watchedPreferredSlotsMode === "strict" ? " · Strict Only" : ""
+                        onlyTheseSlots ? " · Only These" : ""
                       })`}
                       <RuleBadge rule="FAC-05" />
                     </span>
@@ -1773,41 +1823,31 @@ export function ManageFacultyPage() {
                     watchedPreferredSlots.length > 0 ||
                     watchedPreferredSlotsMode === "strict") && (
                     <div className="space-y-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="flex flex-wrap items-center gap-2 text-[11.5px] font-semibold text-[var(--ink-primary)]">
-                          Preferred Slot Enforcement Mode
-                          <RuleBadge rule="FAC-05" />
-                        </span>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <label
+                            htmlFor="faculty-only-these-slots"
+                            className="text-[12px] font-semibold text-[var(--ink-primary)]"
+                          >
+                            Only these slots
+                          </label>
+                          <p className="text-[11.5px] text-[var(--ink-muted)]">
+                            {isGuest
+                              ? "Always on for a guest teacher."
+                              : "Never place this teacher outside these slots."}
+                          </p>
+                        </div>
                         <Controller
                           name="preferred_slots_mode"
                           control={control}
                           render={({ field }) => (
-                            <div
-                              role="group"
-                              aria-label="Preferred slot enforcement mode"
-                              className="inline-flex h-[30px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-surface)] p-0.5"
-                            >
-                              {GREEN_SLOT_MODES.filter(
-                                (opt) => rulesLive || !opt.needsRulesSchema,
-                              ).map((opt) => (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  title={opt.hint}
-                                  data-testid={`preferred-mode-${opt.id}`}
-                                  aria-pressed={greenMode === opt.id}
-                                  onClick={() => field.onChange(opt.id)}
-                                  className={cn(
-                                    "rounded-[4px] px-2 text-[11px] font-medium transition-colors",
-                                    greenMode === opt.id
-                                      ? "bg-[var(--bg-raised)] font-semibold text-[var(--ink-primary)]"
-                                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
-                                  )}
-                                >
-                                  {opt.label}
-                                </button>
-                              ))}
-                            </div>
+                            <Switch
+                              id="faculty-only-these-slots"
+                              data-testid="faculty-only-these-slots"
+                              checked={onlyTheseSlots}
+                              disabled={isGuest}
+                              onCheckedChange={(on) => field.onChange(on ? "strict" : "inherit")}
+                            />
                           )}
                         />
                       </div>
@@ -1815,22 +1855,19 @@ export function ManageFacultyPage() {
                       <DaySlotMatrixPicker
                         jummahPeriod={jummahPeriod}
                         testId="faculty-preferred-slots"
-                        label={
-                          greenMode === "strict"
-                            ? "Only these slots may be used"
-                            : "Green slots"
-                        }
+                        label="Preferred slots"
                         ruleId="FAC-05"
                         description={
-                          GREEN_SLOT_MODES.find((opt) => opt.id === greenMode)?.hint ??
-                          ""
+                          onlyTheseSlots
+                            ? "Classes go only in these slots."
+                            : "Classes go here first. Other slots are used only when these are full."
                         }
                         disabledDays={watchedOffDays}
                         value={watchedPreferredSlots}
                         onChange={(next) =>
                           setValue("preferred_slots", next, { shouldDirty: true })
                         }
-                        tone={watchedPreferredSlotsMode === "strict" ? "lab" : "brand"}
+                        tone={onlyTheseSlots ? "lab" : "brand"}
                       />
                     </div>
                   )}

@@ -1159,7 +1159,7 @@ def _is_lab_course(subject_code: str, subject_title: str) -> bool:
     return "sessional" in lower or "lab" in lower
 
 
-def _is_service_row(batch: str, section: str, explicit_service: bool | None) -> bool:
+def is_service_row(batch: str, section: str, explicit_service: bool | None) -> bool:
     if explicit_service is not None:
         return explicit_service
     if _OUR_OWN_TEXT_BATCH_RE.match(batch):
@@ -1211,11 +1211,15 @@ def _safe_room_key(
 def _detect_jummah_period(
     periods: list[dict[str, Any]],
     mode: str,
+    saved_period: int | None = None,
 ) -> int | None:
+    """`auto` is the slot saved in Settings; the clock is only used when Settings cannot say."""
     if mode == "off":
         return None
     if mode.startswith("p") and mode[1:].isdigit():
         return int(mode[1:])
+    if saved_period is not None:
+        return saved_period
     best_period: int | None = None
     best_overlap = 0
     for period in periods:
@@ -1441,6 +1445,7 @@ def _normalize_validation_policy(
         "clocks_match_settings": clocks_match_settings,
         "check_teacher_off_days": bool(raw.get("check_teacher_off_days", False)),
         "check_room_and_lab_rules": bool(raw.get("check_room_and_lab_rules", False)),
+        "check_committee_rules": bool(raw.get("check_committee_rules", True)),
     }
 
 
@@ -1454,6 +1459,7 @@ def _validate_rows(
     rooms_by_key: dict[str, dict[str, Any]],
     applied_policy: dict[str, Any],
     resolved_jummah_period: int | None,
+    saved_jummah_period: int | None,
     warnings: list[str],
 ) -> dict[str, Any]:
     cycle_warned = [False]
@@ -1520,6 +1526,8 @@ def _validate_rows(
     explicit_jummah_period: int | None = None
     if jummah_mode.startswith("p") and jummah_mode[1:].isdigit():
         explicit_jummah_period = int(jummah_mode[1:])
+    elif jummah_mode == "auto":
+        explicit_jummah_period = saved_jummah_period
 
     for row in all_rows:
         start = clock_to_minutes(row["time_start"])
@@ -1981,7 +1989,7 @@ def parse_rendered_workbook(
             if raw.semester is not None
             else _semester_for(raw.batch, max_batch, semester_map)
         )
-        is_service = _is_service_row(raw.batch, raw.section, raw.explicit_service)
+        is_service = is_service_row(raw.batch, raw.section, raw.explicit_service)
         period_idx = _infer_period_idx(raw.period, raw.time_start, period_slot_list)
         teachers_list = list(raw.teachers) if raw.teachers else ([t_code] if t_code else [])
 
@@ -2024,9 +2032,12 @@ def parse_rendered_workbook(
         has_settings_periods=bool(periods_cfg),
         config_jummah_off=cfg_maps.friday_jummah_explicit_off,
     )
+    # A sheet with other slot times than Settings cannot use the saved slot number.
+    saved_jummah_period = cfg_maps.friday_jummah_period if clocks_match_settings else None
     resolved_jummah_period = _detect_jummah_period(
         friday_periods or detected_periods,
         applied_policy["friday_jummah_mode"],
+        saved_jummah_period,
     )
 
     validation = _validate_rows(
@@ -2038,6 +2049,7 @@ def parse_rendered_workbook(
         rooms_by_key=cfg_maps.rooms_by_key,
         applied_policy=applied_policy,
         resolved_jummah_period=resolved_jummah_period,
+        saved_jummah_period=saved_jummah_period,
         warnings=warnings,
     )
 

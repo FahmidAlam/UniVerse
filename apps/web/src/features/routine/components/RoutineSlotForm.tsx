@@ -31,7 +31,12 @@ import {
   type TimetableSettingsRecord,
 } from "@/features/admin/services/settingsService";
 import { useAuth } from "@/features/auth/AuthProvider";
+import { fetchBaselineConfigAndBuild } from "@/features/routine/services/buildEngineConfig";
 import { detectRoutineClashes, teacherCodesOf } from "@/features/routine/services/routineService";
+import {
+  checkRoutineRules,
+  newRuleProblems,
+} from "@/features/routine/services/timetableEngineService";
 import {
   normalizeBatchLabel,
   resolveBoardRowIsService,
@@ -59,6 +64,8 @@ interface RoutineSlotFormProps {
   submitLabel: string;
   onSubmit: (input: RoutineWriteInput) => Promise<void>;
   onCancel: () => void;
+  /** The Committee Rules this change newly breaks. */
+  checkRules: (input: RoutineWriteInput) => Promise<string[]>;
 }
 
 const CONTROL =
@@ -104,6 +111,7 @@ function RoutineSlotFields({
   submitLabel,
   onSubmit,
   onCancel,
+  checkRules,
 }: RoutineSlotFormProps) {
   const sectionsByBatch = useMemo(
     () => activeSectionsByBatch(choices.sections),
@@ -138,6 +146,13 @@ function RoutineSlotFields({
   const [room, setRoom] = useState(initialValue?.room ?? "");
   const [isActive, setIsActive] = useState(initialValue?.is_active ?? true);
   const [formError, setFormError] = useState<string | null>(null);
+  const [isChecking, setIsChecking] = useState(false);
+  /** What the rule check said about one exact version of this class. */
+  const [checked, setChecked] = useState<{
+    key: string;
+    problems: string[];
+    failed: string | null;
+  } | null>(null);
 
   const isOther = batch === OTHER;
   const batchLabel = isOther ? otherDept.trim().toUpperCase() : batch;
@@ -207,6 +222,14 @@ function RoutineSlotFields({
     [batchLabel, day, existingRows, ignoreId, room, sectionKey, teacher, timeEnd, timeStart],
   );
 
+  const versionKey = [
+    day, timeStart, timeEnd, courseCode, batchLabel, sectionKey, teacher, room,
+  ].join("|");
+  const warned =
+    checked?.key === versionKey && (checked.failed !== null || checked.problems.length > 0)
+      ? checked
+      : null;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const missing = [
@@ -226,8 +249,7 @@ function RoutineSlotFields({
     setFormError(null);
     const first = choices.faculty.find((f) => f.acronym === teacherCodes[0]);
     const sameTeacher = teacher === savedTeachers.join("/");
-    try {
-      await onSubmit({
+    const input: RoutineWriteInput = {
         day,
         time_start: timeStart,
         time_end: timeEnd,
@@ -244,7 +266,24 @@ function RoutineSlotFields({
         is_active: isActive,
         is_service: resolveBoardRowIsService(batchLabel, sectionKey, isOther ? true : undefined),
         routine_version_id: initialValue?.routine_version_id,
-      });
+    };
+    if (isActive && checked?.key !== versionKey) {
+      setIsChecking(true);
+      let found = { key: versionKey, problems: [] as string[], failed: null as string | null };
+      try {
+        found = { ...found, problems: await checkRules(input) };
+      } catch (err) {
+        found = {
+          ...found,
+          failed: err instanceof Error ? err.message : "The routine engine did not answer.",
+        };
+      }
+      setIsChecking(false);
+      setChecked(found);
+      if (found.failed || found.problems.length > 0) return;
+    }
+    try {
+      await onSubmit(input);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "The class could not be saved.");
     }
@@ -461,6 +500,26 @@ function RoutineSlotFields({
         </div>
       )}
 
+      {warned && (
+        <div
+          role="alert"
+          data-testid="routine-slot-rule-warning"
+          className="space-y-1.5 rounded-[var(--r-control)] border border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] p-3 text-[12px] leading-[1.45] text-[var(--sem-joint-ink)]"
+        >
+          <p className="font-semibold">
+            {warned.failed
+              ? "The Committee Rules could not be checked"
+              : "This change breaks the Committee Rules"}
+          </p>
+          {warned.failed && <p>{warned.failed}</p>}
+          <ul className="max-h-40 space-y-1 overflow-y-auto">
+            {warned.problems.map((problem) => (
+              <li key={problem}>{problem}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {formError && (
         <div
           role="alert"
@@ -478,9 +537,15 @@ function RoutineSlotFields({
           type="submit"
           variant="primary"
           size="sm"
-          disabled={isSubmitting || isFridayJummahBlocked}
+          disabled={isSubmitting || isChecking || isFridayJummahBlocked}
         >
-          {isSubmitting ? "Saving…" : submitLabel}
+          {isChecking
+            ? "Checking rules…"
+            : isSubmitting
+              ? "Saving…"
+              : warned
+                ? "Save Anyway"
+                : submitLabel}
         </Button>
       </div>
     </form>
@@ -488,7 +553,7 @@ function RoutineSlotFields({
 }
 
 /** Loads the lists, then shows the form. */
-export function RoutineSlotForm(props: Omit<RoutineSlotFormProps, "choices">) {
+export function RoutineSlotForm(props: Omit<RoutineSlotFormProps, "choices" | "checkRules">) {
   const { isDevPreview } = useAuth();
   const choices = useQuery({
     queryKey: ["routine-slot-choices", isDevPreview],
@@ -524,5 +589,17 @@ export function RoutineSlotForm(props: Omit<RoutineSlotFormProps, "choices">) {
   if (!choices.data) {
     return <p className="text-[12.5px] text-[var(--ink-muted)]">Loading courses and sections…</p>;
   }
-  return <RoutineSlotFields {...props} choices={choices.data} />;
+  const checkRules = async (input: RoutineWriteInput): Promise<string[]> => {
+    // The preview has no engine to ask.
+    if (isDevPreview) return [];
+    const { config } = await fetchBaselineConfigAndBuild(false);
+    const others = props.existingRows.filter((r) => !props.ignoreId || r.id !== props.ignoreId);
+    const changed = { ...props.initialValue, ...input, id: props.ignoreId ?? "new" } as RoutineRow;
+    const [before, after] = await Promise.all([
+      checkRoutineRules(props.existingRows, config),
+      checkRoutineRules([...others, changed], config),
+    ]);
+    return newRuleProblems(before, after);
+  };
+  return <RoutineSlotFields {...props} choices={choices.data} checkRules={checkRules} />;
 }

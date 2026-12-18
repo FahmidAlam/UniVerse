@@ -118,6 +118,8 @@ export interface EngineConfigPayload {
     booked_slots?: EngineSlotWindow[];
     unavailable_days?: string[];
     calendar_pool?: "all" | "bi_semester" | "tri_semester";
+    excluded_batches_theory?: string[];
+    excluded_batches_lab?: string[];
   }>;
   teachers: Array<{
     acronym: string;
@@ -131,10 +133,12 @@ export interface EngineConfigPayload {
     available_slots?: EngineSlotWindow[];
     preferred_slots?: EngineSlotWindow[];
     avoided_slots?: EngineSlotWindow[];
-    preferred_slots_mode?: "inherit" | "soft" | "strict" | "strict_days";
+    preferred_slots_mode?: "inherit" | "strict";
     pending_availability_mode?: "inherit" | "strict_whitelist" | "open_until_declared";
     max_classes_per_day?: number;
     employment_type_confirmed?: boolean;
+    required_rooms_theory?: string[];
+    required_rooms_lab?: string[];
   }>;
   days?: string[];
   room_aliases?: Record<string, string>;
@@ -147,6 +151,7 @@ export interface EngineConfigPayload {
     student_count: number | null;
     avoid_days?: string[];
     avoid_day_rank?: number | null;
+    required_off_days?: string[];
   }>;
   courses?: Array<{
     code: string;
@@ -218,7 +223,9 @@ export type SolverOutcomeStatus =
   | "INFEASIBLE"
   | "TIME_LIMIT_EXHAUSTED"
   | "UNKNOWN"
-  | "INPUT_ERROR";
+  | "INPUT_ERROR"
+  /** The finished routine broke a hard rule, so no file was made. */
+  | "RULE_CHECK_FAILED";
 
 export type ConflictEntityType =
   | "faculty"
@@ -300,6 +307,16 @@ export interface SolverSoftMetrics {
     in_band: boolean;
   }>;
   r3_single_slot_holes?: number;
+  /** Preferences given up because the routine was proven impossible with them, or time ran out. */
+  released_preferences?: Array<{ preference: string; count: number; proven: boolean }>;
+  preferred_slot_overflow?: Array<{
+    teacher: string;
+    classes_outside: number;
+    must_overflow: number;
+    slots: string[];
+  }>;
+  /** Teachers whose own week makes the fewest-classes rule impossible. */
+  short_teaching_days_allowed?: Array<{ teacher: string; days: string[]; min_required: number }>;
   section_max_internal_gap?: {
     max_observed: number;
     cap: number;
@@ -535,6 +552,8 @@ export interface UploadValidationPolicy {
   check_settings_blocked_periods: boolean;
   check_teacher_off_days: boolean;
   check_room_and_lab_rules: boolean;
+  /** Judge the file by every saved Committee Rule, like a generated routine. */
+  check_committee_rules: boolean;
 }
 
 export interface ParsedRenderedWorkbookResponse {

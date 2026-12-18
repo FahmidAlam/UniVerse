@@ -7,7 +7,6 @@ import {
   PencilSimple,
   Plus,
   Trash,
-  X,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
@@ -33,6 +32,7 @@ import {
   type BulkActionItem,
   type DataLedgerColumn,
 } from "@/components/ui/DataLedgerTable";
+import { ListPicker } from "@/components/ui/ListPicker";
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
@@ -1261,54 +1261,15 @@ export function ManageCoursesPage() {
                   name="fixed_rooms"
                   control={control}
                   render={({ field }) => (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {field.value.map((room) => (
-                        <span
-                          key={room}
-                          className="font-mono-tabular inline-flex h-[30px] items-center gap-1.5 rounded-[5px] border border-[var(--border-control)] bg-[var(--bg-elevated)] pl-2.5 pr-1 text-[12px]"
-                        >
-                          {room}
-                          {roomsQuery.isSuccess && !activeRoomNames.includes(room) && (
-                            <span className="text-[var(--sem-conflict-ink)]">
-                              not active
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={`Remove ${room}`}
-                            disabled={!rulesLive}
-                            onClick={() =>
-                              field.onChange(field.value.filter((r) => r !== room))
-                            }
-                            className="flex h-5 w-5 items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--sem-conflict-ink)]"
-                          >
-                            <X size={11} aria-hidden="true" />
-                          </button>
-                        </span>
-                      ))}
-                      <select
-                        id="course-fixed-room"
-                        value=""
-                        disabled={!rulesLive || roomsQuery.isLoading}
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            field.onChange([...field.value, e.target.value]);
-                          }
-                        }}
-                        className="font-mono-tabular h-[34px] rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] focus:border-[var(--accent-brand)] disabled:opacity-60"
-                      >
-                        <option value="">
-                          {roomsQuery.isError ? "Rooms could not be loaded" : "Add a room"}
-                        </option>
-                        {activeRoomNames
-                          .filter((name) => !field.value.includes(name))
-                          .map((name) => (
-                            <option key={name} value={name}>
-                              {name}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
+                    <ListPicker
+                      id="course-fixed-room"
+                      value={field.value}
+                      options={activeRoomNames}
+                      knownOptions={roomsQuery.isSuccess ? activeRoomNames : undefined}
+                      disabled={!rulesLive || roomsQuery.isLoading}
+                      addLabel={roomsQuery.isError ? "Rooms could not be loaded" : "Add a room"}
+                      onChange={field.onChange}
+                    />
                   )}
                 />
               </div>

@@ -8,14 +8,6 @@ import {
 } from "@/features/scheduling/services/committeeRulePolicy";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
-export interface AdjunctDayBandsConfig {
-  two_courses_max_days: number;
-  three_courses_min_days: number;
-  three_courses_max_days: number;
-  four_plus_courses_min_days: number;
-  four_plus_courses_max_days: number;
-}
-
 export interface PolicySnapshotPayload
   extends CommitteeRulePolicy,
     DailyLoadPolicy {
@@ -25,11 +17,8 @@ export interface PolicySnapshotPayload
   faculty_preference_weight: number;
   sust_adjunct_single_half_day: boolean;
   sust_adjunct_max_gap: number;
-  low_credit_cse_theory_consecutive: boolean;
   three_credit_theory_spread: boolean;
-  guest_pending_availability_mode?: "strict_whitelist" | "open_until_declared";
   consecutive_theory_course_codes?: string[];
-  adjunct_day_bands: AdjunctDayBandsConfig;
   [key: string]: unknown;
 }
 
@@ -47,6 +36,8 @@ export interface PolicySnapshotRecord {
   allow_sessional_across_break: boolean;
   physics_lab_course_codes: string[];
   policy_payload: PolicySnapshotPayload;
+  /** Rules this saved version has no value for, so the built-in one is shown and used. */
+  unsaved_rules: string[];
   policy_hash: string;
   created_by: string | null;
   created_at: string;
@@ -76,21 +67,26 @@ export const DEFAULT_POLICY_SNAPSHOT_FORM: SavePolicySnapshotInput = {
     faculty_preference_weight: 85,
     sust_adjunct_single_half_day: true,
     sust_adjunct_max_gap: 2,
-    low_credit_cse_theory_consecutive: true,
     three_credit_theory_spread: true,
-    guest_pending_availability_mode: "strict_whitelist",
     consecutive_theory_course_codes: [],
-    adjunct_day_bands: {
-      two_courses_max_days: 2,
-      three_courses_min_days: 3,
-      three_courses_max_days: 4,
-      four_plus_courses_min_days: 4,
-      four_plus_courses_max_days: 5,
-    },
     ...DAILY_LOAD_DEFAULTS,
     ...COMMITTEE_RULE_DEFAULTS,
   },
 };
+
+/** Settings that older versions saved here. They now live in one place elsewhere. */
+export const RETIRED_POLICY_KEYS = [
+  "adjunct_day_bands",
+  "strict_adjunct_day_bands",
+  "low_credit_cse_theory_consecutive",
+  "guest_pending_availability_mode",
+] as const;
+
+function withoutRetiredKeys(raw: Record<string, unknown>): Record<string, unknown> {
+  const kept = { ...raw };
+  for (const key of RETIRED_POLICY_KEYS) delete kept[key];
+  return kept;
+}
 
 function normalizePolicySnapshotRow(
   raw: Record<string, unknown>,
@@ -108,11 +104,6 @@ function normalizePolicySnapshotRow(
       ? (raw.policy_payload as Record<string, unknown>)
       : {};
   const defaults = DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload;
-  const rawBands =
-    rawPayload.adjunct_day_bands &&
-    typeof rawPayload.adjunct_day_bands === "object"
-      ? (rawPayload.adjunct_day_bands as Record<string, unknown>)
-      : {};
 
   return {
     id: String(raw.id),
@@ -138,7 +129,7 @@ function normalizePolicySnapshotRow(
       ? raw.physics_lab_course_codes.map((c) => String(c).toUpperCase())
       : [],
     policy_payload: {
-      ...rawPayload,
+      ...withoutRetiredKeys(rawPayload),
       allow_online_slot: Boolean(
         rawPayload.allow_online_slot ?? defaults.allow_online_slot,
       ),
@@ -158,18 +149,10 @@ function normalizePolicySnapshotRow(
       sust_adjunct_max_gap: Number(
         rawPayload.sust_adjunct_max_gap ?? defaults.sust_adjunct_max_gap,
       ),
-      low_credit_cse_theory_consecutive: Boolean(
-        rawPayload.low_credit_cse_theory_consecutive ??
-          defaults.low_credit_cse_theory_consecutive,
-      ),
       three_credit_theory_spread: Boolean(
         rawPayload.three_credit_theory_spread ??
           defaults.three_credit_theory_spread,
       ),
-      guest_pending_availability_mode:
-        rawPayload.guest_pending_availability_mode === "open_until_declared"
-          ? "open_until_declared"
-          : "strict_whitelist",
       consecutive_theory_course_codes: Array.isArray(
         rawPayload.consecutive_theory_course_codes,
       )
@@ -177,31 +160,12 @@ function normalizePolicySnapshotRow(
             String(c).toUpperCase(),
           )
         : [],
-      adjunct_day_bands: {
-        two_courses_max_days: Number(
-          rawBands.two_courses_max_days ??
-            defaults.adjunct_day_bands.two_courses_max_days,
-        ),
-        three_courses_min_days: Number(
-          rawBands.three_courses_min_days ??
-            defaults.adjunct_day_bands.three_courses_min_days,
-        ),
-        three_courses_max_days: Number(
-          rawBands.three_courses_max_days ??
-            defaults.adjunct_day_bands.three_courses_max_days,
-        ),
-        four_plus_courses_min_days: Number(
-          rawBands.four_plus_courses_min_days ??
-            defaults.adjunct_day_bands.four_plus_courses_min_days,
-        ),
-        four_plus_courses_max_days: Number(
-          rawBands.four_plus_courses_max_days ??
-            defaults.adjunct_day_bands.four_plus_courses_max_days,
-        ),
-      },
       ...readDailyLoad(rawPayload),
       ...readCommitteeRules(rawPayload),
     },
+    unsaved_rules: Object.keys({ ...COMMITTEE_RULE_DEFAULTS, ...DAILY_LOAD_DEFAULTS }).filter(
+      (key) => !(key in rawPayload),
+    ),
     policy_hash: String(raw.policy_hash ?? ""),
     created_by: raw.created_by ? String(raw.created_by) : null,
     created_at: String(raw.created_at ?? new Date().toISOString()),

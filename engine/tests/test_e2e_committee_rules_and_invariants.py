@@ -76,7 +76,7 @@ def _minimal_synthetic_config() -> dict:
                     "employment_type": "permanent",
                 },
             ],
-            "strict_adjunct_day_bands": True,
+            "guest_pending_availability_mode": "open_until_declared",
             "policy_snapshot": {
                 "default_section_weekend": ["Friday", "Saturday"],
                 "physics_lab_course_codes": ["PHY-1272"],

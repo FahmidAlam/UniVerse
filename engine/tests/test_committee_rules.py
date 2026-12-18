@@ -57,9 +57,21 @@ def test_every_rule_holds_at_once(seed):
     assert "Sunday" not in week(rows, teacher_code="PB") or min(week(rows, teacher_code="PB")["Sunday"]) > 2
     assert max(len(ps) for ps in week(rows, teacher_code="PC").values()) <= 3
 
-    # Green slots bind only on the days that have them.
-    pd = week(rows, teacher_code="PD")
-    assert set(pd.get("Monday", [])) <= {1, 2} and set(pd.get("Tuesday", [])) <= {1, 2, 3}
+    # Five preferred slots for six classes: the slots are full and only one class goes elsewhere.
+    (overflow,) = result["soft_metrics"]["preferred_slot_overflow"]
+    assert overflow["teacher"] == "PD" and overflow["classes_outside"] == overflow["must_overflow"]
+
+    # Nobody comes in for a single class, and no section waits through two empty slots.
+    # PF has a double class and two classes that must be on separate days, so one short day cannot be avoided.
+    (exempt,) = result["soft_metrics"]["short_teaching_days_allowed"]
+    assert exempt["teacher"] == "PF" and len(exempt["days"]) == 1
+    for teacher in {r["teacher_code"] for r in rows} - {"PF"}:
+        assert all(len(ps) >= 2 for ps in week(rows, teacher_code=teacher).values())
+    for batch, section in (("81", "A"), ("81", "B"), ("80", "A"), ("62", "A")):
+        for day, ps in week(rows, batch=batch, section=section).items():
+            assert ps[-1] - ps[0] + 1 - len(ps) <= 1
+            assert ps != [6, 7] or day == "Friday"
+            assert day != "Friday" or ps[-1] < 4 or ps[0] > 4
 
     # Adjuncts: two courses on two days at most; two classes back to back before or after the break.
     assert len(week(rows, teacher_code="ADA")) <= 2
@@ -162,12 +174,29 @@ def test_six_friday_classes_are_caught(base):
     assert violations(rows)["friday_layout_violations"] == 1
 
 
-def test_friday_after_the_break_is_caught(base):
-    rows = copy.deepcopy(term.all_rows(base))
-    friday = [r for r in rows if (r["batch"], r["section"]) == ("81", "A")][:2]
-    for r, p in zip(friday, (5, 6)):
+@pytest.mark.parametrize(
+    ("jummah", "periods", "split"),
+    [
+        (4, (5, 6), False),  # all after Jummah is fine, for two classes too
+        (4, (5, 6, 7), False),
+        (4, (1, 2, 3), False),
+        (4, (3, 5), True),
+        (5, (3, 4, 6), True),
+        (5, (3, 4), False),
+        (3, (2, 4), True),
+        (3, (4, 5), False),  # on both sides of the midday break, on one side of Jummah
+        (6, (3, 4, 5), False),
+        (None, (3, 5), False),
+    ],
+)
+def test_friday_classes_stay_on_one_side_of_the_saved_jummah_slot(base, jummah, periods, split):
+    rows = [r for r in copy.deepcopy(term.all_rows(base)) if r["day"] != "Friday"]
+    friday = [r for r in rows if (r["batch"], r["section"]) == ("81", "A")][: len(periods)]
+    for r, p in zip(friday, periods):
         r.update(day="Friday", period=p)
-    assert violations(rows)["friday_layout_violations"] == 1
+    config = term.raw_config(settings={"friday_jummah_period": jummah})
+    found = term.judge(rows, config)["policy_violations"]
+    assert found.get("friday_layout_violations", 0) == int(split)
 
 
 # ── Each setting changes the routine ────────────────────────────────────────
@@ -182,7 +211,9 @@ def test_a_rule_that_is_off_is_not_enforced(base):
 
 def test_days_to_avoid_follow_the_setting():
     sections = [{**s, "avoid_days": ["Sunday", "Monday"]} for s in term.raw_config()["sections"]]
-    rows = term.all_rows(solved(term.raw_config(sections=sections)))
+    # Preferred slots are a must and a day to avoid is a wish, so keep the two apart here.
+    config = term.edit_faculty(term.raw_config(sections=sections), "PD", preferred_slots=[])
+    rows = term.all_rows(solved(config))
     busy = {r["day"] for r in rows if r["batch"] in ("81", "80", "62")}
     assert not busy & {"Sunday", "Monday"}
 
@@ -521,12 +552,13 @@ def test_a_joint_lab_larger_than_every_lab_is_placed_and_reported():
 # ── Friday: 4 classes at most, 5 only when nothing else works, 6 never ──────
 
 
-def friday_only(classes: int) -> dict:
+def friday_only(classes: int, jummah: int = 6) -> dict:
     rows = [make_row("81", "A", f"CSE-11{n}1", credit=2.0, teacher=f"F{n}") for n in range(classes)]
     config = term.raw_config(
         days=["Friday"],
         faculty=[{"acronym": f"F{n}", "employment_type": "permanent"} for n in range(classes)],
         sections=[{"batch": "81", "section": "A", "calendar_system": "bi_semester"}],
+        settings={"friday_jummah_period": jummah},
     )
     return term.solve(config, term.build_workbook(rows), limit=20.0)
 
@@ -543,3 +575,9 @@ def test_six_friday_classes_stop_with_the_reason():
     assert result["proven_infeasible"] is True
     (reason,) = [c for c in result["conflicts"] if c["code"] == "friday_class_limit"]
     assert "81-A has 6 classes" in reason["message"] and "at most 5 on a Friday" in reason["message"]
+
+
+def test_a_friday_holds_only_what_fits_on_one_side_of_jummah():
+    result = friday_only(4, jummah=4)
+    (reason,) = [c for c in result["conflicts"] if c["code"] == "friday_class_limit"]
+    assert "at most 3 on a Friday" in reason["message"]

@@ -34,7 +34,11 @@ import { ClassesPerWeekCard } from "@/features/admin/components/ClassesPerWeekCa
 import { MinutesInput, SlotTimesQuickSetup } from "@/features/admin/components/SlotTimesEditor";
 import { fetchRoutines } from "@/features/routine/services/routineService";
 import { ClockTime } from "@/core/utils/clockTime";
-import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
+import {
+  ACADEMIC_WEEK_DAYS,
+  fetchFaculty,
+  isGuestTeacher,
+} from "@/features/admin/services/facultyService";
 import {
   changeSlotTimes,
   fetchTimetableSettings,
@@ -49,7 +53,6 @@ import {
   suggestFridayJummahPeriod,
   syncFridayJummahBlock,
   WEIGHT_PRESETS,
-  type PeriodDefinition,
   type SolverWeights,
   type TimetableSettingsRecord,
 } from "@/features/admin/services/settingsService";
@@ -138,6 +141,20 @@ export function TimetableSettingsPage() {
     queryFn: () => fetchTimetableSettings(isDevPreview),
     retry: false,
   });
+  const facultyQuery = useQuery({
+    queryKey: ["admin-timetable-faculty", isDevPreview],
+    queryFn: () => fetchFaculty(isDevPreview),
+    retry: false,
+  });
+  const guests = useMemo(() => {
+    if (!facultyQuery.data) return null;
+    const all = facultyQuery.data.filter((f) => f.is_active && isGuestTeacher(f));
+    return {
+      all: all.length,
+      waiting: all.filter((f) => !f.available_slots?.length && !f.preferred_slots?.length)
+        .length,
+    };
+  }, [facultyQuery.data]);
 
   useEffect(() => {
     if (savedSettings) {
@@ -283,38 +300,6 @@ export function TimetableSettingsPage() {
     });
   };
 
-  const withPeriodsAndJummahSync = (
-    prev: TimetableSettingsRecord,
-    nextPeriods: PeriodDefinition[],
-    notifyOnSync = false,
-  ): TimetableSettingsRecord => {
-    const currentJummah = resolveEffectiveFridayJummahPeriod(prev);
-    const recommended = suggestFridayJummahPeriod(nextPeriods);
-    if (
-      currentJummah !== null &&
-      recommended !== null &&
-      recommended !== currentJummah
-    ) {
-      if (notifyOnSync) {
-        toast.message(
-          `Updated Friday Jummah break to Period ${recommended} to match the prayer window`,
-        );
-      }
-      return {
-        ...prev,
-        periods: nextPeriods,
-        friday_jummah_period: recommended,
-        friday_no_p4: recommended === 4,
-        blocked_periods: syncFridayJummahBlock(
-          recommended,
-          prev.blocked_periods,
-          currentJummah,
-        ),
-      };
-    }
-    return { ...prev, periods: nextPeriods };
-  };
-
   const updatePeriodTime = (
     idx: number,
     field: "start" | "end",
@@ -330,7 +315,7 @@ export function TimetableSettingsPage() {
           label: `${updated.start}-${updated.end}`,
         };
       });
-      return withPeriodsAndJummahSync(prev, nextPeriods, false);
+      return { ...prev, periods: nextPeriods };
     });
   };
 
@@ -347,7 +332,7 @@ export function TimetableSettingsPage() {
             : (REGULAR_PERIOD_COLS[i] ?? "K")),
       }));
       toast.message("Normalized 24-hour teaching sequence");
-      return withPeriodsAndJummahSync(prev, repaired, false);
+      return { ...prev, periods: repaired };
     });
   };
 
@@ -639,7 +624,7 @@ export function TimetableSettingsPage() {
                   periods={draft.periods}
                   onFill={(periods) =>
                     setDraft((prev) =>
-                      prev ? withPeriodsAndJummahSync(prev, periods, true) : prev,
+                      prev ? { ...prev, periods } : prev,
                     )
                   }
                 />
@@ -797,10 +782,7 @@ export function TimetableSettingsPage() {
                                 onChange={(minutes) =>
                                   setDraft((prev) =>
                                     prev
-                                      ? withPeriodsAndJummahSync(
-                                          prev,
-                                          withSlotLength(prev.periods, period.idx, minutes),
-                                        )
+                                      ? { ...prev, periods: withSlotLength(prev.periods, period.idx, minutes) }
                                       : prev,
                                   )
                                 }
@@ -820,10 +802,7 @@ export function TimetableSettingsPage() {
                                   onChange={(minutes) =>
                                     setDraft((prev) =>
                                       prev
-                                        ? withPeriodsAndJummahSync(
-                                            prev,
-                                            withGapAfter(prev.periods, period.idx, minutes),
-                                          )
+                                        ? { ...prev, periods: withGapAfter(prev.periods, period.idx, minutes) }
                                         : prev,
                                     )
                                   }
@@ -953,10 +932,20 @@ export function TimetableSettingsPage() {
                       <RuleBadge rule="CAL-03" />
                     </div>
                     <div className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                      Reserves the Friday prayer slot in the blocked matrix. Summer
-                      75-min terms usually use Period 4; Winter/Fall 60-min terms
-                      use Period 5.
+                      No class uses this slot. A section&apos;s Friday classes are all
+                      before it or all after it. It changes only when you change it here.
                     </div>
+                    {recommendedJummahPeriod !== null &&
+                      effectiveJummahPeriod !== null &&
+                      recommendedJummahPeriod !== effectiveJummahPeriod && (
+                        <p
+                          role="status"
+                          data-testid="jummah-suggestion"
+                          className="mt-1 text-[12px] text-[var(--sem-joint-ink)]"
+                        >
+                          {`With these slot times, period ${recommendedJummahPeriod} covers the usual prayer time better.`}
+                        </p>
+                      )}
                   </div>
                   <select
                     id="friday-jummah-period-select"
@@ -1260,50 +1249,39 @@ export function TimetableSettingsPage() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                        Pending External / Guest Faculty Availability
+                        Guest Teachers Without Slots
                       </h2>
                       <RuleBadge rule="FAC-02" />
                     </div>
                     <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                      Controls how Guest / External Dept faculty rows with 0
-                      declared slots yet (&ldquo;To be filled in later&rdquo;)
-                      are treated during preflight and solving. Declared
-                      whitelists are always strictly enforced.
+                      What happens when a guest teacher has courses but nobody has
+                      entered when they can come.{" "}
+                      {guests && (
+                        <span data-testid="guest-affected-count">
+                          {`${guests.all} ${guests.all === 1 ? "guest" : "guests"}, ${guests.waiting} without slots.`}
+                        </span>
+                      )}
                     </p>
                   </div>
-                  <Badge
-                    tone={
-                      draft.guest_pending_availability_mode ===
-                      "open_until_declared"
-                        ? "joint"
-                        : "neutral"
-                    }
-                    data-testid="guest-pending-availability-badge"
-                  >
-                    {draft.guest_pending_availability_mode ===
-                    "open_until_declared"
-                      ? "Open Until Declared"
-                      : "Strict Whitelist Only"}
-                  </Badge>
                 </div>
 
                 <div
                   role="group"
-                  aria-label="Pending External / Guest Faculty Availability"
+                  aria-label="Guest teachers without slots"
                   className="grid gap-3 md:grid-cols-2"
                 >
                   {[
                     {
                       value: "strict_whitelist" as const,
                       testId: "guest-pending-strict-btn",
-                      title: "Strict Whitelist Only (Default)",
-                      desc: "Guest faculty with 0 declared slots are treated as having zero availability and blocked before solving.",
+                      title: "Wait for their slots",
+                      desc: "Generation stops and names the teacher.",
                     },
                     {
                       value: "open_until_declared" as const,
                       testId: "guest-pending-open-btn",
-                      title: "Open Until Declared",
-                      desc: "Allows pending external faculty rows (with empty slots) to solve without false infeasibility until their slots are entered.",
+                      title: "Treat them as free",
+                      desc: "The routine is made as if every slot is open, with a warning that names the teacher.",
                     },
                   ].map((opt) => {
                     const selected =

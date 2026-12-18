@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import gc
 import itertools
+import math
 import random
 import time
 from collections import defaultdict
@@ -38,16 +39,21 @@ from ortools.sat.python import cp_model
 import committee_problem as cpm
 import policy_constraints as pc
 from committee_problem import FREE, PAIR, TWO_PLUS_ONE, Item, Problem
+from teacher_week import teacher_need
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 
 #: Step limits on one full-speed core. `_Clock` stretches them on slower hosts.
 PLAN_STEP_S = 25.0
+#: Share of the time limit for keeping more preferences in a new plan.
+PLAN_SHARE = 0.2
 DAY_STEP_S = 6.0
+#: A day that is not placed quickly gets a fresh start instead of a longer search.
+DAY_STARTS = 2
 MEND_STEP_S = 10.0
 JOINT_STEP_S = 60.0
 IMPROVE_STEP_S = 6.0
-POLISH_STEP_S = 8.0
+POLISH_STEP_S = 20.0
 #: Attempts before a preference is loosened, a plan is replaced, or improving stops.
 PLANS_PER_LEVEL = 4
 MENDS_PER_PLAN = 30
@@ -69,6 +75,7 @@ W_LATE = 1
 W_DAILY_OVER = 150
 W_PAIR_MISSED = 300
 W_EXTRA_TEACHING_DAY = 40
+W_SCATTERED_DAYS_OFF = 60
 W_OVER_DAY_TARGET = 300
 W_AVOIDED_DAY = 500
 W_FRIDAY_CROWDED = 4000
@@ -111,7 +118,8 @@ class _Plan:
 
     daytime: dict[tuple[int, int], int]
     online: dict[tuple[int, int], int]
-    teachers: dict[int, str] = field(default_factory=dict)
+    #: Classes of a teacher inside their preferred slots, per day (FAC-05).
+    inside: dict[tuple[str, int], int] = field(default_factory=dict)
 
     def on_day(self, index: int, di: int) -> tuple[int, int]:
         return self.daytime.get((index, di), 0), self.online.get((index, di), 0)
@@ -150,7 +158,9 @@ def _levels(problem: Problem) -> list[_Level]:
     return out
 
 
-def _configure(solver: cp_model.CpSolver, limit_s: float, seed: int, runtime: dict[str, int]) -> None:
+def _configure(
+    solver: cp_model.CpSolver, limit_s: float, seed: int, runtime: dict[str, int], *, improve_only: bool = False
+) -> None:
     params = solver.parameters
     params.max_time_in_seconds = max(0.05, float(limit_s))
     params.random_seed = seed % (2**31 - 1)
@@ -161,6 +171,9 @@ def _configure(solver: cp_model.CpSolver, limit_s: float, seed: int, runtime: di
     if runtime["num_search_workers"] == 1:
         # One thread rotates through the whole portfolio instead of betting on one strategy.
         params.interleave_search = True
+    if improve_only:
+        # Find any plan, then repair it piece by piece. Much faster, but it seldom proves anything.
+        params.use_lns_only = True
 
 
 def room_classes(problem: Problem, di: int, *, exact_rooms: bool = False) -> list[_RoomClass]:
@@ -254,27 +267,29 @@ class _DayShapes:
 
     def layouts(self, rule: cpm.SectionRule, di: int) -> dict[int, list[int]]:
         """Allowed sets of busy slots for a section, grouped by number of classes."""
-        friday = self.problem.friday == di and not rule.single_course
+        friday = self.problem.friday == di
+        closing = self.problem.closing_pair_on(di)
         grid = tuple(self.problem.topology.day_grid_pidx[di])
-        key = (grid, rule.max_gap, rule.hard_max, friday)
+        key = (grid, rule.max_gap, rule.max_total_gap, rule.hard_max, friday, closing, rule.single_course)
         if key in self._masks:
             return self._masks[key]
-        topo = self.problem.topology
-        before, after = topo.pre_break_pidx.get(di, []), topo.post_break_pidx.get(di, [])
+        sides = [set(side) for side in self.problem.friday_sides or ()] if friday else []
         out: dict[int, list[int]] = defaultdict(list)
         for raw in range(1, 1 << len(grid)):
             used = [k for k in range(len(grid)) if raw >> k & 1]
-            if friday and len(used) > self.problem.friday_max:
+            if friday and not rule.single_course and len(used) > self.problem.friday_max:
                 continue
             if rule.hard_max is not None and (len(used) > rule.hard_max or used[-1] - used[0] >= rule.hard_max):
                 continue
             if any(b - a - 1 > rule.max_gap for a, b in zip(used, used[1:])):
                 continue
+            if rule.max_total_gap is not None and used[-1] - used[0] + 1 - len(used) > rule.max_total_gap:
+                continue
             busy = {grid[k] for k in used}
-            if friday and after and busy & set(after):
-                order = [*before, *after]
-                if len(busy) < 3 or busy != set(order[-len(busy) :]):
-                    continue
+            if sides and not any(busy <= side for side in sides):
+                continue
+            if closing and busy == set(closing):
+                continue
             out[len(used)].append(sum(self.bit[p] for p in busy))
         self._masks[key] = out
         return out
@@ -302,7 +317,10 @@ class _DayShapes:
                 )
             )
         layouts = self.layouts(rule, di)
-        key = (tuple(shape), self.problem.friday == di, rule.max_gap, rule.hard_max, rule.single_course)
+        key = (
+            tuple(shape), self.problem.friday == di, self.problem.closing_pair_on(di),
+            rule.max_gap, rule.max_total_gap, rule.hard_max, rule.single_course,
+        )
         if key not in self._fits:
             total = sum(counts.values())
             self._fits[key] = any(self._place(di, shape, 0, mask, []) for mask in layouts.get(total, ()))
@@ -385,14 +403,24 @@ def _day_plan(
     shapes: _DayShapes | None = None,
     half_days: frozenset[int] | None = None,
     kept_days: frozenset[int] = frozenset(),
+    overflow: dict[str, int] | None = None,
+    minimize_overflow: bool = False,
+    fewest_released: bool = False,
+    improve_only: bool = False,
+    release_cap: float | None = None,
 ) -> tuple[int, _Plan | None, float | None]:
-    """Solve the weekly distribution of classes over days. Every rule here is necessary."""
+    """Solve the weekly distribution of classes over days. Every rule here is necessary.
+
+    `fewest_released` looks only at the preferences a looser level may give up, so an
+    objective of 0 means that all of them are kept. `release_cap` never gives up more.
+    """
     model = cp_model.CpModel()
     D = range(len(problem.days))
     y: dict[tuple[int, int], Any] = {}
     online: dict[tuple[int, int], Any] = {}
     block: dict[tuple[int, int], Any] = {}
     penalties: list[Any] = []
+    releases: list[Any] = []  # preferences given up at a looser level
     classes_by_day = {di: room_classes(problem, di) for di in D}
 
     for item in problem.items:
@@ -452,10 +480,12 @@ def _day_plan(
                     demand[kind].append(term)
                 _capacity_rows(model, demand, capacity, 400)
 
-    if not skip_rules:
+    if not skip_rules & {"rooms", "friday", "lab_beside", "shapes"}:
         for di in D:
             if half_days is None or di in half_days:
-                _split_at_break(model, problem, di, y, block, classes_by_day[di])
+                _split_in_halves(model, problem, di, y, block, classes_by_day[di])
+    if not skip_rules & {"rooms", "shapes"}:
+        for di in D:
             _first_and_last_slots(model, problem, di, y, classes_by_day[di])
 
     # Teachers.
@@ -471,35 +501,48 @@ def _day_plan(
                 teacher_open[t, di] |= periods
     for t, rule in problem.teachers.items():
         active = []
+        on_day: dict[int, Any] = {}
+        short_days = []
         for di in D:
             terms = [v for v in teacher_terms.get((t, di), []) if not isinstance(v, int) or v]
             if not terms:
                 continue
             cap = len(teacher_open[t, di])
-            if rule.daily_max is not None and "teacher_daily" not in skip_rules:
-                cap = min(cap, rule.daily_max)
+            most = rule.most_on(di)
+            if most is not None and "teacher_daily" not in skip_rules:
+                cap = min(cap, most)
             on = model.NewBoolVar("")
             model.Add(sum(terms) <= cap * on)
             model.Add(sum(terms) >= on)
             active.append(on)
+            on_day[di] = on
+            booked = rule.booked.get(di, 0)
+            if rule.daily_min - booked > 1 and "teacher_min" not in skip_rules:
+                short_days.append(_daily_minimum(model, sum(terms), on, rule.daily_min - booked))
             if shapes is not None and not online_on and "teacher_daily" not in skip_rules:
                 works = shapes.teacher_counts(rule, teacher_open[t, di])
                 if works is not None:
                     model.AddLinearExpressionInDomain(sum(terms), cp_model.Domain.FromValues(sorted(works)))
-            if rule.daily_target is not None and cap > rule.daily_target:
-                over = model.NewIntVar(0, cap, "")
-                model.Add(over >= sum(terms) - rule.daily_target)
+            if rule.daily_target is not None and cap + booked > rule.daily_target:
+                over = model.NewIntVar(0, cap + booked, "")
+                model.Add(over >= sum(terms) + booked * on - rule.daily_target)
                 penalties.append(W_DAILY_OVER // 5 * over)
             if rule.two_consecutive and "adjunct_pair" not in skip_rules:
                 model.Add(sum(terms) >= 2 * on)
         if active and "teacher_days" not in skip_rules:
             model.Add(sum(active) <= rule.max_days)
-            if rule.min_days:
-                model.Add(sum(active) >= min(rule.min_days, rule.load))
+        if short_days:
+            model.Add(sum(short_days) <= teacher_need(problem, t).short_days)
+        if problem.scatter_penalty and rule.employment_type == "adjunct" and on_day:
+            penalties.append(W_SCATTERED_DAYS_OFF * _blocks_of_days_off(model, [on_day.get(di, 0) for di in D]))
         if active and rule.target_days is not None and rule.target_days < rule.max_days:
             extra = model.NewIntVar(0, len(problem.days), "")
             model.Add(extra >= sum(active) - rule.target_days)
             penalties.append(W_EXTRA_TEACHING_DAY * extra)
+
+    inside, extra_outside = _inside_preferred(
+        model, problem, y, overflow, kept_days, hint, free_overflow=minimize_overflow
+    )
 
     # Sections.
     section_active: dict[tuple[cpm.Group, int], Any] = {}
@@ -513,6 +556,8 @@ def _day_plan(
             active = model.NewBoolVar("")
             section_active[group, di] = active
             ceiling = len(problem.topology.day_teachable_pidx.get(di, []))
+            if "friday" not in skip_rules:
+                ceiling = min(ceiling, problem.slots_for_section(di))
             if rule.hard_max is not None:
                 ceiling = min(ceiling, rule.hard_max)
             if level.use_targets and rule.target_max is not None:
@@ -523,7 +568,7 @@ def _day_plan(
             if di == problem.friday and "friday" not in skip_rules:
                 friday_cap = problem.friday_max if level.full_friday else problem.friday_preferred
                 ceiling, most = min(ceiling, friday_cap), min(most, friday_cap)
-                _friday_size(model, problem, sum(dt) + sum(on_terms), most, penalties)
+                _friday_size(model, problem, sum(dt) + sum(on_terms), most, penalties, releases)
             model.Add(sum(dt) <= ceiling * active)
             model.Add(sum(dt) + sum(on_terms) <= most * active)
             model.Add(sum(dt) + sum(on_terms) >= active)
@@ -537,11 +582,11 @@ def _day_plan(
             if rule.target_max is not None and ceiling > rule.target_max:
                 over = model.NewIntVar(0, ceiling, "")
                 model.Add(over >= sum(dt) - rule.target_max)
-                penalties.append(W_OVER_TARGET * over)
-            if shapes is not None and not on_terms and not skip_rules:
+                releases.append(W_OVER_TARGET * over)
+            if shapes is not None and not on_terms and not skip_rules & SHAPE_RULES:
                 _rule_out_impossible_days(model, problem, shapes, rule, di, y, ceiling)
         week = [section_active[group, di] for di in D]
-        _section_week(model, problem, rule, week, level, penalties, skip_rules)
+        _section_week(model, problem, rule, week, level, releases, skip_rules)
 
     for members in problem.guest_groups.values():
         for di in D:
@@ -578,7 +623,7 @@ def _day_plan(
                 continue
             rank = item.avoid.get(di)
             if rank is not None and level.avoid_up_to >= rank:
-                penalties.append(W_AVOIDED_DAY * min(rank, 10) * count)
+                releases.append(W_AVOIDED_DAY * min(rank, 10) * count)
             if friday_weight and problem.days[di].strip().casefold() == "friday":
                 penalties.append(max(1, friday_weight // 5) * count)
 
@@ -600,20 +645,35 @@ def _day_plan(
             penalties += [
                 50 * problem.items[i].online_rank * v for (i, _d), v in online.items() if not isinstance(v, int)
             ]
-    if optimize and penalties:
-        model.Minimize(sum(penalties))
+    if minimize_overflow:
+        model.Minimize(sum(extra_outside.values()))
+        optimize = False
+    if release_cap is not None and releases:
+        model.Add(sum(releases) <= math.ceil(release_cap))
+    if not fewest_released:
+        penalties += releases
+    if optimize and (penalties or fewest_released):
+        model.Minimize(sum(releases if fewest_released else penalties))
     if hint is not None and kept_days:
         for source, kept in ((y, hint.daytime), (online, hint.online)):
             for (i, di), var in source.items():
                 if di in kept_days and not isinstance(var, int):
                     model.Add(var == kept.get((i, di), 0))
     if hint is not None and optimize:
+        for (i, di), var in block.items():
+            if not isinstance(var, int):
+                model.AddHint(var, int(hint.daytime.get((i, di), 0) == 2))
         for (i, di), var in y.items():
-            if not isinstance(var, int) and hasattr(var, "Index"):
+            double_only = problem.items[i].pattern == PAIR and problem.items[i].count == 2
+            if not isinstance(var, int) and not double_only:
                 model.AddHint(var, hint.daytime.get((i, di), 0))
+        for (i, di), var in online.items():
+            if not isinstance(var, int):
+                model.AddHint(var, hint.online.get((i, di), 0))
+        improve_only = _complete_hint(model, limit_s, seed, runtime)
 
     solver = cp_model.CpSolver()
-    _configure(solver, limit_s, seed, runtime)
+    _configure(solver, limit_s, seed, runtime, improve_only=improve_only)
     watcher = _StopAfter(limit_s * 0.35) if optimize else None
     status = solver.Solve(model, watcher) if watcher else solver.Solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -622,8 +682,86 @@ def _day_plan(
     plan = _Plan(
         daytime={k: n for k, v in y.items() if (n := value(v))},
         online={k: n for k, v in online.items() if (n := value(v))},
+        inside={k: n for k, v in inside.items() if (n := value(v))},
     )
+    if minimize_overflow and overflow is not None:
+        overflow.update({t: n for t, v in extra_outside.items() if (n := value(v))})
     return status, plan, solver.ObjectiveValue() if model.HasObjective() else None
+
+
+#: Skipping one of these also skips the exact day shapes, which contain it.
+SHAPE_RULES = frozenset({"shapes", "section_min", "friday", "lab_beside", "pairs"})
+
+
+def _daily_minimum(model: cp_model.CpModel, classes: Any, on: Any, least: int) -> Any:
+    """At least `least` classes when the teacher teaches; the returned variable marks a short day."""
+    short = model.NewBoolVar("")
+    model.Add(classes >= least * on - (least - 1) * short)
+    return short
+
+
+def _blocks_of_days_off(model: cp_model.CpModel, week: list[Any]) -> Any:
+    """Separate runs of free days in a repeating week, minus the one that is always there (FAC-12)."""
+    starts = []
+    for today, tomorrow in zip(week, [*week[1:], week[0]]):
+        if isinstance(tomorrow, int) and not tomorrow:
+            continue
+        begins = model.NewBoolVar("")
+        model.Add(begins >= tomorrow - today)
+        starts.append(begins)
+    return sum(starts) - 1
+
+
+def _inside_preferred(
+    model: cp_model.CpModel,
+    problem: Problem,
+    y: dict[tuple[int, int], Any],
+    overflow: dict[str, int] | None,
+    kept_days: frozenset[int],
+    hint: _Plan | None,
+    *,
+    free_overflow: bool,
+) -> tuple[dict[tuple[str, int], Any], dict[str, Any]]:
+    """FAC-05: fill preferred slots first; only classes proven not to fit go elsewhere.
+
+    Returns the classes inside per teacher and day, and the overflow beyond what
+    the teacher's own week already makes necessary.
+    """
+    inside: dict[tuple[str, int], Any] = {}
+    extra: dict[str, Any] = {}
+    for t, rule in problem.teachers.items():
+        if not rule.preferred:
+            continue
+        for di in range(len(problem.days)):
+            green = {p for d, p in rule.preferred if d == di}
+            usable: set[int] = set()
+            parts: list[Any] = []
+            for item in problem.items:
+                if t not in item.teachers or isinstance(y[item.index, di], int):
+                    continue
+                count, slots = y[item.index, di], set(item.slots.get(di, ()))
+                if not slots & green:
+                    continue
+                usable |= slots & green
+                if slots <= green:
+                    parts.append(count)
+                    continue
+                part = model.NewIntVar(0, min(item.max_per_day, len(slots & green)), "")
+                model.Add(part <= count)
+                parts.append(part)
+            if not parts:
+                continue
+            total = model.NewIntVar(0, len(usable), "")
+            model.Add(total == sum(parts))
+            inside[t, di] = total
+            if di in kept_days and hint is not None:
+                model.Add(total == hint.inside.get((t, di), 0))
+        allowed = teacher_need(problem, t).outside + (overflow or {}).get(t, 0)
+        if free_overflow:
+            extra[t] = model.NewIntVar(0, rule.load, "")
+            allowed = allowed + extra[t]
+        model.Add(sum(v for (name, _di), v in inside.items() if name == t) >= rule.load - allowed)
+    return inside, extra
 
 
 def _first_and_last_slots(
@@ -671,7 +809,7 @@ def _first_and_last_slots(
     _capacity_rows(model, demand, capacity, 400)
 
 
-def _split_at_break(
+def _split_in_halves(
     model: cp_model.CpModel,
     problem: Problem,
     di: int,
@@ -679,13 +817,19 @@ def _split_at_break(
     block: dict[tuple[int, int], Any],
     classes: list[_RoomClass],
 ) -> None:
-    """Split the day's counts at the break, so each half has rooms and teachers.
+    """Split the day's counts in two, so each half has rooms and teachers.
+
+    The split is at the break, and on a Friday at the Jummah slot, where a section
+    also keeps all its classes on one side (CAL-07).
 
     Every row is implied by the exact day model; it only stops the plan from
     asking for, say, more morning classes than there are morning room slots.
     """
     topo = problem.topology
     before, after = set(topo.pre_break_pidx.get(di, ())), set(topo.post_break_pidx.get(di, ()))
+    one_side = problem.friday == di and problem.friday_sides is not None and all(problem.friday_sides)
+    if one_side:
+        before, after = (set(side) for side in problem.friday_sides)
     if not before or not after:
         return
     morning: dict[int, Any] = {}
@@ -733,24 +877,19 @@ def _split_at_break(
             for take in (lambda i: morning[i], lambda i: y[i, di] - morning[i]):
                 model.Add(take(short.index) <= take(long.index))
 
-    layout = problem.friday == di
-    last = sorted(after, key=problem.daytime.index)
     for rule in problem.sections.values():
         mine = [i for i in rule.items if i in morning]
         if not mine:
             continue
         early_sum = sum(morning[i] for i in mine)
         late_sum = sum(y[i, di] - morning[i] for i in mine)
-        model.Add(early_sum <= len(before))
-        if not layout or rule.single_course:
+        if one_side:
+            early = model.NewBoolVar("")
+            model.Add(early_sum <= len(before) * early)
+            model.Add(late_sum <= len(after) * (1 - early))
+        else:
+            model.Add(early_sum <= len(before))
             model.Add(late_sum <= len(after))
-            continue
-        # CAL-07: all before the break, or every slot after it is used.
-        runs_on = model.NewBoolVar("")
-        model.Add(late_sum <= len(last) * runs_on)
-        if len(last) >= 3:
-            model.Add(late_sum >= 3 * runs_on)
-            model.Add(early_sum + late_sum >= len(last)).OnlyEnforceIf(runs_on)
 
 
 def _rule_out_impossible_days(
@@ -902,6 +1041,20 @@ class _SlotResult:
     objective: float | None = None
 
 
+def _complete_hint(model: cp_model.CpModel, limit_s: float, seed: int, runtime: dict[str, int]) -> bool:
+    """Extend a hint for the main variables to every variable, so improving starts at once."""
+    solver = cp_model.CpSolver()
+    _configure(solver, limit_s, seed, runtime)
+    solver.parameters.fix_variables_to_their_hinted_value = True
+    if solver.Solve(model) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return False
+    values = list(solver.ResponseProto().solution)
+    model.ClearHints()
+    for index, value in enumerate(values):
+        model.AddHint(model.GetIntVarFromProtoIndex(index), value)
+    return True
+
+
 def _solve_slots(
     problem: Problem,
     free_days: list[int],
@@ -913,9 +1066,11 @@ def _solve_slots(
     runtime: dict[str, int],
     plan: _Plan | None = None,
     online_total: int = 0,
+    overflow: dict[str, int] | None = None,
     hint: dict[int, list[Placement]] | None = None,
     polish: bool = False,
     exact_rooms: bool = False,
+    shapes: _DayShapes | None = None,
 ) -> _SlotResult:
     """Place every class of `free_days`.
 
@@ -1058,8 +1213,8 @@ def _solve_slots(
             if polish and p not in problem.online:
                 _prefer_classrooms(model, problem, di, p, by_slot, u, penalties)
 
-    _teacher_rows(model, problem, free_days, fixed, u, plan, penalties, polish)
-    _section_rows(model, problem, free_days, fixed, u, plan, level, penalties, polish)
+    _teacher_rows(model, problem, free_days, fixed, u, plan, overflow or {}, penalties, polish)
+    _section_rows(model, problem, shapes or _DayShapes(problem), free_days, fixed, u, plan, level, penalties, polish)
     _link_rows(model, problem, free_days, u, starts)
     if polish:
         _slot_preferences(problem, u, penalties)
@@ -1071,7 +1226,8 @@ def _solve_slots(
         model.Minimize(sum(penalties))
 
     solver = cp_model.CpSolver()
-    _configure(solver, limit_s, seed, runtime)
+    ready = polish and bool(hint) and _complete_hint(model, limit_s, seed, runtime)
+    _configure(solver, limit_s, seed, runtime, improve_only=ready)
     status = solver.Solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return _SlotResult(status)
@@ -1129,20 +1285,35 @@ def _window_gap(model, occ: list[Any], longest_gap: int) -> None:
                 model.Add(occ[i] + occ[j] - sum(occ[k : k + empty]) <= 1)
 
 
-def _teacher_rows(model, problem, free_days, fixed, u, plan, penalties, polish) -> None:
+def _teacher_rows(model, problem, free_days, fixed, u, plan, overflow, penalties, polish) -> None:
     taught: dict[str, list[int]] = defaultdict(list)
     for item in problem.items:
         for t in item.teachers:
             taught[t].append(item.index)
-    fixed_active: dict[str, set[int]] = defaultdict(set)
+    fixed_load: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    fixed_inside: dict[str, int] = defaultdict(int)
     for di, placements in fixed.items():
-        for i, _p, _room in placements:
+        for i, p, _room in placements:
             for t in problem.items[i].teachers:
-                fixed_active[t].add(di)
+                fixed_load[t][di] += 1
+                fixed_inside[t] += (di, p) in problem.teachers[t].preferred
 
     for t, indexes in taught.items():
         rule = problem.teachers[t]
         active_vars = []
+        short_days = []
+        if rule.preferred:
+            inside = {
+                di: sum(u[i, di, p] for i in indexes for p in problem.pidx if (i, di, p) in u and (di, p) in rule.preferred)
+                for di in free_days
+            }
+            if plan is None:
+                outside = teacher_need(problem, t).outside + overflow.get(t, 0)
+                model.Add(sum(inside.values()) >= rule.load - outside - fixed_inside[t])
+            else:
+                for di, count in inside.items():
+                    if plan.inside.get((t, di)):
+                        model.Add(count >= plan.inside[t, di])
         for di in free_days:
             occ: dict[int, Any] = {}
             for p in problem.pidx:
@@ -1156,7 +1327,7 @@ def _teacher_rows(model, problem, free_days, fixed, u, plan, penalties, polish) 
             total = sum(day_terms)
             cap = len({p for i in indexes for p in problem.pidx if (i, di, p) in u})
             if rule.daily_max is not None:
-                cap = min(cap, rule.daily_max)
+                cap = min(cap, rule.most_on(di))
             if plan is None:
                 on = model.NewBoolVar("")
                 model.Add(total <= cap * on)
@@ -1164,6 +1335,9 @@ def _teacher_rows(model, problem, free_days, fixed, u, plan, penalties, polish) 
                 active_vars.append(on)
                 if rule.two_consecutive:
                     model.Add(total >= 2 * on)
+                least = rule.daily_min - rule.booked.get(di, 0)
+                if least > 1:
+                    short_days.append(_daily_minimum(model, total, on, least))
             else:
                 model.Add(total <= cap)
             grid = [occ[p] for p in problem.topology.regular_pidx]
@@ -1198,13 +1372,27 @@ def _teacher_rows(model, problem, free_days, fixed, u, plan, penalties, polish) 
                     model.Add(split >= morning + afternoon - 1)
                     penalties.append(W_HALF_DAY * split)
         if plan is None and active_vars:
-            already = len(fixed_active[t])
-            model.Add(sum(active_vars) <= rule.max_days - already)
-            if rule.min_days:
-                model.Add(sum(active_vars) >= min(rule.min_days, rule.load) - already)
+            model.Add(sum(active_vars) <= rule.max_days - len(fixed_load[t]))
+        if short_days:
+            already = sum(n + rule.booked.get(di, 0) < rule.daily_min for di, n in fixed_load[t].items())
+            model.Add(sum(short_days) <= max(0, teacher_need(problem, t).short_days - already))
 
 
-def _section_rows(model, problem, free_days, fixed, u, plan, level, penalties, polish) -> None:
+def _choose_layout(model, shapes: _DayShapes, rule, di: int, occ: dict[int, Any], planned: int | None) -> None:
+    """Pick one allowed set of busy slots for the section's day, with exactly the planned number of classes."""
+    by_size = shapes.layouts(rule, di)
+    masks = by_size.get(planned, []) if planned else [m for group in by_size.values() for m in group]
+    closed = sum(shapes.bit[p] for p in shapes.bit if isinstance(occ[p], int))
+    picks = [(mask, model.NewBoolVar("")) for mask in masks if not mask & closed]
+    if not planned:
+        picks.append((0, model.NewBoolVar("")))
+    model.AddExactlyOne([var for _mask, var in picks])
+    for p, bit in shapes.bit.items():
+        if not isinstance(occ[p], int):
+            model.Add(occ[p] == sum(var for mask, var in picks if mask & bit))
+
+
+def _section_rows(model, problem, shapes, free_days, fixed, u, plan, level, penalties, polish) -> None:
     topo = problem.topology
     weeks: dict[cpm.Group, list[Any]] = {}
     fixed_active: dict[cpm.Group, set[int]] = defaultdict(set)
@@ -1254,19 +1442,15 @@ def _section_rows(model, problem, free_days, fixed, u, plan, level, penalties, p
                     penalties.append(W_OVER_TARGET * over)
             elif rule.hard_max is not None and len(used) > rule.hard_max:
                 model.Add(everything <= rule.hard_max)
+            # Exactly one allowed arrangement of busy slots: SEC-03, SEC-04, SEC-09, SEC-11 and CAL-07.
+            planned = None if plan is None else sum(plan.daytime.get((i, di), 0) for i in rule.items)
+            _choose_layout(model, shapes, rule, di, occ, planned)
             row = [occ[p] for p in grid]
-            if rule.hard_max is not None:
-                for i in range(len(row)):
-                    for j in range(i + rule.hard_max, len(row)):
-                        if not isinstance(row[i], int) and not isinstance(row[j], int):
-                            model.Add(row[i] + row[j] <= 1)
-            _window_gap(model, row, rule.max_gap)
-            if problem.friday == di:
-                if plan is None:
-                    cap = problem.friday_max if level.full_friday else problem.friday_preferred
+            if problem.friday == di and plan is None:
+                cap = problem.friday_max if level.full_friday else problem.friday_preferred
+                if not rule.single_course:
                     model.Add(everything <= cap)
-                    _friday_size(model, problem, everything, cap, penalties)
-                _friday_layout(model, problem, di, occ, rule)
+                _friday_size(model, problem, everything, cap, penalties)
             if polish:
                 _section_compactness(model, rule, row, daytime, open_count, penalties)
         weeks[group] = week
@@ -1276,37 +1460,16 @@ def _section_rows(model, problem, free_days, fixed, u, plan, level, penalties, p
         _batch_fairness(model, problem, weeks)
 
 
-def _friday_size(model, problem, total, cap: int, penalties) -> None:
+def _friday_size(model, problem, total, cap: int, penalties, releases=None) -> None:
     """CAL-07: two or three Friday classes are best, then four; five is the last resort."""
     if cap > problem.friday_preferred:
         crowded = model.NewBoolVar("")
         model.Add(total <= problem.friday_preferred + (cap - problem.friday_preferred) * crowded)
-        penalties.append(W_FRIDAY_CROWDED * crowded)
+        (penalties if releases is None else releases).append(W_FRIDAY_CROWDED * crowded)
     if cap > 3:
         long_day = model.NewIntVar(0, cap - 3, "")
         model.Add(long_day >= total - 3)
         penalties.append(W_FRIDAY_THIRD_PLUS * long_day)
-
-
-def _friday_layout(model, problem, di, occ, rule) -> None:
-    """CAL-07: finish before the break, or fill the last open slots of the day.
-
-    Two classes always finish before the break. Three or more either finish
-    before it or run through the last open slots.
-    """
-    topo = problem.topology
-    before = [p for p in topo.pre_break_pidx.get(di, [])]
-    after = [p for p in topo.post_break_pidx.get(di, [])]
-    if not after or rule.single_course:
-        return
-    morning = model.NewBoolVar("")
-    total = sum(occ[p] for p in before + after)
-    late = sum(occ[p] for p in after)
-    model.Add(late == 0).OnlyEnforceIf(morning)
-    order = before + after
-    for p, q in zip(order, order[1:]):
-        model.Add(occ[p] <= occ[q]).OnlyEnforceIf(morning.Not())
-    model.Add(total >= 3).OnlyEnforceIf(morning.Not())
 
 
 def _section_compactness(model, rule, row, daytime, open_count, penalties) -> None:
@@ -1480,6 +1643,11 @@ class _State:
     round: int = 0
     level: int = 0
     online_total: int | None = None
+    #: Classes proven to need a slot outside the preferred ones because of other rules.
+    overflow: dict[str, int] | None = None
+    #: What the plan gives up, and whether that was proven to be the least possible.
+    release_cost: float | None = None
+    fewest_proven: bool = False
     plan: _Plan | None = None
     days: dict[int, list[Placement]] = field(default_factory=dict)
     failed: set[int] = field(default_factory=set)
@@ -1498,9 +1666,13 @@ class _State:
             "round": self.round,
             "level": self.level,
             "online_total": self.online_total,
+            "overflow": self.overflow,
+            "release_cost": self.release_cost,
+            "fewest_proven": self.fewest_proven,
             "plan": None if self.plan is None else {
                 "daytime": [[oid(i), d, n] for (i, d), n in sorted(self.plan.daytime.items())],
                 "online": [[oid(i), d, n] for (i, d), n in sorted(self.plan.online.items())],
+                "inside": [[t, d, n] for (t, d), n in sorted(self.plan.inside.items())],
             },
             "days": {
                 str(d): [[oid(i), p, room] for i, p, room in placements] for d, placements in self.days.items()
@@ -1523,9 +1695,13 @@ class _State:
             round=int(data["round"]),
             level=int(data["level"]),
             online_total=data.get("online_total"),
+            overflow=data.get("overflow"),
+            release_cost=data.get("release_cost"),
+            fewest_proven=bool(data.get("fewest_proven")),
             plan=None if plan is None else _Plan(
                 daytime={(index[int(o)], int(d)): int(n) for o, d, n in plan["daytime"]},
                 online={(index[int(o)], int(d)): int(n) for o, d, n in plan["online"]},
+                inside={(str(t), int(d)): int(n) for t, d, n in plan["inside"]},
             ),
             days={
                 int(d): [(index[int(o)], int(p), str(room)) for o, p, room in placements]
@@ -1609,56 +1785,153 @@ class _Run:
             allow_online=bool(self.state.online_total),
             online_total=self.state.online_total or None,
             shapes=self.shapes,
+            overflow=self.state.overflow,
             **options,
         )
 
     def place_day(self, di: int, plan: _Plan) -> list[Placement] | None:
-        result = _solve_slots(
-            self.problem,
-            [di],
-            {},
-            level=self.level,
-            limit_s=self.clock.step(DAY_STEP_S),
-            seed=self.next_seed(),
-            runtime=self.runtime,
-            plan=plan,
-        )
-        return None if result.placements is None else result.placements[di]
+        seed = self.next_seed()
+        for start in range(DAY_STARTS):
+            if self.clock.remaining() <= 0.2:
+                return None
+            result = _solve_slots(
+                self.problem,
+                [di],
+                {},
+                level=self.level,
+                limit_s=self.clock.step(DAY_STEP_S),
+                seed=seed + start * 7919,
+                runtime=self.runtime,
+                plan=plan,
+                shapes=self.shapes,
+            )
+            if result.placements is not None:
+                return result.placements[di]
+            if result.status == cp_model.INFEASIBLE:
+                return None
+        return None
 
     @property
     def level(self) -> _Level:
-        return self.levels[min(self.state.level, len(self.levels) - 1)]
+        """The strictest level the current plan fits, or a looser one after plans kept failing."""
+        needed = max(self.given_up(self.state.plan), default=0) if self.state.plan is not None else 0
+        return self.levels[min(max(self.state.level, needed), len(self.levels) - 1)]
+
+    def given_up(self, plan: _Plan) -> dict[int, int]:
+        """Preferences this plan gives up: level index to the number of classes or days concerned."""
+        problem, out = self.problem, defaultdict(int)
+        for (i, di), n in plan.daytime.items():
+            rank = problem.items[i].avoid.get(di)
+            if n and rank is not None:
+                out[next(k for k, lv in enumerate(self.levels) if lv.avoid_up_to >= rank)] += n
+        for rule in problem.sections.values():
+            days: dict[int, int] = defaultdict(int)
+            for source in (plan.daytime, plan.online):
+                for (i, di), n in source.items():
+                    if i in rule.items and n:
+                        days[di] += n
+            over = sum(max(0, n - rule.target_max) for n in days.values()) if rule.target_max is not None else 0
+            if rule.target_days is not None:
+                over += max(0, len(days) - rule.target_days)
+            if over:
+                out[1] += over
+            if problem.friday is not None and days[problem.friday] > problem.friday_preferred and not rule.single_course:
+                out[next(k for k, lv in enumerate(self.levels) if lv.full_friday)] += 1
+        return dict(out)
 
     def make_plan(self) -> bool:
-        """Find a day plan. A preference is loosened only after several honest attempts."""
+        """Find a day plan that gives up as few preferences as possible, in the committee's order."""
         state = self.state
         while self.clock.remaining() > 0.5:
-            self.report(0.05, "day_plan", f"Planning which classes run on which day ({self.level.name})")
-            status, plan, _ = self.plan_once(self.level, PLAN_STEP_S, optimize=False)
+            self.report(0.05, "day_plan", "Planning which classes run on which day")
+            status, plan, cost = self.plan_once(
+                self.levels[-1],
+                PLAN_STEP_S,
+                fewest_released=True,
+                # Every second attempt uses the full search, which can prove that nothing fits.
+                improve_only=state.round % 2 == 0,
+            )
             state.plans_tried += 1
             if plan is not None:
-                state.plan = plan
+                self._keep_preferences(plan, cost, status)
                 return True
-            last = state.level == len(self.levels) - 1
-            if status == cp_model.INFEASIBLE and last:
-                may_use_online = self.problem.online and self.cfg.get("allow_online_periods")
-                if may_use_online and state.online_total is None and self._prove_online_need():
-                    state.level = state.plans_tried = 0
+            if status == cp_model.INFEASIBLE:
+                # Look for classes that provably cannot keep to their preferred slots,
+                # then for classes that need to go online.
+                found = self._prove_overflow() if state.overflow is None else False
+                if found is False and self._may_go_online():
+                    found = self._prove_online_need()
+                if found is False:
+                    self.status, self.proven_infeasible = status, True
+                    return False
+                if found:
+                    state.plans_tried = 0
                     continue
-                self.status, self.proven_infeasible = status, True
-                return False
             state.round += 1
-            if status == cp_model.INFEASIBLE or state.plans_tried >= PLANS_PER_LEVEL:
-                self._next_level()
         return False
+
+    def _keep_preferences(self, plan: _Plan, cost: float, status: int) -> None:
+        """Keep improving the plan while it still gives up a preference."""
+        state, stop = self.state, self.clock.elapsed() + PLAN_SHARE * self.clock.limit_s
+        while cost and status != cp_model.OPTIMAL and self.clock.elapsed() < stop:
+            self.report(0.08, "day_plan", "Keeping more of the preferences")
+            state.round += 1
+            status, better, value = self.plan_once(
+                self.levels[-1], PLAN_STEP_S, fewest_released=True, hint=plan, release_cap=cost
+            )
+            if better is None or value is None:
+                break
+            if value >= cost and status != cp_model.OPTIMAL:
+                break
+            plan, cost = better, value
+        state.plan, state.release_cost, state.fewest_proven = plan, cost, status == cp_model.OPTIMAL
 
     def _next_level(self) -> None:
         self.state.plans_tried = 0
-        if self.state.level < len(self.levels) - 1:
-            self.state.level += 1
+        self.state.level = min(self.state.level + 1, len(self.levels) - 1)
 
-    def _prove_online_need(self) -> bool:
-        """Online is allowed and on-campus rooms are proven short: find the exact minimum."""
+    def released(self) -> list[dict[str, Any]]:
+        """Preferences the finished routine does not keep."""
+        return [
+            {"preference": self.levels[k].name, "count": n, "proven": self.state.fewest_proven}
+            for k, n in sorted(self.given_up(self._plan_from_days()).items())
+        ]
+
+    def _may_go_online(self) -> bool:
+        return bool(
+            self.problem.online and self.cfg.get("allow_online_periods") and self.state.online_total is None
+        )
+
+    def _prove_overflow(self) -> bool | None:
+        """Fewest classes other hard rules push out of preferred slots. None means not decided in time."""
+        if not any(rule.preferred for rule in self.problem.teachers.values()):
+            return False
+        self.report(0.06, "preferred_slots", "Proving which classes cannot fit in preferred slots")
+        found: dict[str, int] = {}
+        status, _plan, _ = _day_plan(
+            self.problem,
+            self.levels[-1],
+            seed=self.next_seed(),
+            limit_s=self.clock.step(PLAN_STEP_S * 4),
+            runtime=self.runtime,
+            allow_online=bool(self.state.online_total),
+            online_total=self.state.online_total or None,
+            shapes=self.shapes,
+            overflow=found,
+            minimize_overflow=True,
+        )
+        if status == cp_model.INFEASIBLE:
+            return False
+        if status != cp_model.OPTIMAL:
+            return None
+        self.state.overflow = found
+        return bool(found)
+
+    def _prove_online_need(self) -> bool | None:
+        """Online is allowed and on-campus rooms are proven short: find the exact minimum.
+
+        None means it was not decided in time, which proves nothing.
+        """
         self.report(0.06, "online_need", "Proving how many classes cannot fit in any room")
         status, plan, _ = _day_plan(
             self.problem,
@@ -1670,8 +1943,10 @@ class _Run:
             minimize_online=True,
             shapes=self.shapes,
         )
-        if status != cp_model.OPTIMAL or plan is None:
+        if status == cp_model.INFEASIBLE:
             return False
+        if status != cp_model.OPTIMAL or plan is None:
+            return None
         self.state.online_total = sum(plan.online.values())
         return self.state.online_total > 0
 
@@ -1712,7 +1987,13 @@ class _Run:
             self.report(0.55, "repair", f"Re-planning {names} (attempt {state.repairs + 1})")
             kept = frozenset(range(total)) - set(free)
             _status, plan, _ = self.plan_once(
-                self.level, MEND_STEP_S, optimize=False, hint=state.plan, kept_days=kept
+                self.level,
+                MEND_STEP_S,
+                optimize=False,
+                hint=state.plan,
+                kept_days=kept,
+                # Mending gives up nothing more, until whole plans keep failing.
+                release_cap=state.release_cost if state.level == 0 else None,
             )
             state.repairs += 1
             if plan is None:
@@ -1747,6 +2028,8 @@ class _Run:
             seed=self.next_seed(),
             runtime=self.runtime,
             online_total=state.online_total or 0,
+            overflow=state.overflow,
+            shapes=self.shapes,
         )
         if result.placements is not None:
             state.days.update(result.placements)
@@ -1757,10 +2040,14 @@ class _Run:
     def _plan_from_days(self) -> _Plan:
         daytime: dict[tuple[int, int], int] = defaultdict(int)
         online: dict[tuple[int, int], int] = defaultdict(int)
+        inside: dict[tuple[str, int], int] = defaultdict(int)
         for di, placements in self.state.days.items():
             for i, p, _room in placements:
                 (online if p in self.problem.online else daytime)[i, di] += 1
-        return _Plan(dict(daytime), dict(online))
+                for t in self.problem.items[i].teachers:
+                    if (di, p) in self.problem.teachers[t].preferred:
+                        inside[t, di] += 1
+        return _Plan(dict(daytime), dict(online), dict(inside))
 
     def improve(self) -> None:
         """Reopen a few days at a time and keep every change that serves the preferences better."""
@@ -1810,6 +2097,7 @@ class _Run:
                 plan=self._plan_from_days(),
                 hint={di: state.days[di]},
                 polish=True,
+                shapes=self.shapes,
             )
             if result.placements is not None:
                 state.days[di] = result.placements[di]
@@ -1850,9 +2138,11 @@ class _Run:
 
 
 RULE_GROUPS: tuple[tuple[str, str, str], ...] = (
+    ("shapes", "SEC-11", "the limits on gaps and on the last two slots in a section's day"),
     ("rooms", "RM-02", "the rooms available for each type of class"),
     ("teacher_days", "FAC-09", "the weekly teaching-day limits of teachers"),
     ("teacher_daily", "FAC-07", "the daily class limit of teachers"),
+    ("teacher_min", "FAC-07", "the fewest classes a teacher has on a teaching day"),
     ("adjunct_pair", "FAC-10", "adjunct classes back to back"),
     ("section_min", "SEC-04", "no single-class day for a section"),
     ("section_days", "SEC-07", "the weekly class days of each batch type"),
@@ -1871,10 +2161,15 @@ def explain(problem: Problem, runtime: dict[str, int], allow_online: bool, limit
         return conflicts
     level = _Level("hard rules only", cpm.AVOID_LAST, False, True, True)
     deadline = time.monotonic() + limit_s
+    shapes = _DayShapes(problem)
+    anywhere = {t: rule.load for t, rule in problem.teachers.items()}  # preferred slots never make it impossible
+    found: set[str] = set()
     for key, rule_id, text in RULE_GROUPS:
         left = deadline - time.monotonic()
         if left <= 0.5:
             break
+        if "shapes" in found and key in SHAPE_RULES:
+            continue  # leaving these out leaves the day shapes out too, so it would prove nothing new
         status, plan, _ = _day_plan(
             problem,
             level,
@@ -1884,8 +2179,11 @@ def explain(problem: Problem, runtime: dict[str, int], allow_online: bool, limit
             allow_online=allow_online,
             optimize=False,
             skip_rules=frozenset({key}),
+            shapes=shapes,
+            overflow=anywhere,
         )
         if plan is not None:
+            found.add(key)
             conflicts.append(
                 pc.make_conflict(
                     rule_id=rule_id,
@@ -1917,7 +2215,7 @@ def direct_conflicts(problem: Problem) -> list[dict[str, Any]]:
             if item.is_service:
                 continue  # `check_presolve_inputs` reports the missing room (SEC-06).
             source = next(o for o in problem.dataset["offerings"] if int(o["oid"]) == item.oid)
-            if source.get("fixed_rooms"):
+            if source.get("fixed_rooms") and not pc.active_fixed_rooms(source, cfg):
                 out.append(
                     pc.make_conflict(
                         rule_id="RM-09",
@@ -1931,6 +2229,8 @@ def direct_conflicts(problem: Problem) -> list[dict[str, Any]]:
                         proven=True,
                     )
                 )
+            elif (narrowed := _narrowed_to_nothing(item, source, cfg)) is not None:
+                out.append(narrowed)
             else:
                 without_room.setdefault((item.room_label or "room", bool(item.students)), []).append(item)
             continue
@@ -1977,6 +2277,7 @@ def direct_conflicts(problem: Problem) -> list[dict[str, Any]]:
         if t in roomless_teachers:
             continue  # The missing room is the reason, and it is reported above.
         capacity = []
+        open_slots = 0
         for di in range(len(problem.days)):
             periods = {
                 p
@@ -1984,9 +2285,29 @@ def direct_conflicts(problem: Problem) -> list[dict[str, Any]]:
                 if t in item.teachers
                 for p in (*item.slots.get(di, ()), *item.online_slots.get(di, ()))
             }
-            capacity.append(min(len(periods), rule.daily_max or len(periods)))
+            open_slots += len(periods)
+            most = rule.most_on(di)
+            capacity.append(len(periods) if most is None else min(len(periods), most))
         best = sum(sorted(capacity, reverse=True)[: rule.max_days])
-        if rule.load > best:
+        own_slots_only = rule.guest or (
+            (cfg.get("teacher_profiles") or {}).get(t) or {}
+        ).get("preferred_slots_mode") == "strict"
+        if rule.load > open_slots and own_slots_only:
+            out.append(
+                pc.make_conflict(
+                    rule_id="FAC-02" if rule.guest else "FAC-05",
+                    code="own_slots_too_few",
+                    entity_type="faculty",
+                    entity_id=t,
+                    message=(
+                        f"{t} needs {rule.load} classes a week, has {open_slots} slots, and is never placed outside them. "
+                        "Add slots on the Faculty page or give some classes to another teacher."
+                    ),
+                    proven=True,
+                    context={"load": rule.load, "capacity": open_slots},
+                )
+            )
+        elif rule.load > best:
             limit = (
                 f"{rule.course_count} section assignments allow {rule.day_limit} days"
                 if rule.day_limit is not None and rule.day_limit == rule.max_days
@@ -2006,12 +2327,72 @@ def direct_conflicts(problem: Problem) -> list[dict[str, Any]]:
                     context={"load": rule.load, "capacity": best, "max_days": rule.max_days},
                 )
             )
+        elif not teacher_need(problem, t).possible:
+            out.append(
+                pc.make_conflict(
+                    rule_id="FAC-09",
+                    code="teacher_week_over_capacity",
+                    entity_type="faculty",
+                    entity_id=t,
+                    message=(
+                        f"{t}'s {rule.load} classes cannot be arranged in one week, even with everyone else left out. "
+                        f"Open more slots for {t}, or change the days off, the daily limit or the courses."
+                    ),
+                    proven=True,
+                    context={"load": rule.load, "max_days": rule.max_days},
+                )
+            )
 
     if not roomless_teachers:
         out += _crowded_sections(problem)
     if not cfg.get("allow_online_periods"):
         out += room_shortages(problem)
     return out
+
+
+def _narrowed_to_nothing(item: Item, source: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """The conflict when a course has rooms, but batch or teacher settings rule out all of them."""
+    physics = pc.effective_physics_codes(cfg)
+    kind = "lab" if item.is_lab else "theory"
+    anyone = {**cfg, "teacher_profiles": {}}
+    open_to_all = {
+        **anyone,
+        "room_metadata": {
+            room: {k: v for k, v in meta.items() if not k.startswith("excluded_batches")}
+            for room, meta in (cfg.get("room_metadata") or {}).items()
+        },
+    }
+    normal, label = cpm.eligible_rooms(source, open_to_all, physics)
+    if not normal:
+        return None
+    for_batch = cpm.eligible_rooms(source, anyone, physics)[0]
+    if not for_batch:
+        return pc.make_conflict(
+            rule_id="RM-10",
+            code="no_room_for_batch",
+            entity_type="course",
+            entity_id=item.label,
+            message=(
+                f"{item.label} can use only {', '.join(normal)} ({label}), but "
+                f"{'that room is' if len(normal) == 1 else 'those rooms are'} closed to batch {item.batch} for {kind} "
+                "classes. Open one of them on the Rooms page."
+            ),
+            proven=True,
+        )
+    asked = pc.requested_rooms(source, cfg)
+    wishes = " and ".join(f"{t} asked for {', '.join(rooms)}" for t, rooms in asked.items())
+    return pc.make_conflict(
+        rule_id="RM-11",
+        code="teacher_room_unavailable",
+        entity_type="course",
+        entity_id=item.label,
+        message=(
+            f"No room suits {item.label}: {wishes} for {kind} classes, but this class can use only "
+            f"{', '.join(for_batch)} ({label}). Change the teacher's rooms on the Faculty page, or the room settings."
+        ),
+        proven=True,
+        context={"teachers": sorted(asked), "section": item.cohort},
+    )
 
 
 def _crowded_sections(problem: Problem) -> list[dict[str, Any]]:
@@ -2022,10 +2403,14 @@ def _crowded_sections(problem: Problem) -> list[dict[str, Any]]:
         for di in range(len(problem.days)):
             items = [problem.items[i] for i in rule.items]
             periods = {p for i in items for p in (*i.slots.get(di, ()), *i.online_slots.get(di, ()))}
-            most = 0 if rule.weekend is not None and di in rule.weekend else len(periods)
-            if rule.hard_max is not None:
-                most = min(most, rule.hard_max)
-            room_for.append((min(most, problem.friday_max) if di == problem.friday else most, most))
+            off = rule.weekend is not None and di in rule.weekend
+            most = 0 if off else len(periods) if rule.hard_max is None else min(len(periods), rule.hard_max)
+            usable = most
+            if di == problem.friday:
+                online = periods & set(problem.online)
+                sides = problem.friday_sides or (tuple(problem.daytime),)
+                usable = min(most, problem.friday_max, max(len(online | (periods & set(side))) for side in sides))
+            room_for.append((usable, most))
         best = sum(sorted((m for m, _ in room_for), reverse=True)[: rule.max_days])
         if rule.load <= best:
             continue
@@ -2039,7 +2424,14 @@ def _crowded_sections(problem: Problem) -> list[dict[str, Any]]:
                 entity_id=rule.label,
                 message=(
                     f"{rule.label} has {rule.load} classes a week, but its open days can hold only {best}"
-                    + (f" with at most {problem.friday_max} on a Friday." if friday else ".")
+                    + (
+                        f" with at most {min(problem.friday_max, problem.slots_for_section(problem.friday))} on a Friday."
+                        if friday else "."
+                    )
+                    + (
+                        f" {', '.join(problem.days[di] for di in sorted(rule.days_off))} must stay free."
+                        if rule.days_off else ""
+                    )
                     + " Open another day or slot for this section, or move a class to another section."
                 ),
                 proven=True,
@@ -2053,10 +2445,14 @@ def room_shortages(problem: Problem) -> list[dict[str, Any]]:
     """Room types whose weekly demand is larger than their open hours."""
     demand: dict[frozenset[str], int] = defaultdict(int)
     labels: dict[frozenset[str], set[str]] = defaultdict(set)
+    asked: dict[frozenset[str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    offerings = {int(o["oid"]): o for o in problem.dataset["offerings"]}
     for item in problem.items:
         if item.rooms:
             demand[frozenset(item.rooms)] += item.count
             labels[frozenset(item.rooms)].add(item.room_label)
+            for t in pc.requested_rooms(offerings[item.oid], problem.cfg):
+                asked[frozenset(item.rooms)][t] += item.count
     hours = {
         room: sum(len(opens & set(problem.daytime)) for opens in by_day.values())
         for room, by_day in problem.room_open.items()
@@ -2065,7 +2461,30 @@ def room_shortages(problem: Problem) -> list[dict[str, Any]]:
     for rooms in sorted(set(demand), key=len):
         need = sum(n for other, n in demand.items() if other <= rooms)
         have = sum(hours[r] for r in rooms)
-        if need > have:
+        wishes: dict[str, int] = defaultdict(int)
+        for other, by_teacher in asked.items():
+            if other <= rooms:
+                for t, n in by_teacher.items():
+                    wishes[t] += n
+        names = ", ".join(sorted(rooms))
+        if need > have and wishes:
+            out.append(
+                pc.make_conflict(
+                    rule_id="RM-11",
+                    code="teacher_room_shortage",
+                    entity_type="room",
+                    entity_id=names,
+                    message=(
+                        f"{names} {'is' if len(rooms) == 1 else 'are'} needed for {need} classes a week but "
+                        f"{'has' if len(rooms) == 1 else 'have'} {have} open slots. Requested by "
+                        + ", ".join(f"{t} ({n} classes)" for t, n in sorted(wishes.items()))
+                        + ". Give some of them another room on the Faculty page."
+                    ),
+                    proven=True,
+                    context={"needed": need, "available": have, "teachers": sorted(wishes)},
+                )
+            )
+        elif need > have:
             label = " / ".join(sorted(labels[rooms]))
             out.append(
                 pc.make_conflict(
@@ -2138,6 +2557,8 @@ def solve_committee(
             )
     result["solve_s"] = run.base_solve_s + run.clock.elapsed()
     result["state"] = run.state.to_json(run.problem)
+    result["preferred_overflow"] = dict(run.state.overflow or {})
+    result["released"] = run.released() if result["placements"] is not None else []
     result["failed_days"] = [run.problem.days[d] for d in sorted(run.state.failed)]
     gc.collect()
     if result["proven_infeasible"] and run.problem.joint_in_gallery:

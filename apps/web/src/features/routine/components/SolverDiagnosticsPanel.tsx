@@ -19,6 +19,7 @@ import type {
   ResolvedFacultyOffDay,
   SolverOutcomeDiagnostics,
   SolverOutcomeStatus,
+  SolverSoftMetrics,
 } from "@/features/routine/types";
 import { cn } from "@/lib/utils";
 
@@ -28,6 +29,30 @@ interface OutcomeBannerMeta {
   toneClass: string;
   badgeTone: "lab" | "theory" | "joint" | "conflict" | "neutral";
   Icon: typeof CheckCircle;
+}
+
+/** What the finished routine could not keep, each with its reason. */
+function exceptionLines(soft: SolverSoftMetrics): { rule: string; text: string }[] {
+  return [
+    ...(soft.released_preferences ?? []).map((r) => ({
+      rule: "CAL-04",
+      text: `Given up: ${r.preference} (${r.count}). ${
+        r.proven
+          ? "Proven: the classes do not fit otherwise."
+          : "Not proven: the time ran out first. A longer run may keep it."
+      }`,
+    })),
+    ...(soft.preferred_slot_overflow ?? []).map((o) => ({
+      rule: "FAC-05",
+      text: `${o.teacher}: ${o.classes_outside} ${
+        o.classes_outside === 1 ? "class" : "classes"
+      } outside the preferred slots, because they cannot all fit there (${o.slots.join(", ")}).`,
+    })),
+    ...(soft.short_teaching_days_allowed ?? []).map((s) => ({
+      rule: "FAC-07",
+      text: `${s.teacher}: fewer than ${s.min_required} classes on ${s.days.join(", ")}. Their own week makes the minimum impossible.`,
+    })),
+  ];
 }
 
 function getOutcomeMeta(
@@ -88,6 +113,16 @@ function getOutcomeMeta(
           "border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)] text-[var(--sem-joint-ink)]",
         badgeTone: "joint",
         Icon: Question,
+      };
+    case "RULE_CHECK_FAILED":
+      return {
+        title: "The Finished Routine Broke a Rule",
+        description:
+          "A routine was made, but the final check found the problems below. No Excel file was saved and it cannot be published. Generate again.",
+        toneClass:
+          "border-[var(--sem-conflict-border)] bg-[var(--sem-conflict-bg)] text-[var(--sem-conflict-ink)]",
+        badgeTone: "conflict",
+        Icon: ShieldWarning,
       };
     case "INPUT_ERROR":
     default:
@@ -298,14 +333,14 @@ export function SolverDiagnosticsPanel({
 
             <div className="px-3.5 py-2.5">
               <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
-                SUST Break Splits
+                Guest Break Splits
                 <RuleBadge rule="FAC-06" />
               </div>
               <div className="font-mono-tabular mt-0.5 text-[13.5px] font-semibold text-[var(--ink-primary)]">
                 {soft.r9_sust_compactness
                   ? soft.r9_sust_compactness.sust_faculty_count > 0
                     ? `${soft.r9_sust_compactness.split_break_days} split day(s)`
-                    : "0 SUST faculty"
+                    : "No guests"
                   : "—"}
               </div>
             </div>
@@ -456,6 +491,25 @@ export function SolverDiagnosticsPanel({
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {exceptionLines(soft).length > 0 && (
+            <div
+              data-testid="scorecard-exceptions"
+              className="border-t border-[var(--border-subtle)] px-3.5 py-2.5"
+            >
+              <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                Allowed Exceptions
+              </div>
+              <ul className="space-y-1.5 text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                {exceptionLines(soft).map((line) => (
+                  <li key={line.text} className="flex items-start gap-2">
+                    <RuleBadge rule={line.rule} />
+                    <span>{line.text}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 

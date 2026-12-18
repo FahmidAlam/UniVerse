@@ -259,9 +259,8 @@ describe("Committee PDF Test Configuration Matrix (Faculty, Rooms, Courses & Set
 
     expect(assembled.config.guest_pending_availability_mode).toBe("open_until_declared");
     expect(assembled.config.consecutive_theory_course_codes).toEqual(["CSE-4115"]);
-    expect(assembled.config.policy_snapshot?.guest_pending_availability_mode).toBe(
-      "open_until_declared",
-    );
+    // One place only: Settings decides, the policy has no second copy.
+    expect(assembled.config.policy_snapshot).not.toHaveProperty("guest_pending_availability_mode");
     expect(assembled.config.rooms[0]?.unavailable_days).toEqual(["Friday", "Saturday"]);
     expect(assembled.config.rooms[1]?.booked_slots).toEqual([{ day: "Monday", period_idx: 2 }]);
     expect(assembled.config.rooms[1]?.calendar_pool).toBe("tri_semester");
@@ -308,9 +307,14 @@ describe("Committee PDF Test Configuration Matrix (Faculty, Rooms, Courses & Set
 
     // Universal Preferred (Soft vs Strict) + Avoided + Booked slots pickers
     fireEvent.click(screen.getByTestId("toggle-faculty-preferred-slots"));
-    const strictBtn = await screen.findByTestId("preferred-mode-strict");
-    fireEvent.click(strictBtn);
-    expect(strictBtn.getAttribute("aria-pressed")).toBe("true");
+    const onlyThese = await screen.findByTestId("faculty-only-these-slots");
+    // A guest never leaves their own slots, so it is on and cannot be changed.
+    expect(onlyThese.getAttribute("aria-checked")).toBe("true");
+    expect((onlyThese as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("faculty-category-permanent"));
+    expect(onlyThese.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(onlyThese);
+    expect(onlyThese.getAttribute("aria-checked")).toBe("true");
 
     fireEvent.click(screen.getByTestId("toggle-faculty-avoided-slots"));
     expect(await screen.findByTestId("faculty-avoided-slots")).toBeTruthy();
