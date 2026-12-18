@@ -102,7 +102,7 @@ def _subscript_assignments(module: str, variable: str) -> set[str]:
 
 def test_ids_are_valid_unique_and_grouped_by_domain():
     ids = [r.id for r in rr.RULES]
-    assert len(ids) == len(set(ids)) == 61
+    assert len(ids) == len(set(ids)) == 62
     assert all(rr.RULE_ID_PATTERN.match(i) for i in ids)
     assert [d.prefix for d in rr.DOMAINS] == ["CAL", "SEC", "FAC", "CRS", "RM", "ING", "GOV"]
     for domain in rr.DOMAINS:
@@ -117,7 +117,7 @@ def test_ids_are_valid_unique_and_grouped_by_domain():
 def test_every_policy_violation_key_is_registered():
     emitted = _emitted_policy_violation_keys()
     assert emitted == set(rr.POLICY_VIOLATION_KEYS)
-    assert len(rr.POLICY_VIOLATION_KEYS) == 34
+    assert len(rr.POLICY_VIOLATION_KEYS) == 35
     for key in emitted:
         assert rr.rule_for_violation_key(key), key
 

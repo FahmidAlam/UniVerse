@@ -1,7 +1,7 @@
 # UniVerse — Exact Inventory of All System Rules
 
 > **Purpose:** Complete, source-verified inventory of every scheduling, validation, ingest, room, faculty, section, distribution, and database rule currently present in UniVerse — capturing its **exact current ID (or lack of ID)**, exact mechanics/thresholds, and every place it appears across `engine/`, `supabase/`, `apps/web/`, and `lib/`.
-> **Status (2026-12-17):** Harmonization complete; 8 committee rules added (§0.4), then 6 more on 2026-12-18 (`SEC-09` to `SEC-11`, `FAC-12`, `RM-10`, `RM-11`). §0 is the current state. §1–§5 are the audit baseline taken before the change and keep the old names on purpose.
+> **Status (2026-12-17):** Harmonization complete; 8 committee rules added (§0.4), then 6 more on 2026-12-18 (`SEC-09` to `SEC-11`, `FAC-12`, `RM-10`, `RM-11`) and `FAC-13` on 2026-12-19. §0 is the current state. §1–§5 are the audit baseline taken before the change and keep the old names on purpose.
 
 ---
 
@@ -43,6 +43,7 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 | `FAC-10` | Adjunct Compact Days | Faculty Availability & Workload | — | hybrid | `adjunct_compactness_violations` |
 | `FAC-11` | Teachers to Be Appointed | Faculty Availability & Workload | — | hard | — |
 | `FAC-12` | Adjunct Days Off Together | Faculty Availability & Workload | — | soft | — |
+| `FAC-13` | Full-Time Days Off in a Row | Faculty Availability & Workload | — | hard | `faculty_consecutive_days_off_violations` |
 | `CRS-01` | Sessional Weekly Classes & 2+1 Pattern | Courses, Credits & Assignments | `R12` · `D5` | hybrid | `r12_sessional_pattern_violations` |
 | `CRS-02` | Theory Credit Pattern & Low-Credit Blocks | Courses, Credits & Assignments | `R13` · `D2` | hard | `r13_low_credit_theory_violations` |
 | `CRS-03` | One Class of a Course per Day | Courses, Credits & Assignments | — | hybrid | `same_day_sessions` |
@@ -98,6 +99,7 @@ Every rule has one ID of the form `DOMAIN-NN`. The source of truth is `engine/ru
 | `SEC-10` Required Section Days Off | Batches | `section_policies.required_off_days` |
 | `SEC-11` Total Gaps a Day | Committee Rules | `policy_payload.section_max_total_gaps` |
 | `FAC-12` Adjunct Days Off Together | Committee Rules | `policy_payload.adjunct_prefer_consecutive_off_days` |
+| `FAC-13` Full-Time Days Off in a Row | Committee Rules; chosen days in Faculty | `policy_payload.faculty_consecutive_off_days`, `timetable_faculty.off_days` |
 | `RM-10` Rooms Closed to a Batch | Rooms | `timetable_rooms.excluded_batches_theory`, `excluded_batches_lab` |
 | `RM-11` Rooms Requested by a Teacher | Faculty | `timetable_faculty.required_rooms_theory`, `required_rooms_lab` |
 | `FAC-09` Weekly Days Off for Every Teacher | Committee Rules | `policy_payload` |

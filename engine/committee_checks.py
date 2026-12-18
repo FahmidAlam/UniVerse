@@ -255,6 +255,13 @@ def _check_teachers(offerings, rows, cfg, days, topology, record: Record, elsewh
                 "faculty_weekly_days_off_violations",
                 {"teacher": t, "teaching_days": len(week), "max_days": cap, "days_off_needed": len(days) - cap},
             )
+        if policy.faculty_consecutive_off_days and emp in ("permanent", "contractual"):
+            calendar = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+            if not any(calendar[i - 1] not in week and calendar[i] not in week for i in range(7)):
+                record(
+                    "faculty_consecutive_days_off_violations",
+                    {"teacher": t, "days_off": [day for day in days if day not in week]},
+                )
         own_max = profile.get("max_classes_per_day")
         if own_max:
             for day, ps in sorted(week.items()):

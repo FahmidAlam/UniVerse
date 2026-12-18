@@ -918,6 +918,35 @@ export const RULE_REGISTRY_SNAPSHOT = {
       ]
     },
     {
+      "id": "FAC-13",
+      "domain": "FAC",
+      "title": "Full-Time Days Off in a Row",
+      "short_label": "Days Off in a Row",
+      "legacy_ids": [],
+      "enforcement": "hard",
+      "status": "active",
+      "summary": "Every full-time and contractual teacher gets at least two days off in a row each week. Saturday and Sunday count as next to each other. Days chosen on the Faculty page are kept; for everyone else the solver picks the pair that suits the routine best. Adjuncts and guests are not covered.",
+      "configurable_at": [
+        "/admin/scheduling",
+        "/admin/timetable/faculty"
+      ],
+      "preflight_check_ids": [],
+      "conflict_codes": [
+        "no_days_off_in_a_row"
+      ],
+      "violation_keys": [
+        "faculty_consecutive_days_off_violations"
+      ],
+      "violation_labels": {
+        "faculty_consecutive_days_off_violations": "Days Off in a Row Violations"
+      },
+      "soft_metric_keys": [],
+      "db_targets": [
+        "policy_snapshots.policy_payload",
+        "timetable_faculty.off_days"
+      ]
+    },
+    {
       "id": "CRS-01",
       "domain": "CRS",
       "title": "Sessional Weekly Classes & 2+1 Pattern",
@@ -1768,6 +1797,7 @@ export const RULE_REGISTRY_SNAPSHOT = {
     "section_daily_span_violations",
     "tri_semester_room_pool_violations",
     "faculty_weekly_days_off_violations",
+    "faculty_consecutive_days_off_violations",
     "adjunct_compactness_violations",
     "section_weekly_day_violations",
     "friday_layout_violations",

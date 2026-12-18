@@ -102,6 +102,8 @@ class TeacherRule:
     #: Slots that must be filled before any other (FAC-05); empty when the rule does not apply.
     preferred: frozenset[Slot] = frozenset()
     guest: bool = False
+    #: The days of each pair that would do as two days off in a row (FAC-13); empty when nothing is required.
+    off_pairs: tuple[tuple[int, ...], ...] = ()
 
     def most_on(self, di: int) -> int | None:
         """Most classes on a day, after the booked periods that count."""
@@ -559,6 +561,27 @@ def weekly_day_cap(cfg: dict[str, Any], days: list[str]) -> int | None:
     return min(len(days), max(1, 7 - policy.faculty_min_days_off))
 
 
+def keeps_days_off_together(employment_type: str, policy: Any) -> bool:
+    """Full-time and contractual teachers get two days off in a row (FAC-13)."""
+    return bool(
+        policy is not None and policy.faculty_consecutive_off_days and employment_type in ("permanent", "contractual")
+    )
+
+
+def days_off_pairs(days: list[str]) -> tuple[tuple[int, ...], ...]:
+    """Every two neighbouring days of the repeating week, as indexes of the days that have classes.
+
+    Saturday and Sunday are neighbours. A day without any classes is always off, so it
+    is left out of its pairs; when two such days meet, nothing is left to require.
+    """
+    index = {day: di for di, day in enumerate(days)}
+    pairs = tuple(
+        tuple(index[day] for day in (today, tomorrow) if day in index)
+        for today, tomorrow in zip(pc.domain.WEEK_DAYS, [*pc.domain.WEEK_DAYS[1:], pc.domain.WEEK_DAYS[0]])
+    )
+    return () if () in pairs else pairs
+
+
 def load_elsewhere(offerings: list[dict[str, Any]]) -> dict[str, int]:
     """Weekly classes per teacher that this routine leaves out (SEC-06).
 
@@ -662,6 +685,7 @@ def _teacher_rules(
             },
             preferred=preferred_first(profile, days, pidx, pmeta),
             guest=pc.is_guest(profile),
+            off_pairs=days_off_pairs(days) if keeps_days_off_together(emp, policy) else (),
         )
     return rules
 

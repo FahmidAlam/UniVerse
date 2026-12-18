@@ -22,6 +22,8 @@ export interface CalendarDayTarget {
 
 export interface CommitteeRulePolicy {
   faculty_min_days_off: number | null;
+  /** Full-time and contractual teachers get two days off in a row. */
+  faculty_consecutive_off_days: boolean;
   light_load_extra_day_off: boolean;
   light_load_max_classes: number;
   adjunct_day_limits: AdjunctDayLimits | null;
@@ -64,6 +66,7 @@ export const FRIDAY_LIMIT = 5;
 
 export const COMMITTEE_RULE_DEFAULTS: CommitteeRulePolicy = {
   faculty_min_days_off: 2,
+  faculty_consecutive_off_days: true,
   light_load_extra_day_off: true,
   light_load_max_classes: 8,
   adjunct_day_limits: DEFAULT_ADJUNCT_DAY_LIMITS,
@@ -146,6 +149,7 @@ export function readCommitteeRules(raw: Raw): CommitteeRulePolicy {
   const fridayMax = whole(raw.friday_max_classes, FRIDAY_LIMIT, 2, FRIDAY_LIMIT);
   return {
     faculty_min_days_off: optionalWhole(raw, "faculty_min_days_off", 6),
+    faculty_consecutive_off_days: flag(raw, "faculty_consecutive_off_days"),
     light_load_extra_day_off: flag(raw, "light_load_extra_day_off"),
     light_load_max_classes: whole(
       raw.light_load_max_classes,

@@ -478,6 +478,17 @@ RULES: tuple[RuleEntry, ...] = (
         soft_metric_keys=("adjuncts_with_split_days_off",),
         db_targets=("policy_snapshots.policy_payload",),
     ),
+    RuleEntry(
+        id="FAC-13",
+        title="Full-Time Days Off in a Row",
+        short_label="Days Off in a Row",
+        enforcement="hard",
+        summary="Every full-time and contractual teacher gets at least two days off in a row each week. Saturday and Sunday count as next to each other. Days chosen on the Faculty page are kept; for everyone else the solver picks the pair that suits the routine best. Adjuncts and guests are not covered.",
+        configurable_at=(ROUTE_SCHEDULING, ROUTE_FACULTY),
+        conflict_codes=("no_days_off_in_a_row",),
+        violation_labels={"faculty_consecutive_days_off_violations": "Days Off in a Row Violations"},
+        db_targets=("policy_snapshots.policy_payload", "timetable_faculty.off_days"),
+    ),
     # ── CRS ────────────────────────────────────────────────────────────────
     RuleEntry(
         id="CRS-01",
@@ -840,6 +851,7 @@ POLICY_VIOLATION_KEYS: tuple[str, ...] = (
     "section_daily_span_violations",
     "tri_semester_room_pool_violations",
     "faculty_weekly_days_off_violations",
+    "faculty_consecutive_days_off_violations",
     "adjunct_compactness_violations",
     "section_weekly_day_violations",
     "friday_layout_violations",

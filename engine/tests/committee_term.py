@@ -32,6 +32,7 @@ ALL_RULES: dict[str, Any] = {
     "daily_slot_count": 7,
     "allow_theory_in_cse_labs": True,
     "faculty_min_days_off": 2,
+    "faculty_consecutive_off_days": True,
     "light_load_extra_day_off": True,
     "light_load_max_classes": 8,
     "adjunct_day_limits": {
