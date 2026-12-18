@@ -12,6 +12,7 @@ import {
   type DistributionBoardSnapshot,
 } from "@/features/admin/services/courseAssignmentsService";
 import {
+  ACADEMIC_WEEK_DAYS,
   deleteFacultyRecords,
   fetchFaculty,
   isGuestTeacher,
@@ -260,6 +261,20 @@ export function appointmentProblems({
     problems.push({
       classId: null,
       message: `Classes on ${days} days leave fewer than ${policy.faculty_min_days_off} days off`,
+    });
+  }
+  const isFree = (day: string) => !perDay.has(day);
+  const restsTwoDaysInARow = ACADEMIC_WEEK_DAYS.some(
+    (day, i) => isFree(day) && isFree(ACADEMIC_WEEK_DAYS[(i + 1) % ACADEMIC_WEEK_DAYS.length]!),
+  );
+  if (
+    policy.faculty_consecutive_off_days &&
+    (type === "permanent" || type === "contractual") &&
+    !restsTwoDaysInARow
+  ) {
+    problems.push({
+      classId: null,
+      message: "These classes leave no two days off in a row, which full-time and contractual teachers get",
     });
   }
   const limits = policy.adjunct_day_limits;

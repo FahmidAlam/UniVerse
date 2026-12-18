@@ -216,6 +216,30 @@ describe("teachers still to be appointed", () => {
     expect(check(person("T1")).join()).toContain("They already teach CSE-2221 · 64-G");
   });
 
+  it("keeps two days off in a row for full-time and contractual teachers only", () => {
+    // Monday, Wednesday and Friday, then Saturday: no two free days touch.
+    const spread = ["Monday", "Wednesday", "Friday", "Saturday"].map((day, i) =>
+      held(`CSE-30${i}0`, "63-A", "N9", day, 1),
+    );
+    const told = (type: string, days = spread, on = true) =>
+      appointmentProblems({
+        classes: days,
+        routine: days,
+        teacher: person("NEW", { employment_type: type as never }),
+        rowsAfter: [],
+        periods,
+        workingDays: getDefaultSettings().working_days,
+        policy: { ...policy, faculty_consecutive_off_days: on },
+        labCodes: new Set(),
+      }).some((p) => p.message.includes("two days off in a row"));
+    expect(told("permanent")).toBe(true);
+    expect(told("contractual")).toBe(true);
+    expect(told("adjunct")).toBe(false);
+    expect(told("permanent", spread, false)).toBe(false);
+    // Without the Saturday class, Saturday and Sunday are the pair.
+    expect(told("permanent", spread.slice(0, 3))).toBe(false);
+  });
+
   it("keeps fixed slots of a SUST guest", () => {
     const guest = person("G", {
       preferred_slots: [{ day: "Sunday", period_idx: 2 }],

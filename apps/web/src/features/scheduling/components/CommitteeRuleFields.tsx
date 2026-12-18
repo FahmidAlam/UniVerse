@@ -387,6 +387,14 @@ export function FacultyRuleFields({ policy, onChange }: RuleFieldsProps) {
         />
       </ToggleRow>
       <ToggleRow
+        id="policy-days-off-in-a-row"
+        title="Two days off in a row for full-time and contractual teachers"
+        rule="FAC-13"
+        hint="Always kept. Days chosen on the Faculty page are used; for everyone else the solver picks the pair that suits the routine best. Saturday and Sunday count as next to each other."
+        checked={policy.faculty_consecutive_off_days}
+        onChange={(faculty_consecutive_off_days) => onChange({ faculty_consecutive_off_days })}
+      />
+      <ToggleRow
         id="policy-light-load"
         title="Extra day off for a light load"
         rule="FAC-09"

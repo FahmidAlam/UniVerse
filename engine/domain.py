@@ -646,6 +646,7 @@ class CalendarDayTarget:
 #: shows and sends explicit values, so nothing is switched on silently.
 COMMITTEE_RULE_FIELDS = (
     'faculty_min_days_off',
+    'faculty_consecutive_off_days',
     'light_load_extra_day_off',
     'light_load_max_classes',
     'adjunct_day_limits',
@@ -907,6 +908,7 @@ class CommitteePolicySnapshot:
     faculty_min_classes_per_day: int | None = None
     count_booked_in_daily_load: bool = False
     adjunct_prefer_consecutive_off_days: bool = False
+    faculty_consecutive_off_days: bool = False
 
     def __post_init__(self):
         if self.faculty_min_days_off is not None:
@@ -1072,6 +1074,7 @@ class CommitteePolicySnapshot:
             raise ValueError('section_day_targets must be a JSON object')
         return {
             'faculty_min_days_off': optional_int('faculty_min_days_off'),
+            'faculty_consecutive_off_days': _policy_bool(merged.get('faculty_consecutive_off_days')),
             'light_load_extra_day_off': _policy_bool(merged.get('light_load_extra_day_off')),
             'light_load_max_classes': number('light_load_max_classes', 8),
             'adjunct_day_limits': AdjunctDayLimitPolicy.from_dict(raw_limits) if raw_limits else None,
@@ -1107,6 +1110,7 @@ class CommitteePolicySnapshot:
         """True when any of the Spring 2027 committee rules is switched on."""
         return bool(
             self.faculty_min_days_off is not None
+            or self.faculty_consecutive_off_days
             or self.light_load_extra_day_off
             or self.adjunct_day_limits is not None
             or self.adjunct_two_classes_consecutive
@@ -1150,6 +1154,7 @@ class CommitteePolicySnapshot:
             'allow_theory_in_cse_labs': self.allow_theory_in_cse_labs,
             'consecutive_theory_course_codes': list(self.consecutive_theory_course_codes),
             'faculty_min_days_off': self.faculty_min_days_off,
+            'faculty_consecutive_off_days': self.faculty_consecutive_off_days,
             'light_load_extra_day_off': self.light_load_extra_day_off,
             'light_load_max_classes': self.light_load_max_classes,
             'adjunct_day_limits': self.adjunct_day_limits.to_dict() if self.adjunct_day_limits else None,

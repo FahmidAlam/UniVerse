@@ -1,9 +1,11 @@
 """What one teacher's week needs on its own, with every other teacher ignored.
 
-Two rules have an exception that must be proven, never assumed:
+Three rules are settled here. Two have an exception that must be proven, never assumed:
 
 * preferred slots are a must, unless the classes cannot all fit in them (FAC-05);
 * a teaching day has a minimum number of classes, unless that is impossible (FAC-07).
+
+The third, two days off in a row (FAC-13), has no exception.
 
 Each teacher's own classes are solved exactly here. Other teachers, sections and
 rooms are left out, so whatever this calls necessary is necessary in the full
@@ -36,11 +38,11 @@ class TeacherNeed:
 def teacher_need(problem: "cpm.Problem", acronym: str) -> TeacherNeed:
     """Fewest classes outside the preferred slots, then fewest short teaching days."""
     if acronym not in problem.needs:
-        problem.needs[acronym] = _solve(problem, problem.teachers[acronym])
+        problem.needs[acronym] = week_need(problem, problem.teachers[acronym])
     return problem.needs[acronym]
 
 
-def _solve(problem: "cpm.Problem", rule: "cpm.TeacherRule") -> TeacherNeed:
+def week_need(problem: "cpm.Problem", rule: "cpm.TeacherRule") -> TeacherNeed:
     items = [item for item in problem.items if rule.acronym in item.teachers]
     model = cp_model.CpModel()
     at: dict[tuple[int, int, int], Any] = {}
@@ -64,7 +66,8 @@ def _solve(problem: "cpm.Problem", rule: "cpm.TeacherRule") -> TeacherNeed:
             for di in range(len(problem.days)):
                 model.Add(2 * _on_day(at, problem.items[link.lab], di) >= _on_day(at, problem.items[link.theory], di))
 
-    days_used, short_days = [], []
+    days_used: dict[int, Any] = {}
+    short_days = []
     for di in range(len(problem.days)):
         busy = {
             p: sum(at[i.index, di, p] for i in items if (i.index, di, p) in at)
@@ -80,7 +83,7 @@ def _solve(problem: "cpm.Problem", rule: "cpm.TeacherRule") -> TeacherNeed:
         most = len(busy) if rule.daily_max is None else min(len(busy), max(0, rule.daily_max - booked))
         model.Add(total <= most * on)
         model.Add(total >= on)
-        days_used.append(on)
+        days_used[di] = on
         if rule.daily_min > 1:
             short = model.NewBoolVar("")
             model.Add(total + booked >= rule.daily_min * on - rule.daily_min * short)
@@ -89,7 +92,8 @@ def _solve(problem: "cpm.Problem", rule: "cpm.TeacherRule") -> TeacherNeed:
             model.Add(total >= 2 * on)
         if rule.max_gap is not None and not rule.two_consecutive:
             _gap(model, [busy.get(p, 0) for p in problem.topology.regular_pidx], rule.max_gap)
-    model.Add(sum(days_used) <= rule.max_days)
+    model.Add(sum(days_used.values()) <= rule.max_days)
+    two_days_off_in_a_row(model, rule.off_pairs, days_used)
 
     fewest_outside = 0
     if rule.preferred:
@@ -104,6 +108,19 @@ def _solve(problem: "cpm.Problem", rule: "cpm.TeacherRule") -> TeacherNeed:
         # With a proven overflow this cannot happen; without one the week itself does not fit.
         return TeacherNeed(possible=bool(rule.preferred), outside=fewest_outside)
     return TeacherNeed(outside=fewest_outside, short_days=fewest_short)
+
+
+def two_days_off_in_a_row(model: cp_model.CpModel, pairs: tuple[tuple[int, ...], ...], teaches: dict[int, Any]) -> None:
+    """Keep both days of at least one pair free (FAC-13). `teaches` holds 0/1 per day; a missing day is free."""
+    if not pairs:
+        return
+    chosen = []
+    for pair in pairs:
+        free = model.NewBoolVar("")
+        for di in pair:
+            model.Add(teaches.get(di, 0) + free <= 1)
+        chosen.append(free)
+    model.AddBoolOr(chosen)
 
 
 def _least(model: cp_model.CpModel, amount: Any) -> tuple[int, int]:

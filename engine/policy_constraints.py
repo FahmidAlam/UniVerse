@@ -3744,9 +3744,15 @@ def validate_policy_compliance(
             elif len(declared) >= 2:
                 resolved = list(declared)
             else:
+                # Name two free days that are next to each other when there are such days.
+                pairs = [
+                    (a, b) for a, b in zip(days, [*days[1:], days[0]])
+                    if a in free and b in free and domain.is_valid_consecutive_weekend((a, b))
+                ]
                 extra_needed = max(0, 2 - len(declared))
-                extra_free = [d for d in free if d not in declared][:extra_needed]
-                resolved = list(declared) + extra_free
+                spare = [d for d in free if d not in declared][:extra_needed]
+                chosen = next((p for p in pairs if set(declared) <= set(p)), pairs[0] if pairs else spare)
+                resolved = declared + [d for d in chosen if d not in declared]
             provenance = (
                 "declared"
                 if len(declared) >= 2

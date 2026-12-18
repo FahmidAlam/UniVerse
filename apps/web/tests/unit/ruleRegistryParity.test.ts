@@ -66,8 +66,8 @@ describe("rule registry parity with the engine", () => {
   });
 
   it("labels all 34 committee-policy counters and the 19 blocking counters", () => {
-    expect(POLICY_VIOLATION_KEYS).toHaveLength(34);
-    expect(Object.keys(POLICY_VIOLATION_LABELS)).toHaveLength(34);
+    expect(POLICY_VIOLATION_KEYS).toHaveLength(35);
+    expect(Object.keys(POLICY_VIOLATION_LABELS)).toHaveLength(35);
     for (const key of POLICY_VIOLATION_KEYS) {
       expect(getRuleForViolationKey(key)).not.toBeNull();
       expect(POLICY_VIOLATION_LABELS[key]).not.toBe(key);

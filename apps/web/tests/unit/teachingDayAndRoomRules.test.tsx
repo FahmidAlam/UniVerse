@@ -196,6 +196,7 @@ describe("the saved policy", () => {
       faculty_min_classes_per_day: 2,
       count_booked_in_daily_load: false,
       adjunct_prefer_consecutive_off_days: false,
+      faculty_consecutive_off_days: true,
     });
     expect((screen.getByTestId("save-policy-snapshot-btn") as HTMLButtonElement).disabled).toBe(true);
   });
@@ -214,6 +215,7 @@ describe("the saved policy", () => {
     });
     fireEvent.click(screen.getByTestId("policy-count-booked"));
     fireEvent.click(screen.getByTestId("policy-adjunct-off-days"));
+    fireEvent.click(screen.getByTestId("policy-days-off-in-a-row"));
     fireEvent.click(screen.getByTestId("save-policy-snapshot-btn"));
     await waitFor(() => expect(save).toHaveBeenCalled());
     expect(save.mock.calls[0]![0].policyPayload).toMatchObject({
@@ -221,6 +223,7 @@ describe("the saved policy", () => {
       faculty_min_classes_per_day: 1,
       count_booked_in_daily_load: true,
       adjunct_prefer_consecutive_off_days: true,
+      faculty_consecutive_off_days: false,
     });
   });
 

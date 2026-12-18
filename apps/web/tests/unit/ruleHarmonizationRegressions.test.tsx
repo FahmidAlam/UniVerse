@@ -108,11 +108,11 @@ describe("validation ledger (GOV-03)", () => {
     const toggle = await screen.findByRole("button", {
       name: /Validation Diagnostic Ledger/i,
     });
-    expect(toggle.textContent).toContain("2 failing / 53 checks");
+    expect(toggle.textContent).toContain("2 failing / 54 checks");
     if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
 
     const ledger = screen.getByTestId("validation-ledger-rows");
-    expect(within(ledger).getAllByTestId(/^validation-row-/)).toHaveLength(53);
+    expect(within(ledger).getAllByTestId(/^validation-row-/)).toHaveLength(54);
     const ecl = within(ledger).getByTestId(
       "validation-row-r10_ecl_window_violations",
     );

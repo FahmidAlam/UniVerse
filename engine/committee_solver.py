@@ -30,7 +30,7 @@ import math
 import random
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from ortools.graph.python import linear_sum_assignment
@@ -39,7 +39,7 @@ from ortools.sat.python import cp_model
 import committee_problem as cpm
 import policy_constraints as pc
 from committee_problem import FREE, PAIR, TWO_PLUS_ONE, Item, Problem
-from teacher_week import teacher_need
+from teacher_week import teacher_need, two_days_off_in_a_row, week_need
 
 STATE_VERSION = 2
 
@@ -531,6 +531,8 @@ def _day_plan(
                 model.Add(sum(terms) >= 2 * on)
         if active and "teacher_days" not in skip_rules:
             model.Add(sum(active) <= rule.max_days)
+        if "days_off_pair" not in skip_rules:
+            two_days_off_in_a_row(model, rule.off_pairs, on_day)
         if short_days:
             model.Add(sum(short_days) <= teacher_need(problem, t).short_days)
         if problem.scatter_penalty and rule.employment_type == "adjunct" and on_day:
@@ -1301,6 +1303,7 @@ def _teacher_rows(model, problem, free_days, fixed, u, plan, overflow, penalties
     for t, indexes in taught.items():
         rule = problem.teachers[t]
         active_vars = []
+        teaches: dict[int, Any] = dict.fromkeys(fixed_load[t], 1)
         short_days = []
         if rule.preferred:
             inside = {
@@ -1333,6 +1336,7 @@ def _teacher_rows(model, problem, free_days, fixed, u, plan, overflow, penalties
                 model.Add(total <= cap * on)
                 model.Add(total >= on)
                 active_vars.append(on)
+                teaches[di] = on
                 if rule.two_consecutive:
                     model.Add(total >= 2 * on)
                 least = rule.daily_min - rule.booked.get(di, 0)
@@ -1373,6 +1377,7 @@ def _teacher_rows(model, problem, free_days, fixed, u, plan, overflow, penalties
                     penalties.append(W_HALF_DAY * split)
         if plan is None and active_vars:
             model.Add(sum(active_vars) <= rule.max_days - len(fixed_load[t]))
+            two_days_off_in_a_row(model, rule.off_pairs, teaches)
         if short_days:
             already = sum(n + rule.booked.get(di, 0) < rule.daily_min for di, n in fixed_load[t].items())
             model.Add(sum(short_days) <= max(0, teacher_need(problem, t).short_days - already))
@@ -2141,6 +2146,7 @@ RULE_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("shapes", "SEC-11", "the limits on gaps and on the last two slots in a section's day"),
     ("rooms", "RM-02", "the rooms available for each type of class"),
     ("teacher_days", "FAC-09", "the weekly teaching-day limits of teachers"),
+    ("days_off_pair", "FAC-13", "two days off in a row for full-time and contractual teachers"),
     ("teacher_daily", "FAC-07", "the daily class limit of teachers"),
     ("teacher_min", "FAC-07", "the fewest classes a teacher has on a teaching day"),
     ("adjunct_pair", "FAC-10", "adjunct classes back to back"),
@@ -2327,6 +2333,21 @@ def direct_conflicts(problem: Problem) -> list[dict[str, Any]]:
                     context={"load": rule.load, "capacity": best, "max_days": rule.max_days},
                 )
             )
+        elif not teacher_need(problem, t).possible and _only_the_pair_is_impossible(problem, rule):
+            out.append(
+                pc.make_conflict(
+                    rule_id="FAC-13",
+                    code="no_days_off_in_a_row",
+                    entity_type="faculty",
+                    entity_id=t,
+                    message=(
+                        f"{t}'s {rule.load} classes leave no two days off in a row, even with everyone else left out. "
+                        f"Change the days off or booked slots of {t} on the Faculty page, or give away some classes."
+                    ),
+                    proven=True,
+                    context={"load": rule.load, "max_days": rule.max_days},
+                )
+            )
         elif not teacher_need(problem, t).possible:
             out.append(
                 pc.make_conflict(
@@ -2348,6 +2369,10 @@ def direct_conflicts(problem: Problem) -> list[dict[str, Any]]:
     if not cfg.get("allow_online_periods"):
         out += room_shortages(problem)
     return out
+
+
+def _only_the_pair_is_impossible(problem: Problem, rule: cpm.TeacherRule) -> bool:
+    return bool(rule.off_pairs) and week_need(problem, replace(rule, off_pairs=())).possible
 
 
 def _narrowed_to_nothing(item: Item, source: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any] | None:

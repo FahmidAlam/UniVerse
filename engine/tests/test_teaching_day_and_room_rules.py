@@ -336,6 +336,65 @@ def test_preferring_days_off_in_a_row_never_stops_a_routine():
 # ── One verdict, wherever the routine comes from ────────────────────────────
 
 
+# ── Two days off in a row for full-time and contractual teachers ────────────
+
+PAIRS = [set(p) for p in zip(term.DAYS, [*term.DAYS[1:], term.DAYS[0]])]
+
+
+def rests(rows, acronym):
+    off = set(term.DAYS) - set(week(rows, teacher_code=acronym))
+    return any(pair <= off for pair in PAIRS)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_full_time_and_contractual_teachers_rest_two_days_in_a_row(seed):
+    rows = term.all_rows(solved(term.raw_config(), seed=seed))
+    assert [t for t in ("PA", "PB", "PC", "PD", "PE", "PF") if not rests(rows, t)] == []
+
+
+def spread(days, acronym="PB"):
+    return [{**r, "teacher_code": acronym, "teachers": [acronym]} for day in days for r in day_rows((1, 2), day)]
+
+
+@pytest.mark.parametrize(
+    ("days", "acronym", "split"),
+    [
+        (("Monday", "Wednesday", "Friday", "Saturday"), "PB", True),  # full-time
+        (("Monday", "Wednesday", "Friday", "Saturday"), "PC", True),  # contractual
+        (("Monday", "Wednesday", "Friday", "Saturday"), "ADA", False),  # adjuncts are not covered
+        (("Monday", "Wednesday", "Friday"), "PB", False),  # Saturday and Sunday are next to each other
+        (("Sunday", "Monday", "Tuesday", "Wednesday", "Saturday"), "PB", False),
+    ],
+)
+def test_split_days_off_are_caught_in_any_routine(days, acronym, split):
+    key = "faculty_consecutive_days_off_violations"
+    assert (key in found(spread(days, acronym))) is split
+    assert key not in found(spread(days, acronym), term.raw_config({"faculty_consecutive_off_days": False}))
+
+
+@pytest.mark.parametrize(("employment_type", "named"), [("permanent", True), ("contractual", True), ("adjunct", False)])
+def test_days_off_in_a_row_that_cannot_be_kept_are_named(employment_type, named):
+    # Six classes and exactly six open slots, on four days that leave no two free days together.
+    config = term.edit_faculty(
+        term.raw_config({"faculty_min_classes_per_day": 1}), "PB", employment_type=employment_type,
+        preferred_slots_mode="strict",
+        preferred_slots=term.slots({"Monday": [1, 2], "Wednesday": [1, 2], "Friday": [1], "Saturday": [1]}),
+        external_blocked_slots=[],
+    )
+    cfg = solver._normalize_config(config)
+    problem = cpm.build_problem(solver.policy_constraints.apply_policy_to_dataset(term.dataset(), cfg), cfg)
+    assert problem.teachers["PB"].load == 6
+    conflicts = [c for c in committee_solver.direct_conflicts(problem) if c["code"] == "no_days_off_in_a_row"]
+    assert [c["entity_id"] for c in conflicts] == (["PB"] if named else [])
+
+
+def test_the_days_off_shown_are_the_pair():
+    rows = spread(("Sunday", "Monday", "Wednesday", "Saturday"))
+    result = term.judge(rows)
+    shown = json.dumps(result, default=str)
+    assert '"Thursday", "Friday"' in shown
+
+
 @pytest.fixture(scope="module")
 def finished():
     result = term.solve()
@@ -432,6 +491,7 @@ AGREED = {
     "FAC-05": ("proven not to fit", "never because time ran out", "Guests"),
     "FAC-07": ("impossible is exempt", "Booked slots count"),
     "FAC-12": ("never blocks",),
+    "FAC-13": ("Days chosen on the Faculty page are kept", "Adjuncts and guests are not covered"),
 }
 
 
