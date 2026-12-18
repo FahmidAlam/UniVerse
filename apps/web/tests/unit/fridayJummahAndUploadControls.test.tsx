@@ -332,7 +332,7 @@ describe("Dynamic Friday Jummah Period & Intuitive Upload Validation Rules", () 
     expect(parseSpy).toHaveBeenCalledTimes(3);
   });
 
-  it("TimetableSettingsPage renders dynamic Friday Jummah Break selector and syncs when midday break moves", async () => {
+  it("TimetableSettingsPage renders dynamic Friday Jummah Break selector and keeps the choice when midday break moves", async () => {
     const initial = settingsService.getDefaultSettings();
     vi.spyOn(settingsService, "fetchTimetableSettings").mockResolvedValue(initial);
 
@@ -353,7 +353,7 @@ describe("Dynamic Friday Jummah Period & Intuitive Upload Validation Rules", () 
     expect(select.options.length).toBeGreaterThanOrEqual(7);
     expect(select.options[0]?.textContent).toContain("Disabled (No Jummah Block)");
     expect(Array.from(select.options).some((o) => o.textContent?.includes("Recommended for Jummah"))).toBe(true);
-    // Period 4 is now 12:25–13:40? Check whatever slot overlaps 12:55-14:10 is selected automatically
+    // The saved slot stays; another one is only recommended.
     expect(select.value).not.toBe("");
 
     fireEvent.change(select, { target: { value: "" } });

@@ -88,7 +88,6 @@ class TeacherRule:
     daily_max: int | None
     daily_target: int | None
     max_days: int
-    min_days: int
     target_days: int | None
     max_gap: int | None
     preferred_gap: int | None
@@ -97,6 +96,16 @@ class TeacherRule:
     course_count: int | None
     day_limit: int | None
     light_load: bool
+    daily_min: int = 1
+    #: Booked periods per day that count toward the daily minimum and maximum (FAC-07).
+    booked: dict[int, int] = field(default_factory=dict)
+    #: Slots that must be filled before any other (FAC-05); empty when the rule does not apply.
+    preferred: frozenset[Slot] = frozenset()
+    guest: bool = False
+
+    def most_on(self, di: int) -> int | None:
+        """Most classes on a day, after the booked periods that count."""
+        return None if self.daily_max is None else max(0, self.daily_max - self.booked.get(di, 0))
 
 
 @dataclass
@@ -109,8 +118,10 @@ class SectionRule:
     target_max: int | None
     hard_max: int | None
     max_gap: int
+    max_total_gap: int | None
     target_days: int | None
     max_days: int
+    days_off: frozenset[int]
     weekend: frozenset[int] | None
     needs_weekend: bool
     in_spread: bool
@@ -145,17 +156,33 @@ class Problem:
     links: list[Link]
     room_open: dict[str, dict[int, frozenset[int]]]
     friday: int | None
+    #: Friday slots before and after the Jummah slot; None when a section may use both sides.
+    friday_sides: tuple[tuple[int, ...], tuple[int, ...]] | None
+    #: The last two daytime slots, which may not be a section's only two classes (SEC-09).
+    closing_pair: tuple[int, int] | None
     friday_preferred: int
     friday_max: int
     batch_spread: int | None
+    scatter_penalty: bool  # keep an adjunct's days off together (FAC-12)
     avoid_ranks: list[int]
     # Students of other departments: no section rules, but never two classes at once.
     guest_groups: dict[Group, tuple[int, ...]] = field(default_factory=dict)
     joint_in_gallery: set[int] = field(default_factory=set)
+    needs: dict[str, Any] = field(default_factory=dict)  # filled by `teacher_week`
 
     @property
     def total_classes(self) -> int:
         return sum(item.count for item in self.items)
+
+    def closing_pair_on(self, di: int) -> tuple[int, int] | None:
+        """SEC-09 covers every day but Friday, which has its own arrangement rule."""
+        return None if self.days[di].strip().casefold() == "friday" else self.closing_pair
+
+    def slots_for_section(self, di: int) -> int:
+        """Most slots one section can use on this day, given the Friday arrangement."""
+        if di == self.friday and self.friday_sides is not None:
+            return max(len(side) for side in self.friday_sides)
+        return len(self.topology.day_teachable_pidx.get(di, []))
 
     def item_by_oid(self) -> dict[int, Item]:
         return {item.oid: item for item in self.items}
@@ -187,6 +214,7 @@ def joint_classes_for_gallery(offerings: list[dict[str, Any]], cfg: dict[str, An
         and not o.get("fixed_rooms")
         and parse_room_pool_override(o.get("room_pool_override")) is None
         and not o.get("is_service")
+        and not pc.requested_rooms(o, cfg)
         and not pc.is_trimester_section_cohort(o.get("batch"), o.get("section"), cfg)
     ]
     needed = sum(int(o["required_sessions"]) for o in joint)
@@ -249,6 +277,7 @@ def eligible_rooms(
                 label = "classroom"
                 if spill:
                     rooms += shared_labs + list(tri["cse_lab"])
+    rooms = pc.rooms_left_for_class(rooms, offering, cfg)
     students = offering.get("students")
     return [r for r in dict.fromkeys(rooms) if pc.room_fits_students(r, students, cfg)], label
 
@@ -396,6 +425,8 @@ def build_problem(
         allowed = teacher_slots(o, list(teachers))
         allowed = {(di, p) for di, p in allowed if any(p in room_open[r][di] for r in rooms)}
         groups = () if o.get("is_service") else tuple(sorted(pc.atomic_groups(o["batch"], o["section"])))
+        closed = {di for group in groups for di in required_days_off(group, cfg, days)}
+        allowed = {(di, p) for di, p in allowed if di not in closed}
         avoid: dict[int, int] = {}
         for group in groups:
             meta = sections_catalog.get((group[0].strip(), group[1].strip().upper())) or {}
@@ -438,11 +469,12 @@ def build_problem(
         )
 
     teachers = _teacher_rules(
-        items, offerings, cfg, days, pair_adjuncts, dataset.get("other_department_offerings") or []
+        items, offerings, cfg, days, pidx, pmeta, pair_adjuncts, dataset.get("other_department_offerings") or []
     )
     sections = _section_rules(items, cfg, days, topology, retake)
     links = _links(items, offerings, cfg)
     friday = day_index.get("Friday") if policy is not None and policy.friday_layout else None
+    regular = topology.regular_pidx
     return Problem(
         dataset=dataset,
         cfg=cfg,
@@ -458,9 +490,14 @@ def build_problem(
         links=links,
         room_open=room_open,
         friday=friday,
+        friday_sides=jummah_sides(cfg, topology, friday) if friday is not None else None,
+        closing_pair=(regular[-2], regular[-1])
+        if policy is not None and policy.has_committee_rules() and len(regular) > 2
+        else None,
         friday_preferred=policy.friday_preferred_max_classes if policy is not None else len(pidx),
         friday_max=policy.friday_max_classes if policy is not None else len(pidx),
         batch_spread=policy.batch_max_off_day_spread if policy is not None and len(days) == 7 else None,
+        scatter_penalty=bool(policy is not None and policy.adjunct_prefer_consecutive_off_days),
         avoid_ranks=sorted({rank for item in items for rank in item.avoid.values()}),
         guest_groups=_guest_groups(items),
         joint_in_gallery=joint_in_gallery,
@@ -474,6 +511,44 @@ def _guest_groups(items: list[Item]) -> dict[Group, tuple[int, ...]]:
             for group in pc.atomic_groups(item.batch, item.section):
                 by_group[group].append(item.index)
     return {group: tuple(members) for group, members in sorted(by_group.items()) if len(members) > 1}
+
+
+def jummah_sides(
+    cfg: dict[str, Any], topology: pc.GridTopology, di: int
+) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+    """Open Friday slots before and after the saved Jummah slot (CAL-07).
+
+    The lunch break plays no part: moving Jummah moves the boundary. Without a
+    Jummah slot there is nothing to stay on one side of.
+    """
+    jummah, grid = cfg.get("friday_jummah_period"), topology.regular_pidx
+    if jummah not in grid:
+        return None
+    at, open_slots = grid.index(jummah), topology.day_teachable_pidx.get(di, [])
+    return (
+        tuple(p for p in open_slots if grid.index(p) < at),
+        tuple(p for p in open_slots if grid.index(p) > at),
+    )
+
+
+def required_days_off(group: Group, cfg: dict[str, Any], days: list[str]) -> set[int]:
+    """Days on which this section never has class (SEC-10)."""
+    meta = (cfg.get("sections_catalog") or {}).get((group[0].strip(), group[1].strip().upper())) or {}
+    wanted = {str(d).strip() for d in meta.get("required_off_days") or ()}
+    return {di for di, day in enumerate(days) if day in wanted}
+
+
+def preferred_first(
+    profile: dict[str, Any], days: list[str], pidx: list[int], pmeta: dict[int, dict[str, Any]]
+) -> frozenset[Slot]:
+    """The slots this teacher's classes must fill before any other (FAC-05)."""
+    if profile.get("preferred_slots_mode") != "first":
+        return frozenset()
+    windows = profile.get("preferred_slots") or ()
+    return frozenset(
+        (di, p) for di, day in enumerate(days) for p in pidx
+        if any(pc.slot_within_window(w, day, p, pmeta.get(p)) for w in windows)
+    )
 
 
 def weekly_day_cap(cfg: dict[str, Any], days: list[str]) -> int | None:
@@ -501,6 +576,8 @@ def _teacher_rules(
     offerings: list[dict[str, Any]],
     cfg: dict[str, Any],
     days: list[str],
+    pidx: list[int],
+    pmeta: dict[int, dict[str, Any]],
     pair_adjuncts: set[str],
     taught_elsewhere: list[dict[str, Any]],
 ) -> dict[str, TeacherRule]:
@@ -522,7 +599,7 @@ def _teacher_rules(
         daily_max = min((v for v in (hard_daily, own_daily) if v is not None), default=None)
         declared = {d for d in (profile.get("off_days") or ()) if d in days}
         max_days = len(days) - len(declared)
-        min_days, target_days = 0, None
+        target_days = None
         if everyone_cap is not None:
             max_days = min(max_days, everyone_cap)
         elif (
@@ -544,20 +621,6 @@ def _teacher_rules(
                     max_days = min(max_days, day_limit)
                 elif day_limit is not None:
                     target_days = day_limit
-            else:
-                bands = policy.adjunct_day_bands
-                band = (
-                    (1, bands.two_courses_max_days) if course_count == 2
-                    else (bands.three_courses_min_days, bands.three_courses_max_days) if course_count == 3
-                    else (bands.four_plus_courses_min_days, bands.four_plus_courses_max_days) if course_count >= 4
-                    else None
-                )
-                if band is not None:
-                    day_limit = band[1]
-                    if cfg.get("strict_adjunct_day_bands"):
-                        min_days, max_days = band[0], min(max_days, band[1])
-                    else:
-                        target_days = band[1]
 
         gaps = []
         preferred_gap = None
@@ -583,7 +646,6 @@ def _teacher_rules(
             daily_max=daily_max,
             daily_target=min((v for v in (target_daily, daily_max) if v is not None), default=None),
             max_days=max(0, max_days),
-            min_days=min_days,
             target_days=target_days,
             max_gap=min(gaps) if gaps else None,
             preferred_gap=preferred_gap,
@@ -594,6 +656,12 @@ def _teacher_rules(
             course_count=course_count,
             day_limit=day_limit,
             light_load=light,
+            daily_min=(policy.faculty_min_classes_per_day or 1) if policy is not None else 1,
+            booked={
+                di: n for di, day in enumerate(days) if (n := pc.counted_booked_periods(t, day, pidx, pmeta, cfg))
+            },
+            preferred=preferred_first(profile, days, pidx, pmeta),
+            guest=pc.is_guest(profile),
         )
     return rules
 
@@ -645,6 +713,8 @@ def _section_rules(
             target_max=target_max,
             hard_max=hard_max,
             max_gap=max_gap,
+            max_total_gap=policy.section_max_total_gaps if policy is not None else None,
+            days_off=frozenset(required_days_off(group, cfg, days)),
             target_days=target.target_days if target is not None else None,
             max_days=min(len(days), target.max_days if target is not None else len(days)),
             weekend=frozenset(days.index(d) for d in weekend if d in days) if weekend else None,

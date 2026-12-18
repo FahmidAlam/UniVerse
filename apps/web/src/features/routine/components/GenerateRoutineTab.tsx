@@ -98,7 +98,9 @@ import {
 } from "@/features/routine/services/savedDistribution";
 import { SolverDiagnosticsPanel } from "@/features/routine/components/SolverDiagnosticsPanel";
 import {
+  persistJobConfig,
   persistSessionJobId,
+  readJobConfig,
   readSessionJobId,
   useRoutineOperationsStore,
 } from "@/features/routine/store/routineOperationsStore";
@@ -639,6 +641,7 @@ export function GenerateRoutineTab({
       });
 
       setPollingJob(job_id, Boolean(survives_restart));
+      if (!loadedProfile) persistJobConfig(job_id, configObj);
       setPendingSessionJobId(null);
 
       const result = await runResilientJobPolling({
@@ -698,11 +701,22 @@ export function GenerateRoutineTab({
     setIsCheckingJobStatus(true);
 
     try {
-      const assembled =
-        baselineQuery.data ?? (await fetchBaselineConfigAndBuild(isDevPreview));
-      const configObj = assembled.config as unknown as Record<string, unknown>;
+      // The settings it was started with, not the ones saved today.
+      const startedWith = readJobConfig(targetId);
+      const configObj =
+        startedWith ??
+        ((baselineQuery.data ?? (await fetchBaselineConfigAndBuild(isDevPreview)))
+          .config as unknown as Record<string, unknown>);
+      const startedSettings = configObj.settings as Record<string, unknown> | undefined;
       const semesterLabel =
-        assembled.config.settings.semester_label || null;
+        typeof startedSettings?.semester_label === "string" && startedSettings.semester_label
+          ? startedSettings.semester_label
+          : null;
+      if (!startedWith && !quiet) {
+        toast.message("This routine was started elsewhere", {
+          description: "The settings shown with it are today's and may differ from its own.",
+        });
+      }
 
       const status = await pollJobStatus(targetId, abortCtrl.signal);
       setPendingSessionJobId(null);
@@ -974,8 +988,8 @@ export function GenerateRoutineTab({
     [
       "Guests without slots yet",
       settings?.guest_pending_availability_mode === "open_until_declared"
-        ? "Any free slot"
-        : "Not scheduled",
+        ? "Treated as free"
+        : "Wait for their slots",
     ],
     ["Match rooms to student numbers", settings?.match_room_sizes ? "On" : "Off"],
   ];

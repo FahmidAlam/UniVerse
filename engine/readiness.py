@@ -13,6 +13,7 @@ import committee_problem as cpm
 import committee_solver
 import policy_constraints as pc
 import render
+from room_policy import room_key
 
 CAPACITY_LABELS = {
     "theory": "Theory classes",
@@ -47,6 +48,7 @@ def check(
         # Our teachers' classes for other departments that this routine leaves out (SEC-06).
         "other_department_classes": sum(int(o.get("required_sessions") or 0) for o in left_out),
     }
+    problem: cpm.Problem | None = None
     if periods:
         problem = cpm.build_problem(dataset, cfg)
         if problem.joint_in_gallery and committee_solver.direct_conflicts(problem):
@@ -68,8 +70,13 @@ def check(
         *_unknown_courses(dataset, cfg),
         *_unconfirmed_types(dataset, faculty_rows or []),
         *_crowded_labs(dataset),
+        *_unknown_requested_rooms(dataset, cfg),
+        *_unknown_rules(cfg),
     ]
-    notes = [*_left_out(left_out), *_to_be_appointed(dataset, cfg), *_seats(dataset, cfg)]
+    notes = [
+        *_left_out(left_out), *_to_be_appointed(dataset, cfg), *_seats(dataset, cfg),
+        *(_allowed_exceptions(problem) if problem is not None else ()),
+    ]
     return {
         "ready": not blockers,
         "blockers": blockers,
@@ -242,6 +249,96 @@ def _unconfirmed_types(dataset, faculty_rows) -> list[dict[str, Any]]:
             context={"teachers": open_},
         )
     ]
+
+
+def _unknown_requested_rooms(dataset, cfg) -> list[dict[str, Any]]:
+    """RM-11: a requested room that is switched off or no longer exists."""
+    aliases = cfg.get("room_aliases") or {}
+    active = {
+        "required_rooms_theory": {room_key(r, aliases) for r in cfg["theory_rooms"]},
+        "required_rooms_lab": {room_key(r, aliases) for r in cfg["lab_rooms"]},
+    }
+    active["required_rooms_theory"] |= active["required_rooms_lab"]
+    profiles = cfg.get("teacher_profiles") or {}
+    out = []
+    for teacher in sorted(_taught(dataset)):
+        profile = profiles.get(teacher) or {}
+        gone = sorted({
+            str(r) for field, rooms in active.items() for r in profile.get(field) or ()
+            if room_key(str(r), aliases) not in rooms
+        })
+        if gone:
+            out.append(pc.make_conflict(
+                rule_id="RM-11",
+                code="teacher_room_unknown",
+                entity_type="faculty",
+                entity_id=teacher,
+                message=(
+                    f"{teacher} asked for {', '.join(gone)}, which is not an active room. "
+                    "Only the other requested rooms can be used. Correct it on the Faculty page."
+                ),
+                proven=True,
+                severity="warning",
+                context={"rooms": gone},
+            ))
+    return out
+
+
+def _unknown_rules(cfg) -> list[dict[str, Any]]:
+    """A saved rule name the engine does not know, so it would be ignored without a word."""
+    unknown = cfg.get("unknown_policy_keys") or []
+    if not unknown:
+        return []
+    return [
+        pc.make_conflict(
+            rule_id="GOV-02",
+            code="unknown_rule_setting",
+            entity_type="settings",
+            entity_id=", ".join(unknown),
+            message=f"The saved Committee Rules contain settings the engine does not know: {', '.join(unknown)}. They are ignored.",
+            proven=True,
+            severity="warning",
+            context={"settings": unknown},
+        )
+    ]
+
+
+def _allowed_exceptions(problem: cpm.Problem) -> list[dict[str, Any]]:
+    """FAC-05 and FAC-07: exceptions already proven necessary for a teacher, whatever the routine looks like."""
+    out = []
+    for teacher, rule in sorted(problem.teachers.items()):
+        need = problem.needs.get(teacher)
+        if need is None or not need.possible:
+            continue
+        if need.outside:
+            out.append(pc.make_conflict(
+                rule_id="FAC-05",
+                code="preferred_slots_overflow",
+                entity_type="faculty",
+                entity_id=teacher,
+                message=(
+                    f"{teacher} has {rule.load} classes a week and at most {rule.load - need.outside} fit in the "
+                    f"preferred slots. Those are filled first and {need.outside} go to other slots."
+                ),
+                proven=True,
+                severity="info",
+                context={"load": rule.load, "outside": need.outside},
+            ))
+        if need.short_days:
+            out.append(pc.make_conflict(
+                rule_id="FAC-07",
+                code="short_teaching_day_allowed",
+                entity_type="faculty",
+                entity_id=teacher,
+                message=(
+                    f"{teacher} cannot have {rule.daily_min} classes on every teaching day, so "
+                    f"{need.short_days} day(s) with fewer are allowed."
+                ),
+                proven=True,
+                severity="info",
+                context={"short_days": need.short_days, "min_required": rule.daily_min},
+            ))
+    return out
 
 
 def _seats(dataset, cfg) -> list[dict[str, Any]]:

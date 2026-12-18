@@ -63,7 +63,9 @@ import { fetchRoutines } from "@/features/routine/services/routineService";
 import { cn } from "@/lib/utils";
 import {
   COMMITTEE_RULES_LOCKED_REASON,
+  ROOM_RULES_LOCKED_REASON,
   useCommitteeRulesSchema,
+  useRoomRulesSchema,
 } from "@/services/committeeRulesSchema";
 
 type BatchFilter =
@@ -134,6 +136,7 @@ const sectionFormSchema = z.object({
         (/^\d+$/.test(v) && Number.parseInt(v, 10) >= 1 && Number.parseInt(v, 10) <= 500),
       "Headcount must be 1–500 or blank.",
     ),
+  required_off_days: z.array(z.string()).max(5, "Choose at most 5 days."),
   avoid_days: z.array(z.string()).max(5, "Choose at most 5 days."),
   avoid_day_rank: z.string().refine(isRank, "Use 1–98, or leave blank."),
   is_active: z.boolean(),
@@ -164,6 +167,7 @@ function toFormValues(
       has_weekend_override: false,
       weekend_pair_key: "Friday|Saturday",
       student_count: "",
+      required_off_days: [],
       avoid_days: [],
       avoid_day_rank: "",
       is_active: true,
@@ -180,6 +184,7 @@ function toFormValues(
       ? pairToKey(sec.weekend_override_days)
       : "Friday|Saturday",
     student_count: sec.student_count !== null ? String(sec.student_count) : "",
+    required_off_days: [...(sec.required_off_days ?? [])],
     avoid_days: [...(sec.avoid_days ?? [])],
     avoid_day_rank: sec.avoid_day_rank ? String(sec.avoid_day_rank) : "",
     is_active: sec.is_active,
@@ -209,6 +214,7 @@ export function ManageBatchesPage() {
     rank: string;
   } | null>(null);
   const rulesLive = useCommitteeRulesSchema(isDevPreview) ?? false;
+  const roomRulesLive = useRoomRulesSchema(isDevPreview) ?? false;
 
   const sectionsQuery = useQuery({
     queryKey: ["admin-section-policies", isDevPreview],
@@ -324,6 +330,7 @@ export function ManageBatchesPage() {
         student_count: values.student_count.trim()
           ? Number.parseInt(values.student_count.trim(), 10)
           : null,
+        required_off_days: values.required_off_days,
         avoid_days: values.avoid_days,
         avoid_day_rank: parseRank(values.avoid_day_rank),
         is_active: values.is_active,
@@ -572,15 +579,24 @@ export function ManageBatchesPage() {
       ? [
           {
             id: "avoid_days",
-            header: "Avoids",
-            accessor: (s: SectionPolicyRecord) => (s.avoid_days ?? []).join(" "),
+            header: "Days Off & Avoided",
+            accessor: (s: SectionPolicyRecord) =>
+              [...(s.required_off_days ?? []), ...(s.avoid_days ?? [])].join(" "),
             cell: (s: SectionPolicyRecord) => (
               <span className="font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
+                {(s.required_off_days ?? []).length > 0 && (
+                  <span className="font-semibold text-[var(--ink-primary)]">
+                    {`${s.required_off_days!.map((d) => d.slice(0, 3)).join(", ")} off`}
+                    {(s.avoid_days ?? []).length > 0 && " · "}
+                  </span>
+                )}
                 {(s.avoid_days ?? []).length > 0
                   ? `${(s.avoid_days ?? []).map((d) => d.slice(0, 3)).join(", ")} · ${
                       s.avoid_day_rank ? `used ${ordinal(s.avoid_day_rank)}` : "used last"
                     }`
-                  : "—"}
+                  : (s.required_off_days ?? []).length > 0
+                    ? ""
+                    : "—"}
               </span>
             ),
           },
@@ -1190,6 +1206,43 @@ export function ManageBatchesPage() {
             <div className="flex flex-col gap-2.5">
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                  Days Off (Required)
+                  <RuleBadge rule="SEC-10" />
+                </div>
+                <p className="text-[11.5px] text-[var(--ink-muted)]">
+                  {roomRulesLive ? "No classes on these days, ever." : ROOM_RULES_LOCKED_REASON}
+                </p>
+              </div>
+              <Controller
+                name="required_off_days"
+                control={control}
+                render={({ field }) => (
+                  <DayChips
+                    ariaLabel="Required days off"
+                    value={field.value}
+                    onChange={(days) => {
+                      field.onChange(days);
+                      // A day is either never used or only avoided, not both.
+                      setValue(
+                        "avoid_days",
+                        watchedAvoidDays.filter((d) => !days.includes(d)),
+                        { shouldDirty: true },
+                      );
+                    }}
+                    disabled={!roomRulesLive}
+                  />
+                )}
+              />
+              {errors.required_off_days && (
+                <p className="text-[12px] text-[var(--sem-conflict-ink)]">
+                  {errors.required_off_days.message}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
                   Days to Avoid
                   <RuleBadge rule="SEC-08" />
                 </div>
@@ -1206,7 +1259,14 @@ export function ManageBatchesPage() {
                   <DayChips
                     ariaLabel="Days to avoid"
                     value={field.value}
-                    onChange={field.onChange}
+                    onChange={(days) => {
+                      field.onChange(days);
+                      setValue(
+                        "required_off_days",
+                        watch("required_off_days").filter((d) => !days.includes(d)),
+                        { shouldDirty: true },
+                      );
+                    }}
                     disabled={!rulesLive}
                   />
                 )}

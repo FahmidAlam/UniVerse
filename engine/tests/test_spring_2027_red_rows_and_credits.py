@@ -81,8 +81,6 @@ TEACHER_LIMITS = {'MKH': {'dept': 'CSE',
 
 def _policy_cfg(**overrides) -> dict:
     policy_kwargs = {
-        "low_credit_cse_theory_consecutive": False,
-        "guest_pending_availability_mode": "open_until_declared",
         "friday_jummah_period": 4,
         "friday_no_p4": True,
     }
@@ -128,8 +126,7 @@ def _policy_cfg(**overrides) -> dict:
             "friday_no_p4": True,
             "friday_jummah_period": 4,
             "blocked_periods": {"Friday": [4]},
-            "low_credit_cse_theory_consecutive": policy.low_credit_cse_theory_consecutive,
-            "guest_pending_availability_mode": policy.guest_pending_availability_mode,
+            "guest_pending_availability_mode": "open_until_declared",
         },
         "policy_snapshot": policy.to_dict(),
     }

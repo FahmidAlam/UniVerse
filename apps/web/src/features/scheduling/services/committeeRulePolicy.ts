@@ -4,7 +4,8 @@
  * starting point that the Committee Rules page shows and can change.
  */
 
-export type GreenSlotsMode = "soft" | "strict_days" | "strict";
+/** `first` is the rule for everyone: preferred slots first, others only when those are full. */
+export type GreenSlotsMode = "first";
 export type DoubleTheoryLabLayout = "off" | "one_beside_one_other_day";
 export interface AdjunctDayLimits {
   two_courses: number;
@@ -41,6 +42,13 @@ export interface CommitteeRulePolicy {
   double_theory_lab_layout: DoubleTheoryLabLayout;
   two_credit_lab_pair_required: boolean;
   online_first_prefixes: string[];
+  /** Empty slots a section may have in one day, added up. `null` = no limit. */
+  section_max_total_gaps: number | null;
+  /** Fewest classes on a day a teacher comes in. 1 = no minimum. */
+  faculty_min_classes_per_day: number;
+  /** Booked slots count toward a teacher's fewest and most classes a day. */
+  count_booked_in_daily_load: boolean;
+  adjunct_prefer_consecutive_off_days: boolean;
 }
 
 export const DEFAULT_ADJUNCT_DAY_LIMITS: AdjunctDayLimits = {
@@ -62,7 +70,7 @@ export const COMMITTEE_RULE_DEFAULTS: CommitteeRulePolicy = {
   adjunct_two_classes_consecutive: true,
   adjunct_max_gap: 2,
   adjunct_preferred_gap: 1,
-  green_slots_mode: "strict_days",
+  green_slots_mode: "first",
   section_day_targets: {
     bi_semester: { target_days: 5, max_days: 5 },
     trimester: { target_days: 3, max_days: 4 },
@@ -74,6 +82,10 @@ export const COMMITTEE_RULE_DEFAULTS: CommitteeRulePolicy = {
   double_theory_lab_layout: "one_beside_one_other_day",
   two_credit_lab_pair_required: true,
   online_first_prefixes: ["GED"],
+  section_max_total_gaps: 1,
+  faculty_min_classes_per_day: 2,
+  count_booked_in_daily_load: false,
+  adjunct_prefer_consecutive_off_days: false,
 };
 
 type Raw = Record<string, unknown>;
@@ -89,7 +101,7 @@ function whole(value: unknown, fallback: number, low: number, high: number): num
 /** `null` is a real choice ("rule off"); only a missing key takes the default. */
 function optionalWhole(
   raw: Raw,
-  key: "faculty_min_days_off" | "adjunct_max_gap",
+  key: "faculty_min_days_off" | "adjunct_max_gap" | "section_max_total_gaps",
   high: number,
 ): number | null {
   if (!(key in raw)) return COMMITTEE_RULE_DEFAULTS[key];
@@ -150,10 +162,8 @@ export function readCommitteeRules(raw: Raw): CommitteeRulePolicy {
       0,
       6,
     ),
-    green_slots_mode:
-      raw.green_slots_mode === "soft" || raw.green_slots_mode === "strict"
-        ? raw.green_slots_mode
-        : "strict_days",
+    // One rule for everyone, so an older saved choice is not carried over.
+    green_slots_mode: "first",
     section_day_targets: targets
       ? {
           ...(targets.bi_semester
@@ -185,6 +195,15 @@ export function readCommitteeRules(raw: Raw): CommitteeRulePolicy {
           ),
         )
       : [...COMMITTEE_RULE_DEFAULTS.online_first_prefixes],
+    section_max_total_gaps: optionalWhole(raw, "section_max_total_gaps", 5),
+    faculty_min_classes_per_day: whole(
+      raw.faculty_min_classes_per_day,
+      COMMITTEE_RULE_DEFAULTS.faculty_min_classes_per_day,
+      1,
+      3,
+    ),
+    count_booked_in_daily_load: flag(raw, "count_booked_in_daily_load"),
+    adjunct_prefer_consecutive_off_days: flag(raw, "adjunct_prefer_consecutive_off_days"),
   };
 }
 

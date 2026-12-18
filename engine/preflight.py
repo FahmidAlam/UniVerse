@@ -93,6 +93,17 @@ def _periods_overlap_or_invalid(periods: list[dict[str, Any]]) -> list[str]:
     return errors
 
 
+def _day_limits_text(limits: domain.AdjunctDayLimitPolicy | None) -> str:
+    """The limits of the Committee Rules page, in words (FAC-03)."""
+    if limits is None:
+        return "No limit on an adjunct's teaching days is set."
+    return (
+        f"Most teaching days a week for an adjunct: {limits.two_courses} with 2 section assignments, "
+        f"{limits.three_courses} with 3, {limits.four_courses} with 4, {limits.five_plus_courses} with 5 or more "
+        f"({'required' if limits.mode == 'hard' else 'preferred'})."
+    )
+
+
 def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     """Validate Stage 5A policy snapshot + catalog readiness deterministically."""
     if not isinstance(payload, dict):
@@ -191,7 +202,6 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
 
     global_guest_pending = str(
         (raw_settings.get("guest_pending_availability_mode") if isinstance(raw_settings, dict) else None)
-        or policy.guest_pending_availability_mode
         or "strict_whitelist"
     ).strip().lower()
     if global_guest_pending not in ("strict_whitelist", "open_until_declared"):
@@ -200,7 +210,7 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
     guest_missing_strict: list[str] = []
     guest_pending_open: list[str] = []
     for f in checked_faculty:
-        if f.employment_type == "guest" and len(f.available_slots) == 0:
+        if f.is_guest and not f.available_slots and not f.preferred_slots:
             eff_mode = (
                 f.pending_availability_mode
                 if f.pending_availability_mode in ("strict_whitelist", "open_until_declared")
@@ -216,8 +226,8 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
             check_id="r5-guest-availability",
             rule_id="FAC-02",
             status="blocker",
-            title="Guest Faculty Missing Declared Available Slots",
-            description="Guest/external faculty have zero implicit availability under strict whitelist mode; declare explicit available_slots or switch to Open Until Declared.",
+            title="Guest Teachers Without Slots",
+            description="These guests have not given any slots, and Settings say to wait for them. Enter their slots on the Faculty page.",
             affected_entities=guest_missing_strict,
         ))
     elif guest_pending_open:
@@ -225,18 +235,18 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
             check_id="r5-guest-availability",
             rule_id="FAC-02",
             status="warning",
-            title="Pending Guest Faculty Open Until Declared",
-            description=f"{len(guest_pending_open)} guest/external instructor(s) have no slots declared yet and are temporarily open until their availability is filled in.",
+            title="Guests Without Slots Are Treated as Free",
+            description=f"{len(guest_pending_open)} guest(s) have not given any slots, so every slot counts as open for them.",
             affected_entities=guest_pending_open,
         ))
     else:
-        guest_count = sum(1 for f in checked_faculty if f.employment_type == "guest")
+        guest_count = sum(1 for f in checked_faculty if f.is_guest)
         record(_make_check(
             check_id="r5-guest-availability",
             rule_id="FAC-02",
             status="passed",
             title="Guest Faculty Availability Windows Verified",
-            description=f"{guest_count} active assigned guest instructor(s) carry explicit available_slots whitelists.",
+            description=f"{guest_count} guest(s) with classes have their own slots.",
         ))
 
     strict_pref_empty = [
@@ -324,12 +334,10 @@ def validate_policy_readiness(payload: dict[str, Any]) -> dict[str, Any]:
         check_id="r6-r9-adjunct-bands",
         rule_id="FAC-03",
         status="passed",
-        title="Adjunct Workload Bands, Contractual & SUST Tagging Recorded",
+        title="Adjunct Day Limits, Contractual and Visiting Teachers",
         description=(
-            f"{adjunct_count} adjunct(s) ({sust_count} SUST-tagged) and {contractual_count} contractual faculty configured under distinct-course bands "
-            f"(2->{policy.adjunct_day_bands.two_courses_max_days}d, "
-            f"3->{policy.adjunct_day_bands.three_courses_min_days}-{policy.adjunct_day_bands.three_courses_max_days}d, "
-            f"4+->{policy.adjunct_day_bands.four_plus_courses_min_days}-{policy.adjunct_day_bands.four_plus_courses_max_days}d)."
+            f"{adjunct_count} adjunct(s) ({sust_count} visiting) and {contractual_count} contractual teacher(s). "
+            + _day_limits_text(policy.adjunct_day_limits)
         ),
     ))
 

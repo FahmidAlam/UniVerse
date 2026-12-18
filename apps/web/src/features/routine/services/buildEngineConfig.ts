@@ -150,7 +150,6 @@ export function assembleEngineConfigFromRecords({
         friday_jummah_period: fridayJummahPeriod,
         friday_no_p4: fridayJummahPeriod === 4,
         allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
-        guest_pending_availability_mode: guestPendingMode,
         consecutive_theory_course_codes: consecutiveTheoryCodes,
       }
     : {
@@ -171,7 +170,6 @@ export function assembleEngineConfigFromRecords({
         friday_jummah_period: fridayJummahPeriod,
         friday_no_p4: fridayJummahPeriod === 4,
         allow_theory_in_cse_labs: Boolean(settings.allow_theory_in_cse_labs),
-        guest_pending_availability_mode: guestPendingMode,
         consecutive_theory_course_codes: consecutiveTheoryCodes,
       };
 
@@ -201,6 +199,12 @@ export function assembleEngineConfigFromRecords({
             booked_slots: [...(r.booked_slots ?? [])],
             unavailable_days: [...(r.unavailable_days ?? [])],
             calendar_pool: r.calendar_pool ?? "all",
+            ...(r.excluded_batches_theory?.length
+              ? { excluded_batches_theory: [...r.excluded_batches_theory] }
+              : {}),
+            ...(r.excluded_batches_lab?.length
+              ? { excluded_batches_lab: [...r.excluded_batches_lab] }
+              : {}),
           }
         : {}),
     })),
@@ -218,10 +222,16 @@ export function assembleEngineConfigFromRecords({
             available_slots: [...(f.available_slots ?? [])],
             preferred_slots: [...(f.preferred_slots ?? [])],
             avoided_slots: [...(f.avoided_slots ?? [])],
-            preferred_slots_mode: f.preferred_slots_mode ?? "soft",
+            preferred_slots_mode: f.preferred_slots_mode === "strict" ? "strict" : "inherit",
             pending_availability_mode: f.pending_availability_mode ?? "inherit",
             ...(f.max_classes_per_day
               ? { max_classes_per_day: f.max_classes_per_day }
+              : {}),
+            ...(f.required_rooms_theory?.length
+              ? { required_rooms_theory: [...f.required_rooms_theory] }
+              : {}),
+            ...(f.required_rooms_lab?.length
+              ? { required_rooms_lab: [...f.required_rooms_lab] }
               : {}),
             ...(f.employment_type_confirmed !== undefined
               ? { employment_type_confirmed: f.employment_type_confirmed }
@@ -252,6 +262,9 @@ export function assembleEngineConfigFromRecords({
                     avoid_days: [...s.avoid_days],
                     avoid_day_rank: s.avoid_day_rank ?? null,
                   }
+                : {}),
+              ...(s.required_off_days?.length
+                ? { required_off_days: [...s.required_off_days] }
                 : {}),
             })),
         }
@@ -367,6 +380,7 @@ export async function fetchBaselineConfigAndBuild(
         DEFAULT_POLICY_SNAPSHOT_FORM.allowSessionalAcrossBreak,
       physics_lab_course_codes: [],
       policy_payload: DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload,
+      unsaved_rules: [],
       policy_hash: "dev-preview-policy",
       created_by: null,
       created_at: new Date().toISOString(),

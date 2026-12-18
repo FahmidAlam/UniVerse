@@ -331,10 +331,9 @@ def test_eee_pdf_matrix_solves_real_fall2026_and_summer25_eee_phy_slices():
             teachers=list(teachers_map.values()),
             rooms=rooms,
             policy_overrides={
-                "low_credit_cse_theory_consecutive": False,
                 "max_section_internal_gap": 2,
             },
-            settings_overrides={"low_credit_cse_theory_consecutive": False},
+            settings_overrides={},
         )
         _ds, _norm, res = _solve_rows(slice_rows, cfg, time_limit_s=30.0)
         assert res["outcome"] in ("OPTIMAL", "FEASIBLE"), f"{label} EEE slice failed: {res.get('error')}"
@@ -421,8 +420,8 @@ def test_credit_to_weekly_class_counts_across_ingest_preflight_solver_and_valida
         teachers=teachers,
         rooms=rooms,
         courses=courses,
-        policy_overrides={"low_credit_cse_theory_consecutive": False, "allow_sessional_across_break": False},
-        settings_overrides={"low_credit_cse_theory_consecutive": False},
+        policy_overrides={"allow_sessional_across_break": False},
+        settings_overrides={},
     )
     _ds, _norm, res = _solve_rows(rows, cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")

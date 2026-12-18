@@ -1,8 +1,11 @@
 import { isToBeAppointed, TO_BE_APPOINTED_LABEL } from "@/core/utils/teacherPlaceholders";
 import type { SlotMatrixEntry } from "@/features/admin/components/DaySlotMatrixPicker";
 import {
+  cleanNameList,
   isCommitteeRulesSchemaLive,
+  isRoomRulesSchemaLive,
   withCommitteeColumns,
+  withRoomRuleColumns,
 } from "@/services/committeeRulesSchema";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
@@ -53,7 +56,10 @@ export type FacultyEmploymentType =
   | "contractual"
   | "guest";
 
-/** `inherit` follows Committee Rules; `strict_days` binds only the days that have green slots. */
+/**
+ * `strict` is "Only these slots". Every other value means the same thing today:
+ * preferred slots first, others only when these are full (FAC-05).
+ */
 export type FacultyPreferredSlotsMode =
   | "inherit"
   | "soft"
@@ -100,6 +106,9 @@ export interface TimetableFacultyRecord {
   employment_type_confirmed?: boolean;
   /** N1, N2 … : a person the department still has to appoint (FAC-11). */
   to_be_appointed?: boolean;
+  /** The only rooms for this teacher's classes (RM-11). Empty means normal rooms. */
+  required_rooms_theory?: string[];
+  required_rooms_lab?: string[];
 }
 
 export interface FacultyWriteInput {
@@ -127,6 +136,9 @@ export interface FacultyWriteInput {
   employment_type_confirmed?: boolean;
   /** N1, N2 … : a person the department still has to appoint (FAC-11). */
   to_be_appointed?: boolean;
+  /** The only rooms for this teacher's classes (RM-11). Empty means normal rooms. */
+  required_rooms_theory?: string[];
+  required_rooms_lab?: string[];
 }
 
 export interface FacultyWritePayload {
@@ -165,6 +177,9 @@ export interface FullFacultyWritePayload
   employment_type_confirmed?: boolean;
   /** N1, N2 … : a person the department still has to appoint (FAC-11). */
   to_be_appointed?: boolean;
+  /** The only rooms for this teacher's classes (RM-11). Empty means normal rooms. */
+  required_rooms_theory?: string[];
+  required_rooms_lab?: string[];
 }
 
 function normalizeSlotList(raw: unknown): SlotMatrixEntry[] {
@@ -281,10 +296,17 @@ export function toExtendedFacultyWritePayload(
   };
 }
 
-/** `withCommitteeFields` adds the columns that older databases do not have yet. */
+/** A teacher from another university (FAC-02). Same test as `is_guest` in the engine. */
+export const isGuestTeacher = (f: {
+  employment_type?: FacultyEmploymentType;
+  is_sust_adjunct?: boolean;
+}): boolean => f.employment_type === "guest" || Boolean(f.is_sust_adjunct);
+
+/** The last two flags add the columns that older databases do not have yet. */
 export function toFullFacultyWritePayload(
   input: FacultyWriteInput,
   withCommitteeFields = false,
+  withRoomRules = false,
 ): FullFacultyWritePayload {
   const ext = toExtendedFacultyWritePayload(input);
   const prefMode: FacultyPreferredSlotsMode = withCommitteeFields
@@ -303,7 +325,7 @@ export function toFullFacultyWritePayload(
     avoided_slots: normalizeSlotList(input.avoided_slots),
     preferred_slots_mode: prefMode,
     pending_availability_mode:
-      ext.employment_type === "guest" ? pendingMode : "inherit",
+      isGuestTeacher(ext) ? pendingMode : "inherit",
     // A caller that does not know these fields must not clear them.
     ...(withCommitteeFields && input.max_classes_per_day !== undefined
       ? { max_classes_per_day: input.max_classes_per_day }
@@ -321,6 +343,12 @@ export function toFullFacultyWritePayload(
           ),
         )
       : {}),
+    ...(withRoomRules && input.required_rooms_theory !== undefined
+      ? { required_rooms_theory: cleanNameList(input.required_rooms_theory) }
+      : {}),
+    ...(withRoomRules && input.required_rooms_lab !== undefined
+      ? { required_rooms_lab: cleanNameList(input.required_rooms_lab) }
+      : {}),
   };
 }
 
@@ -330,8 +358,15 @@ export const plainOldDepartment = (f: Pick<TimetableFacultyRecord, "dept">): str
   return old && !old.includes(",") ? old : null;
 };
 
-const fullColumns = (rulesLive: boolean) =>
-  withCommitteeColumns(FACULTY_FULL_SELECT_COLUMNS, "timetable_faculty", rulesLive);
+const fullColumns = (rulesLive: boolean, roomRulesLive: boolean) =>
+  withRoomRuleColumns(
+    withCommitteeColumns(FACULTY_FULL_SELECT_COLUMNS, "timetable_faculty", rulesLive),
+    "timetable_faculty",
+    roomRulesLive,
+  );
+
+const liveColumns = () =>
+  Promise.all([isCommitteeRulesSchemaLive(), isRoomRulesSchemaLive()]);
 
 export function isR7OffDayOutsideBounds(offDays: readonly string[]): boolean {
   return offDays.length < 2 || offDays.length > 3;
@@ -368,7 +403,7 @@ export function evaluateR7FacultyPolicy(fac: {
           ? "Guest / External faculty governed by declared availability windows."
           : emp === "contractual"
             ? "Contractual faculty governed by declared off-days and booked/available slots."
-            : "Adjunct faculty governed by teaching-day bands.",
+            : "Adjunct faculty follow the weekly day limits in Committee Rules.",
     };
   }
   const n = fac.off_days.length;
@@ -464,6 +499,8 @@ function normalizeFacultyRow(
       ? { employment_type_confirmed: raw.employment_type_confirmed }
       : {}),
     to_be_appointed: raw.to_be_appointed === true || isToBeAppointed(base.acronym),
+    required_rooms_theory: cleanNameList(raw.required_rooms_theory),
+    required_rooms_lab: cleanNameList(raw.required_rooms_lab),
     ...Object.fromEntries(
       FACULTY_BACKGROUND_FIELDS.filter((key) => raw[key] !== undefined).map((key) => [
         key,
@@ -505,7 +542,7 @@ export async function fetchFaculty(
   if (cachedFacultyCommitteeExtSupported !== false) {
     const fullRes = await supabase
       .from("timetable_faculty")
-      .select(fullColumns(await isCommitteeRulesSchemaLive()))
+      .select(fullColumns(...(await liveColumns())))
       .order("acronym");
 
     if (!fullRes.error) {
@@ -557,7 +594,7 @@ export async function createFaculty(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const fullPayload = toFullFacultyWritePayload(input, true);
+    const fullPayload = toFullFacultyWritePayload(input, true, true);
     const duplicate = devPreviewFacultyStore.some(
       (f) => f.acronym === fullPayload.acronym,
     );
@@ -574,12 +611,12 @@ export async function createFaculty(
   }
 
   if (cachedFacultyCommitteeExtSupported !== false) {
-    const rulesLive = await isCommitteeRulesSchemaLive();
-    const fullPayload = toFullFacultyWritePayload(input, rulesLive);
+    const live = await liveColumns();
+    const fullPayload = toFullFacultyWritePayload(input, ...live);
     const { data, error } = await supabase
       .from("timetable_faculty")
       .insert(fullPayload)
-      .select(fullColumns(rulesLive))
+      .select(fullColumns(...live))
       .single();
 
     if (!error) {
@@ -635,7 +672,7 @@ export async function upsertFacultyByAcronym(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const fullPayload = toFullFacultyWritePayload(input, true);
+    const fullPayload = toFullFacultyWritePayload(input, true, true);
     const idx = devPreviewFacultyStore.findIndex(
       (f) => f.acronym === fullPayload.acronym,
     );
@@ -658,12 +695,12 @@ export async function upsertFacultyByAcronym(
   }
 
   if (cachedFacultyCommitteeExtSupported !== false) {
-    const rulesLive = await isCommitteeRulesSchemaLive();
-    const fullPayload = toFullFacultyWritePayload(input, rulesLive);
+    const live = await liveColumns();
+    const fullPayload = toFullFacultyWritePayload(input, ...live);
     const { data, error } = await supabase
       .from("timetable_faculty")
       .upsert(fullPayload, { onConflict: "acronym" })
-      .select(fullColumns(rulesLive))
+      .select(fullColumns(...live))
       .single();
 
     if (!error) {
@@ -715,7 +752,7 @@ export async function updateFaculty(
   isDevPreview: boolean,
 ): Promise<TimetableFacultyRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const fullPayload = toFullFacultyWritePayload(input, true);
+    const fullPayload = toFullFacultyWritePayload(input, true, true);
     const idx = devPreviewFacultyStore.findIndex((f) => f.id === id);
     if (idx === -1) throw new Error("Faculty record not found.");
     const updated: TimetableFacultyRecord = {
@@ -727,13 +764,13 @@ export async function updateFaculty(
   }
 
   if (cachedFacultyCommitteeExtSupported !== false) {
-    const rulesLive = await isCommitteeRulesSchemaLive();
-    const fullPayload = toFullFacultyWritePayload(input, rulesLive);
+    const live = await liveColumns();
+    const fullPayload = toFullFacultyWritePayload(input, ...live);
     const { data, error } = await supabase
       .from("timetable_faculty")
       .update(fullPayload)
       .eq("id", id)
-      .select(fullColumns(rulesLive))
+      .select(fullColumns(...live))
       .single();
 
     if (!error) {

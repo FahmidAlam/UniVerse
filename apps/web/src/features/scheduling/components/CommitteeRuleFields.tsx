@@ -10,7 +10,6 @@ import {
   FRIDAY_LIMIT,
   type AdjunctDayLimits,
   type CalendarDayTarget,
-  type GreenSlotsMode,
 } from "@/features/scheduling/services/committeeRulePolicy";
 import type { PolicySnapshotPayload } from "@/features/scheduling/services/policySnapshotService";
 
@@ -125,9 +124,12 @@ export function CalendarRuleFields({
   policy,
   onChange,
   onlineAllowed,
+  jummah,
 }: RuleFieldsProps & {
   /** From Timetable Settings, the one place that switches online classes. */
   onlineAllowed: boolean | undefined;
+  /** The saved Jummah slot and how many slots lie on each side of it. */
+  jummah?: { slot: number; before: number; after: number };
 }) {
   const saved = policy.online_first_prefixes.join(", ");
   const [prefixes, setPrefixes] = useState(saved);
@@ -193,7 +195,11 @@ export function CalendarRuleFields({
         id="policy-friday-layout"
         title="Friday layout"
         rule="CAL-07"
-        hint="A section's classes stay on one side of Jummah where they fit: 2 are always before it, 3 all before or all after. Then students do not wait."
+        hint={`A section's Friday classes are all before Jummah or all after it, never on both sides.${
+          jummah
+            ? ` Jummah is slot ${jummah.slot}: ${jummah.before} ${jummah.before === 1 ? "slot" : "slots"} before it and ${jummah.after} after.`
+            : ""
+        }`}
         checked={policy.friday_layout}
         onChange={(friday_layout) => onChange({ friday_layout })}
       />
@@ -231,8 +237,8 @@ export function CalendarRuleFields({
           />
         </div>
         <Hint>
-          {FRIDAY_LIMIT} is the highest number the committee allows. A section gets it
-          only when nothing else works.
+          {FRIDAY_LIMIT} is the highest number the committee allows. A side of Jummah
+          with fewer slots holds fewer classes.
         </Hint>
       </div>
     </>
@@ -331,29 +337,21 @@ export function SectionRuleFields({ policy, onChange }: RuleFieldsProps) {
         checked={policy.never_single_class_day}
         onChange={(never_single_class_day) => onChange({ never_single_class_day })}
       />
+      <div
+        data-testid="policy-two-class-days"
+        className="space-y-0.5 border-t border-[var(--border-subtle)] pt-4"
+      >
+        <Title rule="SEC-09">Two-class days never use only the last two slots</Title>
+        <Hint>
+          Always on, for every section. With 7 slots, 6 and 7 is not allowed; 5 and 7
+          is. Fridays follow the Friday layout instead.
+        </Hint>
+      </div>
     </>
   );
 }
 
 // ── Teachers ────────────────────────────────────────────────────────────────
-
-const GREEN_MODES: ReadonlyArray<{ value: GreenSlotsMode; label: string; hint: string }> = [
-  {
-    value: "strict_days",
-    label: "Strict on Green Days",
-    hint: "On a day with green slots, only those slots are used. Other days stay open.",
-  },
-  {
-    value: "strict",
-    label: "Only Green Slots",
-    hint: "A teacher with green slots teaches only in them.",
-  },
-  {
-    value: "soft",
-    label: "Preferred",
-    hint: "Green slots are tried first but others may be used.",
-  },
-];
 
 const LIMIT_FIELDS = [
   ["two_courses", "2 assignments"],
@@ -453,9 +451,9 @@ export function FacultyRuleFields({ policy, onChange }: RuleFieldsProps) {
 
       <ToggleRow
         id="policy-adjunct-pair"
-        title="Adjunct with 2 classes on a day teaches back to back"
+        title="Adjunct with 2 classes a week teaches them back to back"
         rule="FAC-10"
-        hint="Both classes are on the same side of the break."
+        hint="Both classes are on one day, on the same side of the break."
         checked={policy.adjunct_two_classes_consecutive}
         onChange={(adjunct_two_classes_consecutive) =>
           onChange({ adjunct_two_classes_consecutive })
@@ -501,18 +499,23 @@ export function FacultyRuleFields({ policy, onChange }: RuleFieldsProps) {
         </div>
       </ToggleRow>
 
+      <ToggleRow
+        id="policy-adjunct-off-days"
+        title="Prefer consecutive off days for adjunct faculty"
+        rule="FAC-12"
+        hint="Tries to put an adjunct's days off next to each other. Never blocks a routine."
+        checked={policy.adjunct_prefer_consecutive_off_days}
+        onChange={(adjunct_prefer_consecutive_off_days) =>
+          onChange({ adjunct_prefer_consecutive_off_days })
+        }
+      />
+
       <div className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-4">
-        <Title rule="FAC-05">Green slots</Title>
-        <ChoiceGroup
-          ariaLabel="How green slots are used"
-          testId="policy-green-slots"
-          value={policy.green_slots_mode}
-          choices={GREEN_MODES}
-          onChange={(green_slots_mode) => onChange({ green_slots_mode })}
-        />
+        <Title rule="FAC-05">Preferred slots come first</Title>
         <Hint>
-          {GREEN_MODES.find((m) => m.value === policy.green_slots_mode)?.hint} A
-          teacher can have their own choice on the Faculty page.
+          Always on. A teacher is placed in their preferred slots. Other slots are used
+          only for classes that cannot fit there, and never for a guest teacher or
+          anyone set to &ldquo;Only these slots&rdquo; on the Faculty page.
         </Hint>
       </div>
 
@@ -520,10 +523,20 @@ export function FacultyRuleFields({ policy, onChange }: RuleFieldsProps) {
         <Title rule="FAC-07">Classes a day for a teacher</Title>
         <div className="flex flex-wrap gap-x-5 gap-y-2">
           <WholeNumber
+            id="policy-daily-min"
+            label="At least"
+            value={policy.faculty_min_classes_per_day}
+            min={1}
+            max={3}
+            onChange={(faculty_min_classes_per_day) =>
+              onChange({ faculty_min_classes_per_day })
+            }
+          />
+          <WholeNumber
             id="policy-daily-target"
             label="Try to keep at most"
             value={policy.faculty_target_max_classes_per_day}
-            min={1}
+            min={policy.faculty_min_classes_per_day}
             max={8}
             onChange={(n) =>
               onChange({
@@ -536,7 +549,7 @@ export function FacultyRuleFields({ policy, onChange }: RuleFieldsProps) {
             id="policy-daily-max"
             label="Never more than"
             value={policy.max_faculty_classes_per_day}
-            min={1}
+            min={policy.faculty_min_classes_per_day}
             max={8}
             onChange={(n) =>
               onChange({
@@ -549,7 +562,19 @@ export function FacultyRuleFields({ policy, onChange }: RuleFieldsProps) {
             }
           />
         </div>
+        <Hint>
+          A teacher never comes in for fewer classes than the minimum. A day without
+          classes is fine.
+        </Hint>
       </div>
+      <ToggleRow
+        id="policy-count-booked"
+        title="Count booked slots in faculty daily workload balancing"
+        rule="FAC-07"
+        hint="When on, booked slots count toward a teacher's daily minimum and maximum. Classes are never placed in booked slots either way."
+        checked={policy.count_booked_in_daily_load}
+        onChange={(count_booked_in_daily_load) => onChange({ count_booked_in_daily_load })}
+      />
     </>
   );
 }

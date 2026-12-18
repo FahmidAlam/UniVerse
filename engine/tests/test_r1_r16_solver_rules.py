@@ -336,6 +336,7 @@ def test_r8_r9_preferences_and_sust_compactness():
                 "acronym": "SUST1",
                 "employment_type": "adjunct",
                 "is_sust_adjunct": True,
+                "pending_availability_mode": "open_until_declared",
                 "off_days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
                 "external_blocked_slots": [
                     {"day": "Sunday", "period_idx": 2},
@@ -358,6 +359,7 @@ def test_r8_r9_preferences_and_sust_compactness():
                 "acronym": "SUST1",
                 "employment_type": "adjunct",
                 "is_sust_adjunct": True,
+                "pending_availability_mode": "open_until_declared",
                 "off_days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
             },
             {
@@ -667,7 +669,7 @@ def test_integration_b_ecl_physics_2cr_sessionals_and_sust_on_7_slots():
         teachers=[
             {"acronym": "T1", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]},
             {"acronym": "T2", "employment_type": "permanent", "off_days": ["Friday", "Saturday"]},
-            {"acronym": "SUST1", "employment_type": "adjunct", "is_sust_adjunct": True, "off_days": ["Friday", "Saturday"]},
+            {"acronym": "SUST1", "employment_type": "adjunct", "is_sust_adjunct": True, "pending_availability_mode": "open_until_declared", "off_days": ["Friday", "Saturday"]},
         ],
         policy_overrides={
             "daily_slot_count": 7,

@@ -41,6 +41,7 @@ import {
   blockingValidationErrorFor,
   extractRowTeacherCodes,
   findCoTeacherBlockers,
+  inspectPolicyViolations,
   inspectValidationCounters,
 } from "@/features/routine/services/validationGate";
 import type {
@@ -64,6 +65,7 @@ function inferSemesterLabelFromFile(filename: string): string {
 }
 
 function formatValidationDetail(detail: Record<string, unknown>): string {
+  if (typeof detail.message === "string") return detail.message;
   const day = typeof detail.day === "string" ? detail.day : null;
   const timeStart =
     typeof detail.time_start === "string"
@@ -147,6 +149,7 @@ export function UploadRoutineTab() {
       check_settings_blocked_periods: false,
       check_teacher_off_days: false,
       check_room_and_lab_rules: false,
+      check_committee_rules: true,
     });
 
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -194,10 +197,18 @@ export function UploadRoutineTab() {
     [parsedResult],
   );
   const validationIssues = useMemo(
-    () =>
-      inspectValidationCounters(parsedResult?.validation).filter(
+    () => {
+      const counters = inspectValidationCounters(parsedResult?.validation).filter(
         (issue) => issue.count > 0,
-      ),
+      );
+      const listed = new Set(counters.map((issue) => issue.key));
+      return [
+        ...counters,
+        ...inspectPolicyViolations(parsedResult?.validation).filter(
+          (issue) => !listed.has(issue.key),
+        ),
+      ];
+    },
     [parsedResult],
   );
   const validationDetailCount = validationIssues.reduce(
@@ -710,7 +721,7 @@ export function UploadRoutineTab() {
                   [
                     {
                       value: "auto",
-                      label: "Auto (Detect from Sheet)",
+                      label: "Auto",
                     },
                     { value: "p4", label: "Period 4" },
                     { value: "p5", label: "Period 5" },
@@ -746,12 +757,33 @@ export function UploadRoutineTab() {
                 })}
               </div>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                Summer 75-min sheets usually use Period 4; Winter/Fall 60-min
-                sheets use Period 5.
+                Auto uses the Jummah slot saved in Settings. If the file has other
+                class times, it is found from the file&apos;s own times.
               </p>
             </div>
 
             <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+              <div className="flex items-center justify-between gap-3 px-3 py-2">
+                <div>
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    Check Committee Rules
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    The same final check a generated routine gets. Turn it off for an older
+                    routine made under other rules.
+                  </div>
+                </div>
+                <Switch
+                  checked={validationPolicy.check_committee_rules}
+                  disabled={isParsing}
+                  data-testid="upload-toggle-committee-rules"
+                  aria-label="Check Committee Rules"
+                  onCheckedChange={(checked) =>
+                    updateValidationPolicy({ check_committee_rules: checked })
+                  }
+                />
+              </div>
+
               <div className="flex items-center justify-between gap-3 px-3 py-2">
                 <div>
                   <div className="text-[12px] font-medium text-[var(--ink-primary)]">
@@ -1095,7 +1127,7 @@ export function UploadRoutineTab() {
                             })
                           }
                         >
-                          Auto-Detect Jummah From Sheet
+                          Use the Saved Jummah Slot
                         </Button>
                       )}
                       {validationPolicy.friday_jummah_mode !== "p5" && (
@@ -1200,7 +1232,7 @@ export function UploadRoutineTab() {
                             })}
                           </ul>
                         ) : (
-                          <p>{issue.summary}</p>
+                          <p>{"summary" in issue ? issue.summary : issue.label}</p>
                         )}
                       </li>
                     ))}

@@ -33,6 +33,7 @@ import {
   type BulkActionItem,
   type DataLedgerColumn,
 } from "@/components/ui/DataLedgerTable";
+import { ListPicker } from "@/components/ui/ListPicker";
 import { MasterDetailShell } from "@/components/ui/MasterDetailShell";
 import { StickyDirtyBar } from "@/components/ui/StickyDirtyBar";
 import { Switch } from "@/components/ui/Switch";
@@ -45,6 +46,7 @@ import {
 } from "@/features/admin/components/DaySlotMatrixPicker";
 import {
   ACADEMIC_WEEK_DAYS,
+  fetchFaculty,
   INSTITUTIONAL_DEPARTMENTS,
 } from "@/features/admin/services/facultyService";
 import {
@@ -65,8 +67,10 @@ import {
   fetchTimetableSettings,
   resolveEffectiveFridayJummahPeriod,
 } from "@/features/admin/services/settingsService";
+import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { cn } from "@/lib/utils";
+import { ROOM_RULES_LOCKED_REASON, useRoomRulesSchema } from "@/services/committeeRulesSchema";
 
 type RoomFilter = "all" | "labs" | "gallery" | "active" | "inactive";
 
@@ -108,6 +112,8 @@ const roomSchema = z.object({
   booked_slots: z.array(slotEntrySchema),
   unavailable_days: z.array(z.string()),
   calendar_pool: z.enum(["all", "bi_semester", "tri_semester"]),
+  excluded_batches_theory: z.array(z.string()),
+  excluded_batches_lab: z.array(z.string()),
 });
 
 type RoomFormValues = z.infer<typeof roomSchema>;
@@ -126,6 +132,8 @@ function toFormValues(room: TimetableRoomRecord | null): RoomFormValues {
       booked_slots: [],
       unavailable_days: [],
       calendar_pool: "all",
+      excluded_batches_theory: [],
+      excluded_batches_lab: [],
     };
   }
   return {
@@ -140,6 +148,8 @@ function toFormValues(room: TimetableRoomRecord | null): RoomFormValues {
     booked_slots: [...(room.booked_slots ?? [])],
     unavailable_days: [...(room.unavailable_days ?? [])],
     calendar_pool: room.calendar_pool ?? "all",
+    excluded_batches_theory: [...(room.excluded_batches_theory ?? [])],
+    excluded_batches_lab: [...(room.excluded_batches_lab ?? [])],
   };
 }
 
@@ -186,6 +196,25 @@ export function ManageRoomsPage() {
     queryFn: () => fetchTimetableSettings(isDevPreview),
     retry: false,
   });
+  const roomRulesLive = useRoomRulesSchema(isDevPreview) ?? false;
+  const sectionsQuery = useQuery({
+    queryKey: ["admin-section-policies", isDevPreview],
+    queryFn: () => fetchSectionPolicies(isDevPreview),
+    retry: false,
+  });
+  const batches = useMemo(
+    () =>
+      [...new Set((sectionsQuery.data?.sections ?? []).map((s) => s.batch))].sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true }),
+      ),
+    [sectionsQuery.data],
+  );
+  // Set on each teacher's own page; shown here so a full room can be explained.
+  const facultyQuery = useQuery({
+    queryKey: ["admin-timetable-faculty", isDevPreview],
+    queryFn: () => fetchFaculty(isDevPreview),
+    retry: false,
+  });
   const jummahPeriod = settingsQuery.data
     ? resolveEffectiveFridayJummahPeriod(settingsQuery.data)
     : undefined;
@@ -198,6 +227,18 @@ export function ManageRoomsPage() {
         : null,
     [rooms, selectedId],
   );
+
+  const requestedBy = selectedRoom
+    ? (facultyQuery.data ?? [])
+        .filter(
+          (f) =>
+            f.is_active &&
+            [...(f.required_rooms_theory ?? []), ...(f.required_rooms_lab ?? [])].includes(
+              selectedRoom.name,
+            ),
+        )
+        .map((f) => f.acronym)
+    : [];
 
   const form = useForm<RoomFormValues>({
     resolver: zodResolver(roomSchema),
@@ -276,6 +317,8 @@ export function ManageRoomsPage() {
         booked_slots: values.booked_slots as SlotMatrixEntry[],
         unavailable_days: values.unavailable_days,
         calendar_pool: values.calendar_pool as RoomCalendarPool,
+        excluded_batches_theory: values.excluded_batches_theory,
+        excluded_batches_lab: values.excluded_batches_lab,
       };
       if (selectedId === "new" || !selectedId) {
         return createRoom(input, isDevPreview);
@@ -489,6 +532,17 @@ export function ManageRoomsPage() {
               Bi-Sem
             </Badge>
           )}
+          {(r.excluded_batches_theory?.length || r.excluded_batches_lab?.length) ? (
+            <Badge tone="neutral" mono>
+              Not for{" "}
+              {[
+                ...new Set([
+                  ...(r.excluded_batches_theory ?? []),
+                  ...(r.excluded_batches_lab ?? []),
+                ]),
+              ].join(", ")}
+            </Badge>
+          ) : null}
           {((r.booked_slots?.length ?? 0) > 0 ||
             (r.unavailable_days?.length ?? 0) > 0) && (
             <Badge tone="conflict" mono>
@@ -1023,6 +1077,68 @@ export function ManageRoomsPage() {
                     )}
                   />
                 </div>
+
+                <div className="space-y-3 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                      Not for these batches
+                      <RuleBadge rule="RM-10" />
+                    </div>
+                    <p className="text-[11.5px] text-[var(--ink-muted)]">
+                      {roomRulesLive
+                        ? "Keep these batches out of this room."
+                        : ROOM_RULES_LOCKED_REASON}
+                    </p>
+                  </div>
+                  {(
+                    [
+                      ["excluded_batches_theory", "For theory"],
+                      ["excluded_batches_lab", "For labs"],
+                    ] as const
+                  ).map(([name, label]) => (
+                    <div key={name} className="flex flex-col gap-1.5">
+                      <label
+                        htmlFor={`room-${name}`}
+                        className="text-[12px] font-medium text-[var(--ink-primary)]"
+                      >
+                        {label}
+                      </label>
+                      <Controller
+                        name={name}
+                        control={control}
+                        render={({ field }) => (
+                          <ListPicker
+                            id={`room-${name}`}
+                            testId={`room-${name}`}
+                            value={field.value}
+                            options={batches}
+                            disabled={!roomRulesLive}
+                            addLabel="Add a batch"
+                            onChange={field.onChange}
+                          />
+                        )}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {requestedBy.length > 0 && (
+                  <p data-testid="room-requested-by" className="text-[12px] text-[var(--ink-secondary)]">
+                    Requested by{" "}
+                    {requestedBy.map((acronym, i) => (
+                      <span key={acronym}>
+                        {i > 0 && ", "}
+                        <Link
+                          to={`/admin/timetable/faculty?edit=${encodeURIComponent(acronym)}`}
+                          className="font-mono-tabular font-semibold text-[var(--accent-brand)] no-underline hover:underline"
+                        >
+                          {acronym}
+                        </Link>
+                      </span>
+                    ))}
+                    . Others may use the room when it is free.
+                  </p>
+                )}
 
                 {/* Whole-Day Unavailability (e.g. RAB-111 Weekday-Only -> Fri, Sat Off) */}
                 <div className="flex flex-col gap-2 rounded-[var(--r-control)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">

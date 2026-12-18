@@ -581,8 +581,8 @@ def test_pdf_two_credit_theory_single_slot_mode_with_ml_consecutive_exception():
     cfg = _make_cfg(
         teachers=teachers,
         courses=courses,
-        policy_overrides={"low_credit_cse_theory_consecutive": False},
-        settings_overrides={"low_credit_cse_theory_consecutive": False},
+        policy_overrides={},
+        settings_overrides={},
     )
     ds, norm_cfg, res = _solve_matrix(rows, cfg)
     assert res["outcome"] in ("OPTIMAL", "FEASIBLE")
@@ -673,7 +673,6 @@ def test_pdf_full_harmony_with_existing_rules_friday_caps_and_cse_lab_overflow()
         rooms=rooms,
         courses=courses,
         policy_overrides={
-            "low_credit_cse_theory_consecutive": False,
             "guest_pending_availability_mode": "open_until_declared",
             "allow_theory_in_cse_labs": True,
             "section_weekend_overrides": [
@@ -681,7 +680,6 @@ def test_pdf_full_harmony_with_existing_rules_friday_caps_and_cse_lab_overflow()
             ],
         },
         settings_overrides={
-            "low_credit_cse_theory_consecutive": False,
             "guest_pending_availability_mode": "open_until_declared",
             "allow_theory_in_cse_labs": True,
         },

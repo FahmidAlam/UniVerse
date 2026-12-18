@@ -100,7 +100,9 @@ export function SolverExecutionConduit({
       ? 1
       : outcome === "INFEASIBLE" || outcome === "TIME_LIMIT_EXHAUSTED"
         ? 2
-        : Math.max(0, Math.min(SOLVER_CONDUIT_STAGES.length - 1, activeStageIdx))
+        : outcome === "RULE_CHECK_FAILED"
+          ? 3
+          : Math.max(0, Math.min(SOLVER_CONDUIT_STAGES.length - 1, activeStageIdx))
     : -1;
 
   const errorStatusBadgeLabel =
@@ -110,7 +112,9 @@ export function SolverExecutionConduit({
         ? "Infeasible Constraints"
         : outcome === "TIME_LIMIT_EXHAUSTED"
           ? "Solver Timed Out"
-          : "Run Failed";
+          : outcome === "RULE_CHECK_FAILED"
+            ? "Final Check Failed"
+            : "Run Failed";
 
   const effectiveStageIdx = isError ? failedStageIdx : activeStageIdx;
 
@@ -326,7 +330,9 @@ export function SolverExecutionConduit({
                   <div className="text-[11px] leading-snug opacity-80">
                     {isFailed && outcome === "INPUT_ERROR"
                       ? "Blocked by pre-solve validation"
-                      : stage.caption}
+                      : isFailed && outcome === "RULE_CHECK_FAILED"
+                        ? "Stopped: a rule is broken, so no file was made"
+                        : stage.caption}
                   </div>
                 </div>
               </li>

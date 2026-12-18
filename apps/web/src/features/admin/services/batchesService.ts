@@ -2,7 +2,9 @@ import { z } from "zod";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
 import {
   isCommitteeRulesSchemaLive,
+  isRoomRulesSchemaLive,
   withCommitteeColumns,
+  withRoomRuleColumns,
 } from "@/services/committeeRulesSchema";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
@@ -51,6 +53,8 @@ export interface SectionPolicyRecord {
   avoid_days?: string[];
   /** 1 gives up an avoided day first; null last. */
   avoid_day_rank?: number | null;
+  /** Days with no class at all, never given up (SEC-10). */
+  required_off_days?: string[];
   is_active: boolean;
   notes: string | null;
   created_at: string;
@@ -65,6 +69,7 @@ export interface SectionPolicyWriteInput {
   student_count: number | null;
   avoid_days?: string[];
   avoid_day_rank?: number | null;
+  required_off_days?: string[];
   is_active: boolean;
   notes?: string | null;
 }
@@ -77,6 +82,7 @@ export interface SectionPolicyWritePayload {
   student_count: number | null;
   avoid_days?: string[];
   avoid_day_rank?: number | null;
+  required_off_days?: string[];
   is_active: boolean;
   notes: string | null;
 }
@@ -102,6 +108,10 @@ export const sectionPolicyWriteSchema = z.object({
     .array(z.enum(ACADEMIC_WEEK_DAYS))
     .max(5, "Choose at most 5 days to avoid.")
     .optional(),
+  required_off_days: z
+    .array(z.enum(ACADEMIC_WEEK_DAYS))
+    .max(5, "Choose at most 5 required days off.")
+    .optional(),
   avoid_day_rank: z
     .number()
     .int()
@@ -111,12 +121,19 @@ export const sectionPolicyWriteSchema = z.object({
     .optional(),
   is_active: z.boolean(),
   notes: z.string().trim().max(400).nullable().optional(),
-});
+}).refine(
+  (s) => !s.required_off_days?.some((d) => s.avoid_days?.includes(d)),
+  {
+    path: ["required_off_days"],
+    message: "A day is either required off or only avoided, not both.",
+  },
+);
 
-/** `withCommitteeFields` adds the columns that older databases do not have yet. */
+/** The last two flags add the columns that older databases do not have yet. */
 export function toSectionPolicyWritePayload(
   input: SectionPolicyWriteInput,
   withCommitteeFields = false,
+  withRoomRules = false,
 ): SectionPolicyWritePayload {
   const parsed = sectionPolicyWriteSchema.parse({
     ...input,
@@ -128,6 +145,9 @@ export function toSectionPolicyWritePayload(
     avoid_days:
       input.avoid_days &&
       ACADEMIC_WEEK_DAYS.filter((d) => input.avoid_days?.includes(d)),
+    required_off_days:
+      input.required_off_days &&
+      ACADEMIC_WEEK_DAYS.filter((d) => input.required_off_days?.includes(d)),
     notes: input.notes?.trim() ? input.notes.trim() : null,
   });
 
@@ -144,6 +164,9 @@ export function toSectionPolicyWritePayload(
           avoid_day_rank:
             parsed.avoid_days.length > 0 ? (parsed.avoid_day_rank ?? null) : null,
         }
+      : {}),
+    ...(withRoomRules && parsed.required_off_days !== undefined
+      ? { required_off_days: parsed.required_off_days }
       : {}),
     is_active: parsed.is_active,
     notes: parsed.notes ?? null,
@@ -183,12 +206,28 @@ function normalizeSectionRow(raw: Record<string, unknown>): SectionPolicyRecord 
       : [],
     avoid_day_rank:
       typeof raw.avoid_day_rank === "number" ? raw.avoid_day_rank : null,
+    required_off_days: Array.isArray(raw.required_off_days)
+      ? ACADEMIC_WEEK_DAYS.filter((d) => (raw.required_off_days as unknown[]).includes(d))
+      : [],
     is_active: raw.is_active !== false,
     notes: raw.notes ? String(raw.notes) : null,
     created_at: String(raw.created_at ?? new Date().toISOString()),
     updated_at: String(raw.updated_at ?? new Date().toISOString()),
   };
 }
+
+const sectionColumns = (rulesLive: boolean, roomRulesLive: boolean) =>
+  withRoomRuleColumns(
+    withCommitteeColumns(SECTION_POLICIES_SELECT_COLUMNS, "section_policies", rulesLive),
+    "section_policies",
+    roomRulesLive,
+  );
+
+const liveColumns = (isDevPreview = false) =>
+  Promise.all([
+    isCommitteeRulesSchemaLive(isDevPreview),
+    isRoomRulesSchemaLive(isDevPreview),
+  ]);
 
 const devPreviewSectionsStore: SectionPolicyRecord[] = [
   {
@@ -238,11 +277,7 @@ export async function fetchSectionPolicies(
   const { data, error } = await supabase
     .from("section_policies")
     .select(
-      withCommitteeColumns(
-        SECTION_POLICIES_SELECT_COLUMNS,
-        "section_policies",
-        await isCommitteeRulesSchemaLive(),
-      ),
+      sectionColumns(...(await liveColumns())),
     )
     .order("batch")
     .order("section");
@@ -275,8 +310,8 @@ export async function createSectionPolicy(
   input: SectionPolicyWriteInput,
   isDevPreview: boolean,
 ): Promise<SectionPolicyRecord> {
-  const rulesLive = await isCommitteeRulesSchemaLive(isDevPreview);
-  const payload = toSectionPolicyWritePayload(input, rulesLive);
+  const live = await liveColumns(isDevPreview);
+  const payload = toSectionPolicyWritePayload(input, ...live);
 
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
     const dup = devPreviewSectionsStore.some(
@@ -310,11 +345,7 @@ export async function createSectionPolicy(
     .from("section_policies")
     .insert(payload)
     .select(
-      withCommitteeColumns(
-        SECTION_POLICIES_SELECT_COLUMNS,
-        "section_policies",
-        rulesLive,
-      ),
+      sectionColumns(...live),
     )
     .single();
 
@@ -330,8 +361,8 @@ export async function updateSectionPolicy(
   input: SectionPolicyWriteInput,
   isDevPreview: boolean,
 ): Promise<SectionPolicyRecord> {
-  const rulesLive = await isCommitteeRulesSchemaLive(isDevPreview);
-  const payload = toSectionPolicyWritePayload(input, rulesLive);
+  const live = await liveColumns(isDevPreview);
+  const payload = toSectionPolicyWritePayload(input, ...live);
 
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
     const idx = devPreviewSectionsStore.findIndex((s) => s.id === id);
@@ -351,11 +382,7 @@ export async function updateSectionPolicy(
     .update(payload)
     .eq("id", id)
     .select(
-      withCommitteeColumns(
-        SECTION_POLICIES_SELECT_COLUMNS,
-        "section_policies",
-        rulesLive,
-      ),
+      sectionColumns(...live),
     )
     .single();
 
@@ -391,6 +418,11 @@ export async function bulkSetAvoidDays(
     .in("id", [...ids]);
 
   if (error) {
+    if (error.message.includes("required_off_days")) {
+      throw new Error(
+        "One of these sections already has that day as a required day off. Remove it there first.",
+      );
+    }
     throw new Error(error.message);
   }
 }

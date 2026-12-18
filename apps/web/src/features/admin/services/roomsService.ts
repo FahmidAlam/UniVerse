@@ -1,5 +1,10 @@
 import type { SlotMatrixEntry } from "@/features/admin/components/DaySlotMatrixPicker";
 import { ACADEMIC_WEEK_DAYS } from "@/features/admin/services/facultyService";
+import {
+  cleanNameList,
+  isRoomRulesSchemaLive,
+  withRoomRuleColumns,
+} from "@/services/committeeRulesSchema";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
 /**
@@ -54,6 +59,9 @@ export interface TimetableRoomRecord {
   booked_slots?: SlotMatrixEntry[];
   unavailable_days?: string[];
   calendar_pool?: RoomCalendarPool;
+  /** Batches that may not use this room, for theory and for labs (RM-10). */
+  excluded_batches_theory?: string[];
+  excluded_batches_lab?: string[];
 }
 
 export interface RoomWriteInput {
@@ -69,6 +77,9 @@ export interface RoomWriteInput {
   booked_slots?: SlotMatrixEntry[];
   unavailable_days?: string[];
   calendar_pool?: RoomCalendarPool;
+  /** Batches that may not use this room, for theory and for labs (RM-10). */
+  excluded_batches_theory?: string[];
+  excluded_batches_lab?: string[];
 }
 
 export interface RoomWritePayload {
@@ -90,6 +101,9 @@ export interface FullRoomWritePayload extends ExtendedRoomWritePayload {
   booked_slots: SlotMatrixEntry[];
   unavailable_days: string[];
   calendar_pool: RoomCalendarPool;
+  /** Batches that may not use this room, for theory and for labs (RM-10). */
+  excluded_batches_theory?: string[];
+  excluded_batches_lab?: string[];
 }
 
 function normalizeSlotList(raw: unknown): SlotMatrixEntry[] {
@@ -218,6 +232,7 @@ export function toExtendedRoomWritePayload(
 
 export function toFullRoomWritePayload(
   input: RoomWriteInput,
+  withRoomRules = false,
 ): FullRoomWritePayload {
   const ext = toExtendedRoomWritePayload(input);
   return {
@@ -225,8 +240,18 @@ export function toFullRoomWritePayload(
     booked_slots: normalizeSlotList(input.booked_slots),
     unavailable_days: normalizeUnavailableDays(input.unavailable_days),
     calendar_pool: normalizeCalendarPool(input.calendar_pool),
+    // A caller that does not know these fields must not clear them.
+    ...(withRoomRules && input.excluded_batches_theory !== undefined
+      ? { excluded_batches_theory: cleanNameList(input.excluded_batches_theory) }
+      : {}),
+    ...(withRoomRules && input.excluded_batches_lab !== undefined
+      ? { excluded_batches_lab: cleanNameList(input.excluded_batches_lab) }
+      : {}),
   };
 }
+
+const fullColumns = (roomRulesLive: boolean) =>
+  withRoomRuleColumns(ROOM_FULL_SELECT_COLUMNS, "timetable_rooms", roomRulesLive);
 
 function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
@@ -276,6 +301,8 @@ function normalizeRoomRow(
     calendar_pool: committeeExt
       ? normalizeCalendarPool(raw.calendar_pool)
       : "all",
+    excluded_batches_theory: cleanNameList(raw.excluded_batches_theory),
+    excluded_batches_lab: cleanNameList(raw.excluded_batches_lab),
   };
 }
 
@@ -307,7 +334,7 @@ export async function fetchRooms(
   if (cachedRoomCommitteeExtSupported !== false) {
     const fullRes = await supabase
       .from("timetable_rooms")
-      .select(ROOM_FULL_SELECT_COLUMNS)
+      .select(fullColumns(await isRoomRulesSchemaLive()))
       .order("is_lab", { ascending: false })
       .order("name");
 
@@ -362,7 +389,7 @@ export async function createRoom(
   isDevPreview: boolean,
 ): Promise<TimetableRoomRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const fullPayload = toFullRoomWritePayload(input);
+    const fullPayload = toFullRoomWritePayload(input, true);
     const duplicate = devPreviewRoomsStore.some((r) => r.name === fullPayload.name);
     if (duplicate) {
       throw new Error(`Room "${fullPayload.name}" already exists.`);
@@ -376,11 +403,12 @@ export async function createRoom(
   }
 
   if (cachedRoomCommitteeExtSupported !== false) {
-    const fullPayload = toFullRoomWritePayload(input);
+    const roomRulesLive = await isRoomRulesSchemaLive();
+    const fullPayload = toFullRoomWritePayload(input, roomRulesLive);
     const { data, error } = await supabase
       .from("timetable_rooms")
       .insert(fullPayload)
-      .select(ROOM_FULL_SELECT_COLUMNS)
+      .select(fullColumns(roomRulesLive))
       .single();
 
     if (!error) {
@@ -432,21 +460,22 @@ export async function updateRoom(
   isDevPreview: boolean,
 ): Promise<TimetableRoomRecord> {
   if (isDevPreview || !isSupabaseConfigured || !supabase) {
-    const fullPayload = toFullRoomWritePayload(input);
+    const fullPayload = toFullRoomWritePayload(input, true);
     const idx = devPreviewRoomsStore.findIndex((r) => r.id === id);
     if (idx === -1) throw new Error("Room record not found.");
-    const updated: TimetableRoomRecord = { id, ...fullPayload };
+    const updated: TimetableRoomRecord = { ...devPreviewRoomsStore[idx]!, ...fullPayload };
     devPreviewRoomsStore[idx] = updated;
     return updated;
   }
 
   if (cachedRoomCommitteeExtSupported !== false) {
-    const fullPayload = toFullRoomWritePayload(input);
+    const roomRulesLive = await isRoomRulesSchemaLive();
+    const fullPayload = toFullRoomWritePayload(input, roomRulesLive);
     const { data, error } = await supabase
       .from("timetable_rooms")
       .update(fullPayload)
       .eq("id", id)
-      .select(ROOM_FULL_SELECT_COLUMNS)
+      .select(fullColumns(roomRulesLive))
       .single();
 
     if (!error) {

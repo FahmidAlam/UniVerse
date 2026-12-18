@@ -10,11 +10,12 @@ import { RuleBadge } from "@/components/ui/RuleBadge";
 import { Switch } from "@/components/ui/Switch";
 import { getDomain, type RuleDomainPrefix } from "@/core/rules/ruleRegistry";
 import { AdminPageHeader } from "@/features/admin/components/AdminPageHeader";
+import { fetchSectionPolicies } from "@/features/admin/services/batchesService";
 import {
-  CONSECUTIVE_WEEKEND_PAIRS,
-  fetchSectionPolicies,
-} from "@/features/admin/services/batchesService";
-import { fetchTimetableSettings } from "@/features/admin/services/settingsService";
+  fetchTimetableSettings,
+  partitionPeriods,
+  resolveEffectiveFridayJummahPeriod,
+} from "@/features/admin/services/settingsService";
 import { useAuth } from "@/features/auth/AuthProvider";
 import {
   CalendarRuleFields,
@@ -94,6 +95,7 @@ const COUNTED_PAYLOAD_KEYS = [
   "auto_resolve_undeclared_off_days",
   "faculty_preference_weight",
   "sust_adjunct_max_gap",
+  "sust_adjunct_single_half_day",
   ...Object.keys(COMMITTEE_RULE_DEFAULTS),
   ...Object.keys(DAILY_LOAD_DEFAULTS),
 ];
@@ -102,7 +104,6 @@ const COUNTED_PAYLOAD_KEYS = [
 export function countChangedRules(draft: SavePolicySnapshotInput): number {
   const base = DEFAULT_POLICY_SNAPSHOT_FORM;
   const changed = [
-    draft.defaultSectionWeekend.join("|") !== base.defaultSectionWeekend.join("|"),
     draft.batchMaxOffDaySpread !== base.batchMaxOffDaySpread,
     draft.maxSectionInternalGap !== base.maxSectionInternalGap,
     draft.allowSessionalAcrossBreak !== base.allowSessionalAcrossBreak,
@@ -182,7 +183,20 @@ export function CommitteeRulesPage() {
     Boolean(s.weekend_override_days),
   ).length;
   const changedCount = countChangedRules(draft);
-  const weekendPairKey = draft.defaultSectionWeekend.join("|");
+  const unsavedRules = snapshotQuery.data?.unsaved_rules.length ?? 0;
+  const jummah = useMemo(() => {
+    const settings = settingsQuery.data;
+    const slot = settings ? resolveEffectiveFridayJummahPeriod(settings) : null;
+    if (!settings || !slot) return undefined;
+    const slots = partitionPeriods(settings)
+      .regularPeriods.map((p) => p.idx)
+      .filter((idx) => !settings.excluded_periods.includes(idx));
+    return {
+      slot,
+      before: slots.filter((s) => s < slot).length,
+      after: slots.filter((s) => s > slot).length,
+    };
+  }, [settingsQuery.data]);
   const ruleFields = {
     policy: draft.policyPayload,
     onChange: (patch: Partial<typeof draft.policyPayload>) =>
@@ -243,7 +257,10 @@ export function CommitteeRulesPage() {
                 variant="primary"
                 size="sm"
                 data-testid="save-policy-snapshot-btn"
-                disabled={saveMutation.isPending || (!isDirty && Boolean(snapshotQuery.data))}
+                disabled={
+                  saveMutation.isPending ||
+                  (!isDirty && Boolean(snapshotQuery.data) && unsavedRules === 0)
+                }
                 onClick={() => saveMutation.mutate(draft)}
               >
                 <FloppyDisk size={14} aria-hidden="true" />
@@ -270,6 +287,19 @@ export function CommitteeRulesPage() {
       )}
       {ready && (
       <div className="space-y-4" data-testid="committee-rules">
+        {unsavedRules > 0 && (
+          <p
+            role="status"
+            data-testid="unsaved-built-in-rules"
+            className="rounded-[var(--r-control)] border border-[var(--sem-joint-border)] bg-[var(--sem-joint-bg)]/35 px-4 py-3 text-[12.5px] leading-[1.5] text-[var(--ink-primary)]"
+          >
+            {unsavedRules === 1
+              ? "1 rule uses its built-in value and is not saved yet."
+              : `${unsavedRules} rules use their built-in values and are not saved yet.`}{" "}
+            Check them below and press Save Rules once, so they stay the same until you
+            change them.
+          </p>
+        )}
         <DomainSection
           prefix="CAL"
           action={
@@ -285,6 +315,7 @@ export function CommitteeRulesPage() {
           <CalendarRuleFields
             {...ruleFields}
             onlineAllowed={settingsQuery.data?.allow_online_periods}
+            jummah={jummah}
           />
         </DomainSection>
 
@@ -301,44 +332,6 @@ export function CommitteeRulesPage() {
           }
         >
           <div className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2 lg:grid-cols-3">
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <label
-                  htmlFor="default-weekend"
-                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
-                >
-                  Default Consecutive Section Weekend
-                </label>
-                <RuleBadge rule="SEC-01" />
-              </div>
-              <select
-                id="default-weekend"
-                value={weekendPairKey}
-                onChange={(e) => {
-                  const [d1, d2] = e.target.value.split("|");
-                  if (d1 && d2) {
-                    setDraft((p) => ({
-                      ...p,
-                      defaultSectionWeekend: [d1, d2],
-                    }));
-                  }
-                }}
-                className="font-mono-tabular h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[12.5px] text-[var(--ink-primary)]"
-              >
-                {CONSECUTIVE_WEEKEND_PAIRS.map((pair) => {
-                  const key = `${pair[0]}|${pair[1]}`;
-                  return (
-                    <option key={key} value={key}>
-                      {pair[0]} + {pair[1]}
-                    </option>
-                  );
-                })}
-              </select>
-              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                Preferred 2 consecutive days off for sections without a batch-specific weekend override.
-              </p>
-            </div>
-
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <label
@@ -369,10 +362,41 @@ export function CommitteeRulesPage() {
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <label
+                  htmlFor="live-total-gaps"
+                  className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  Maximum total gaps between classes for a cohort
+                </label>
+                <RuleBadge rule="SEC-11" />
+              </div>
+              <input
+                id="live-total-gaps"
+                type="number"
+                min={0}
+                max={5}
+                value={draft.policyPayload.section_max_total_gaps ?? 5}
+                onChange={(e) =>
+                  ruleFields.onChange({
+                    section_max_total_gaps: Math.max(
+                      0,
+                      Math.min(5, Math.trunc(Number(e.target.value)) || 0),
+                    ),
+                  })
+                }
+                className="font-mono-tabular block h-[36px] w-32 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
+              />
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                All empty slots between a section&rsquo;s first and last class, added up for the day. With 1, slots 1 and 3 are fine; 1, 3 and 5 are not. The midday break does not count.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label
                   htmlFor="live-r3-gap"
                   className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
-                  Max Consecutive Section Gap (0–2 slots)
+                  Longest wait in a row (0–2 slots)
                 </label>
                 <RuleBadge rule="SEC-03" />
               </div>
@@ -389,7 +413,7 @@ export function CommitteeRulesPage() {
                 className="font-mono-tabular block h-[36px] w-32 rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
               />
               <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                Maximum back-to-back empty periods a student section can wait between classes on the same day (committee default 1).
+                Most empty slots back to back between two classes of a section.
               </p>
             </div>
           </div>
@@ -451,7 +475,7 @@ export function CommitteeRulesPage() {
                   htmlFor="live-r8-pref-weight"
                   className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
-                  Faculty Preference Weight
+                  Weight of Avoided Slots
                 </label>
                 <RuleBadge rule="FAC-05" />
               </div>
@@ -474,7 +498,7 @@ export function CommitteeRulesPage() {
                 className="font-mono-tabular block h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
               />
               <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                Priority weight (0–200) for matching faculty preferred time slots.
+                How hard the solver tries to keep teachers out of the slots they avoid (0–200). Preferred slots do not need it; they always come first.
               </p>
             </div>
 
@@ -484,7 +508,7 @@ export function CommitteeRulesPage() {
                   htmlFor="live-r9-max-gap"
                   className="block text-[12.5px] font-semibold text-[var(--ink-primary)]"
                 >
-                  SUST Adjunct Max Gap (slots)
+                  Guest Teacher: Longest Wait (slots)
                 </label>
                 <RuleBadge rule="FAC-06" />
               </div>
@@ -507,9 +531,33 @@ export function CommitteeRulesPage() {
                 className="font-mono-tabular block h-[36px] w-full rounded-[var(--r-control)] border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--ink-primary)]"
               />
               <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
-                Max empty periods between classes on the same day for SUST adjuncts.
+                Most empty slots between two classes of a visiting guest teacher on one day.
               </p>
             </div>
+          </div>
+          <div className="flex items-start justify-between gap-4 border-t border-[var(--border-subtle)] pt-4">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="live-guest-half-day"
+                  className="text-[12.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  Keep a visiting guest&rsquo;s classes on one side of the break
+                </label>
+                <RuleBadge rule="FAC-06" />
+              </div>
+              <p className="text-[11.5px] leading-[1.4] text-[var(--ink-muted)]">
+                Tried first, so they travel for half a day. Never blocks a routine.
+              </p>
+            </div>
+            <Switch
+              id="live-guest-half-day"
+              data-testid="guest-half-day-switch"
+              checked={draft.policyPayload.sust_adjunct_single_half_day}
+              onCheckedChange={(sust_adjunct_single_half_day) =>
+                ruleFields.onChange({ sust_adjunct_single_half_day })
+              }
+            />
           </div>
           <FacultyRuleFields {...ruleFields} />
         </DomainSection>

@@ -14,6 +14,7 @@ import {
 import {
   deleteFacultyRecords,
   fetchFaculty,
+  isGuestTeacher,
   type TimetableFacultyRecord,
 } from "@/features/admin/services/facultyService";
 import type { PeriodDefinition } from "@/features/admin/services/settingsService";
@@ -28,7 +29,6 @@ import type { RoutineRow } from "@/features/routine/types";
 import type {
   CommitteeRulePolicy,
   DailyLoadPolicy,
-  GreenSlotsMode,
 } from "@/features/scheduling/services/committeeRulePolicy";
 import { isSupabaseConfigured, supabase } from "@/services/supabase";
 
@@ -109,6 +109,23 @@ export interface AppointmentProblem {
 export const classLabel = (c: RoutineRow): string =>
   `${c.subject_code} · ${c.batch}-${c.section} · ${c.day} ${ClockTime.toHm(c.time_start)}`;
 
+const inSlots = (
+  slots: readonly SlotMatrixEntry[],
+  at: Pick<RoutineRow, "day" | "time_start" | "time_end">,
+  periods: readonly PeriodDefinition[],
+) => slots.some((s) => slotCovers(s, at, periods));
+
+/** Guests and teachers set to "Only these slots" never teach outside them (FAC-02, FAC-05). */
+export const keepsToOwnSlots = (teacher: TimetableFacultyRecord): boolean =>
+  isGuestTeacher(teacher) || teacher.preferred_slots_mode === "strict";
+
+/** The only rooms the teacher asked for, or an empty list (RM-11). */
+export const requestedRooms = (
+  teacher: TimetableFacultyRecord,
+  classType: "theory" | "lab",
+): readonly string[] =>
+  (classType === "lab" ? teacher.required_rooms_lab : teacher.required_rooms_theory) ?? [];
+
 /**
  * What keeps a teacher from one slot: a day off, a booked slot, another class, or
  * slots they are bound to. `theirs` are the classes the teacher already has.
@@ -118,11 +135,9 @@ export function classProblems(
   at: Pick<RoutineRow, "day" | "time_start" | "time_end">,
   theirs: readonly RoutineRow[],
   periods: readonly PeriodDefinition[],
-  greenMode: GreenSlotsMode,
 ): string[] {
   const found: string[] = [];
-  const covers = (slots: readonly SlotMatrixEntry[]) =>
-    slots.some((s) => slotCovers(s, at, periods));
+  const covers = (slots: readonly SlotMatrixEntry[]) => inSlots(slots, at, periods);
   if (teacher.off_days.includes(at.day)) found.push(`${at.day} is their day off`);
   if (covers(teacher.external_blocked_slots ?? [])) found.push("They are booked then");
   for (const clash of detectRoutineClashes(
@@ -131,18 +146,13 @@ export function classProblems(
   )) {
     found.push(`They already teach ${classLabel(clash.conflictingRow)}`);
   }
-  const type = teacher.employment_type ?? "permanent";
   const available = teacher.available_slots ?? [];
-  if ((type === "guest" || type === "contractual") && available.length > 0 && !covers(available)) {
+  if (available.length > 0 && !covers(available)) {
     found.push("It is not one of their available slots");
   }
-  const green = teacher.preferred_slots ?? [];
-  const own = teacher.preferred_slots_mode ?? "inherit";
-  const mode = own === "inherit" ? greenMode : own;
-  const bound =
-    mode === "strict" || (mode === "strict_days" && green.some((s) => s.day === at.day));
-  if (green.length > 0 && bound && !covers(green)) {
-    found.push(`It is not one of their fixed slots on ${at.day}`);
+  const preferred = teacher.preferred_slots ?? [];
+  if (preferred.length > 0 && keepsToOwnSlots(teacher) && !covers(preferred)) {
+    found.push("They teach only in their own slots, and this is not one of them");
   }
   return found;
 }
@@ -159,6 +169,7 @@ export function appointmentProblems({
   periods,
   workingDays,
   policy,
+  labCodes,
 }: {
   classes: readonly RoutineRow[];
   routine: readonly RoutineRow[];
@@ -168,6 +179,8 @@ export function appointmentProblems({
   periods: readonly PeriodDefinition[];
   workingDays: readonly string[];
   policy: CommitteeRulePolicy & DailyLoadPolicy;
+  /** Codes of the lab courses, from the Courses page. */
+  labCodes: ReadonlySet<string>;
 }): AppointmentProblem[] {
   const problems: AppointmentProblem[] = [];
   const moved = new Set(classes.map((c) => c.id));
@@ -177,17 +190,70 @@ export function appointmentProblems({
   const type = teacher.employment_type ?? "permanent";
 
   for (const c of classes) {
-    for (const message of classProblems(teacher, c, others, periods, policy.green_slots_mode)) {
+    for (const message of classProblems(teacher, c, others, periods)) {
       problems.push({ classId: c.id, message });
+    }
+    const wanted = requestedRooms(
+      teacher,
+      labCodes.has(normalizeCourseCode(c.subject_code)) ? "lab" : "theory",
+    );
+    if (wanted.length > 0 && !wanted.includes(c.room.trim().toUpperCase())) {
+      problems.push({
+        classId: c.id,
+        message: `They asked for ${wanted.join(" or ")}, and this class is in ${c.room}`,
+      });
     }
   }
 
   const perDay = new Map<string, number>();
   for (const r of [...others, ...classes]) perDay.set(r.day, (perDay.get(r.day) ?? 0) + 1);
-  const daily = teacher.max_classes_per_day ?? policy.max_faculty_classes_per_day;
+  // Booked slots count toward both limits when Committee Rules say so (FAC-07).
+  const bookedOn = (day: string) =>
+    policy.count_booked_in_daily_load
+      ? periods.filter((p) =>
+          inSlots(
+            teacher.external_blocked_slots ?? [],
+            { day, time_start: p.start, time_end: p.end },
+            periods,
+          ),
+        ).length
+      : 0;
+  const ownDaily = teacher.max_classes_per_day;
+  const daily = policy.max_faculty_classes_per_day;
+  const least = policy.faculty_min_classes_per_day;
   for (const [day, count] of perDay) {
-    if (count > daily)
-      problems.push({ classId: null, message: `${count} classes on ${day}, and the limit is ${daily}` });
+    const total = count + bookedOn(day);
+    if (ownDaily && count > ownDaily) {
+      problems.push({ classId: null, message: `${count} classes on ${day}, and the limit is ${ownDaily}` });
+    } else if (total > daily) {
+      problems.push({ classId: null, message: `${total} classes on ${day}, and the limit is ${daily}` });
+    }
+    if (total < least && others.length + classes.length >= least) {
+      problems.push({
+        classId: null,
+        message: `Only ${total} ${total === 1 ? "class" : "classes"} on ${day}, and a teaching day needs ${least}`,
+      });
+    }
+  }
+  const preferred = teacher.preferred_slots ?? [];
+  if (preferred.length > 0 && !keepsToOwnSlots(teacher)) {
+    const week = [...others, ...classes];
+    const outside = week.filter((c) => !inSlots(preferred, c, periods));
+    const free = workingDays
+      .filter((day) => !teacher.off_days.includes(day))
+      .flatMap((day) => periods.map((p) => ({ day, time_start: p.start, time_end: p.end })))
+      .filter(
+        (at) =>
+          inSlots(preferred, at, periods) &&
+          !inSlots(teacher.external_blocked_slots ?? [], at, periods) &&
+          !week.some((c) => c.day === at.day && ClockTime.toHm(c.time_start) === ClockTime.toHm(at.time_start)),
+      );
+    if (outside.length > 0 && free.length > 0) {
+      problems.push({
+        classId: null,
+        message: `${outside.length} ${outside.length === 1 ? "class is" : "classes are"} outside their preferred slots, and ${free.length} preferred ${free.length === 1 ? "slot is" : "slots are"} still free`,
+      });
+    }
   }
   const days = perDay.size;
   if (policy.faculty_min_days_off !== null && workingDays.length - days < policy.faculty_min_days_off) {

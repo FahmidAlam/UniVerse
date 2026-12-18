@@ -47,6 +47,29 @@ export function persistSessionJobId(jobId: string | null): void {
   }
 }
 
+const JOB_CONFIG_KEY = "universe-active-solver-config";
+
+/** The settings a running routine was started with. Only this tab keeps them. */
+export function persistJobConfig(jobId: string, config: unknown): void {
+  try {
+    window.sessionStorage.setItem(JOB_CONFIG_KEY, JSON.stringify({ jobId, config }));
+  } catch {
+    // Without them, reconnecting says that today's settings are shown.
+  }
+}
+
+export function readJobConfig(jobId: string): Record<string, unknown> | null {
+  try {
+    const kept = JSON.parse(window.sessionStorage.getItem(JOB_CONFIG_KEY) ?? "null") as {
+      jobId?: string;
+      config?: Record<string, unknown>;
+    } | null;
+    return kept?.jobId === jobId && kept.config ? kept.config : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getInitialMatrixViewMode(): RoutineMatrixViewMode {
   if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(max-width: 767px)").matches ? "list" : "matrix";

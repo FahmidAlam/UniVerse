@@ -25,6 +25,8 @@ import policy_constraints
 import preflight
 import readiness
 import render
+import routine_check
+import rule_registry
 import security_guards
 import solver
 
@@ -218,6 +220,27 @@ def _recover_interrupted_jobs() -> None:
 job_store.resume_hook = _resume_interrupted
 
 
+def _require_settings(config_override: dict | None) -> None:
+    """Never build a routine from the engine's own sample settings."""
+    if not config_override:
+        raise ValueError("No settings were sent. Generate the routine from the website, which sends them.")
+
+
+#: The routine was finished but broke a hard rule, so there is no file to download.
+OUTCOME_RULE_CHECK_FAILED = "RULE_CHECK_FAILED"
+
+
+def _failed_checks(validation: dict) -> list[str]:
+    """Names of the hard checks a finished routine did not pass."""
+    counts = {**validation, **(validation.get("policy_violations") or {})}
+    out = []
+    for key, value in counts.items():
+        rule = rule_registry.rule_for_violation_key(key)
+        if rule is not None and isinstance(value, (int, float)) and value > 0 and key != "policy_violation_count":
+            out.append(f"{rule.violation_labels[key]}: {int(value)} ({rule.id})")
+    return out
+
+
 def _run_job(
     job_id: str,
     file_bytes: bytes,
@@ -255,6 +278,7 @@ def _run_job(
         )
         # Config first: the parser needs `weeks_in_term` to turn each
         # offering's whole-term class count into weekly sessions.
+        _require_settings(config_override)
         cfg = solver.load_config(override=config_override)
         dataset = normalize_generation_distribution(
             file_bytes, cfg, source_contract=source_contract)
@@ -340,6 +364,32 @@ def _run_job(
             **result["validation"],
             "source_contract": dataset["source_contract"],
         }
+        if not result["validation"].get("ok"):
+            failed = _failed_checks(result["validation"])
+            job_resume.discard(job_id, token=caller_token)
+            job_store.update_job(
+                job_id,
+                {
+                    "state": "failed",
+                    "structured_terminal": True,
+                    "can_resume": False,
+                    "outcome": OUTCOME_RULE_CHECK_FAILED,
+                    "raw_status": raw_status,
+                    "termination_reason": "failed_final_check",
+                    "proven_infeasible": False,
+                    "conflicts": conflicts,
+                    "soft_metrics": soft_metrics,
+                    "error": "The finished routine breaks a hard rule, so no file was made. "
+                    + ("; ".join(failed) + "." if failed else "See the check results."),
+                    "stats": result["stats"],
+                    "validation": result["validation"],
+                    "source_contract": dataset["source_contract"],
+                    "progress": 1.0,
+                },
+                caller_token=caller_token,
+                force_remote=True,
+            )
+            return
 
         job_store.update_job(
             job_id,
@@ -486,13 +536,18 @@ async def parse_rendered_workbook_endpoint(
         if not isinstance(policy_obj, dict):
             raise HTTPException(status_code=400, detail="validation_policy must be a JSON object.")
 
-    try:
-        return parse_rendered.parse_rendered_workbook(
+    def _parse() -> dict:
+        parsed = parse_rendered.parse_rendered_workbook(
             file_bytes,
             config=config_obj,
             subject_titles=titles_obj,
             validation_policy=policy_obj,
         )
+        routine_check.add_to_upload(parsed, config_obj)
+        return parsed
+
+    try:
+        return await anyio.to_thread.run_sync(_parse)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -536,7 +591,7 @@ XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 
 
 def _export_rows(raw: object, cfg: dict) -> list[dict]:
-    """Check the rows of a routine that is already published or being edited."""
+    """The rows of a routine that is already published or being edited, if they are usable."""
     if not isinstance(raw, list) or not raw:
         raise ValueError("There are no classes to export.")
     if len(raw) > MAX_EXPORT_ROWS:
@@ -569,14 +624,7 @@ async def export_routine(
 ) -> Response:
     """The routine as it is now, as an Excel file. Nothing is solved or saved."""
     PARSE_RATE_LIMITER.check(_caller_rate_key(request, _caller))
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > MAX_EXPORT_BODY_BYTES:
-            raise HTTPException(status_code=413, detail="The routine is too large to export.")
-        chunks.append(chunk)
-    body = _parse_json_object(b"".join(chunks).decode("utf-8", errors="replace") or "{}", "Request body")
+    body = await _routine_body(request)
 
     def _render() -> tuple[bytes, str]:
         config_override = body.get("config")
@@ -597,6 +645,41 @@ async def export_routine(
         media_type=XLSX_MEDIA_TYPE,
         headers={"Content-Disposition": f'attachment; filename="CSE_Routine_{name}.xlsx"'},
     )
+
+
+@app.post("/api/timetable/check-routine")
+async def check_routine(
+    request: Request,
+    _caller: auth.VerifiedCaller | None = Depends(auth.require_admin_caller),
+) -> dict:
+    """Check a published or edited routine against the saved rules. Changes nothing."""
+    PARSE_RATE_LIMITER.check(_caller_rate_key(request, _caller))
+    body = await _routine_body(request)
+
+    def _check() -> dict:
+        config_override = body.get("config")
+        if config_override is not None and not isinstance(config_override, dict):
+            raise ValueError("config must be a JSON object.")
+        _require_settings(config_override)
+        cfg = solver.load_config(override=config_override)
+        return routine_check.check_rows(_export_rows(body.get("rows"), cfg), cfg)
+
+    try:
+        return await anyio.to_thread.run_sync(_check)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _routine_body(request: Request) -> dict:
+    """The JSON body of a request that carries a whole routine, up to the size limit."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_EXPORT_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="The routine is too large.")
+        chunks.append(chunk)
+    return _parse_json_object(b"".join(chunks).decode("utf-8", errors="replace") or "{}", "Request body") or {}
 
 
 def _parse_json_object(raw: str | None, name: str) -> dict | None:
@@ -629,6 +712,7 @@ async def check_readiness_endpoint(
     filename = file.filename
 
     def _check() -> dict:
+        _require_settings(config_override)
         cfg = solver.load_config(override=config_override)
         dataset = normalize_generation_distribution(file_bytes, cfg, source_contract=contract)
         # The web page sends the faculty list as "teachers".
@@ -672,6 +756,10 @@ async def generate(
             config_override = json.loads(config)
         except json.JSONDecodeError:
             raise HTTPException(status_code=400, detail="config is not valid JSON.")
+    try:
+        _require_settings(config_override)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     _parse_config_policy_snapshot(config_override)
     persisted_contract = None
     if source_contract:

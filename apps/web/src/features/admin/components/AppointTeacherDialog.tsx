@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/Dialog";
+import { normalizeCourseCode } from "@/core/utils/courseCode";
 import { teacherLabel } from "@/features/admin/components/TeacherSelect";
 import {
   appointmentProblems,
@@ -14,6 +15,7 @@ import {
   publishedClassesOf,
   routineChanges,
 } from "@/features/admin/services/appointTeacher";
+import { fetchCatalogCourses } from "@/features/admin/services/coursesService";
 import type { DistributionBoardSnapshot } from "@/features/admin/services/courseAssignmentsService";
 import type { TimetableFacultyRecord } from "@/features/admin/services/facultyService";
 import type { TimetableSettingsRecord } from "@/features/admin/services/settingsService";
@@ -62,12 +64,21 @@ export function AppointTeacherDialog({
   const checks = useQuery({
     queryKey: ["appointment-checks", isDevPreview],
     queryFn: async () => {
-      const [routine, policy] = await Promise.all([
+      const [routine, catalog, policy] = await Promise.all([
         fetchRoutines(isDevPreview),
+        fetchCatalogCourses(isDevPreview),
         isDevPreview ? null : readActivePolicySnapshot({}),
       ]);
       const payload = { ...(policy?.policy_payload ?? {}) } as Record<string, unknown>;
-      return { routine, policy: { ...readCommitteeRules(payload), ...readDailyLoad(payload) } };
+      return {
+        routine,
+        labCodes: new Set(
+          catalog.courses
+            .filter((c) => c.class_type === "lab")
+            .map((c) => normalizeCourseCode(c.code)),
+        ),
+        policy: { ...readCommitteeRules(payload), ...readDailyLoad(payload) },
+      };
     },
     // The answer decides what is saved, so it is always read again.
     staleTime: 0,
@@ -95,6 +106,7 @@ export function AppointTeacherDialog({
             periods: settings.periods,
             workingDays: settings.working_days,
             policy: checks.data.policy,
+            labCodes: checks.data.labCodes,
           })
         : [],
     [teacher, checks.data, classes, rowsAfter, settings],

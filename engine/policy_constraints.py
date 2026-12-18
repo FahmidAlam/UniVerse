@@ -321,40 +321,76 @@ def outside_strict_preferred_slots(
     return not any(slot_within_window(w, day_name, int(period_idx), period_meta) for w in windows)
 
 
+def is_guest(profile: dict[str, Any] | None) -> bool:
+    """A teacher from another university (FAC-02): never placed outside their own slots.
+
+    The Faculty page marks them with the guest type or the guest switch.
+    """
+    profile = profile or {}
+    return str(profile.get("employment_type") or "").strip().lower() == "guest" or bool(profile.get("is_sust_adjunct"))
+
+
+def resolve_preferred_mode(profile: dict[str, Any], policy: "domain.CommitteePolicySnapshot | None") -> str:
+    """How a teacher's preferred slots bind (FAC-05).
+
+    `strict`: never outside them. `first`: outside only when they are full. `soft`
+    and `strict_days` exist only for policies saved before the rule was settled.
+    """
+    if is_guest(profile):
+        return "strict"
+    mode = str(profile.get("preferred_slots_mode") or "soft").strip().lower()
+    policy_mode = policy.green_slots_mode if policy is not None else "soft"
+    if mode == "strict":
+        return mode
+    if policy_mode == "first":
+        return "first"
+    if mode == "inherit":
+        mode = policy_mode
+    return mode if mode in ("soft", "strict", "strict_days") else "soft"
+
+
+def guest_waits_for_slots(profile: dict[str, Any], cfg: dict[str, Any]) -> bool:
+    """True when a guest has given no slots and must not be placed until they do."""
+    if not is_guest(profile) or profile.get("available_slots") or profile.get("preferred_slots"):
+        return False
+    return effective_guest_pending_availability_mode(profile, cfg) != "open_until_declared"
+
+
 def effective_guest_pending_availability_mode(
     profile: dict[str, Any] | None,
     cfg: dict[str, Any],
 ) -> str:
-    """Resolve how empty `available_slots` on guest/external faculty is handled.
-
-    Returns 'strict_whitelist' (classic R5 hard block) or 'open_until_declared'.
-    Per-faculty override wins over global settings/policy_snapshot.
-    """
-    if profile:
-        per_fac = str(profile.get("pending_availability_mode") or "inherit").strip().lower()
-        if per_fac in ("strict_whitelist", "open_until_declared"):
-            return per_fac
-    raw_global = cfg.get("guest_pending_availability_mode")
-    if raw_global is not None:
-        g = str(raw_global).strip().lower()
-        if g in ("strict_whitelist", "open_until_declared"):
-            return g
-    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
-    if policy is not None:
-        p_mode = str(getattr(policy, "guest_pending_availability_mode", "strict_whitelist")).strip().lower()
-        if p_mode in ("strict_whitelist", "open_until_declared"):
-            return p_mode
+    """What happens to a guest without slots: the teacher's own choice, else Settings."""
+    for value in ((profile or {}).get("pending_availability_mode"), cfg.get("guest_pending_availability_mode")):
+        mode = str(value or "").strip().lower()
+        if mode in ("strict_whitelist", "open_until_declared"):
+            return mode
     return "strict_whitelist"
 
 
-def effective_low_credit_cse_theory_consecutive(cfg: dict[str, Any]) -> bool:
-    """True when 1-2 credit CSE theory courses default to 2 consecutive slots on 1 day (R13)."""
-    if "low_credit_cse_theory_consecutive" in cfg and cfg["low_credit_cse_theory_consecutive"] is not None:
-        return bool(cfg["low_credit_cse_theory_consecutive"])
+def booked_periods(
+    profile: dict[str, Any] | None, day_name: str, periods: list[int], pmeta: dict[int, dict[str, Any]]
+) -> int:
+    """How many of the day's periods the teacher is booked elsewhere (FAC-01, FAC-07)."""
+    windows = (profile or {}).get("external_blocked_slots") or ()
+    return sum(any(slot_overlaps_window(w, day_name, p, pmeta.get(p)) for w in windows) for p in periods)
+
+
+def counted_booked_periods(
+    teacher: str, day_name: str, periods: list[int], pmeta: dict[int, dict[str, Any]], cfg: dict[str, Any]
+) -> int:
+    """Booked periods that count toward the daily minimum and maximum, when that is switched on."""
     policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
-    if policy is not None:
-        return bool(getattr(policy, "low_credit_cse_theory_consecutive", True))
-    return False
+    if policy is None or not policy.count_booked_in_daily_load:
+        return 0
+    profile = (cfg.get("teacher_profiles") or {}).get(str(teacher).strip().upper())
+    return booked_periods(profile, day_name, periods, pmeta)
+
+
+def two_credit_theory_is_double(cfg: dict[str, Any]) -> bool:
+    """True when the Classes per week table gives 2-credit theory two classes (CRS-02)."""
+    table = cfg.get("classes_per_week") or {}
+    return int((table.get("theory") or {}).get("2") or 1) >= 2
 
 
 def resolve_course_theory_slot_mode(
@@ -397,8 +433,8 @@ def is_r13_consecutive_theory_offering(
 ) -> bool:
     """Single source of truth for whether an offering requires an R13 2-consecutive-slot block.
 
-    Supports both global semester toggle (`low_credit_cse_theory_consecutive`) and
-    per-course overrides (`consecutive_pair` / `single_slot` / `consecutive_theory_course_codes`).
+    A course's own setting decides (`consecutive_pair` / `single_slot`); without one,
+    the Classes per week table does.
     """
     if offering.get("is_lab") or offering.get("is_service"):
         return False
@@ -409,7 +445,7 @@ def is_r13_consecutive_theory_offering(
     if mode == "single_slot":
         return False
 
-    if not effective_low_credit_cse_theory_consecutive(cfg):
+    if not two_credit_theory_is_double(cfg):
         return False
 
     code = normalize_course_code(offering.get("code") or offering.get("subject_code"))
@@ -438,12 +474,7 @@ def is_single_slot_two_credit_theory_offering(
     cr = offering.get("credit")
     if cr is None or abs(float(cr) - 2.0) >= 1e-6:
         return False
-    if cfg.get("low_credit_cse_theory_consecutive") is False:
-        return True
-    policy: domain.CommitteePolicySnapshot | None = cfg.get("committee_policy")
-    if policy is not None and not bool(getattr(policy, "low_credit_cse_theory_consecutive", True)):
-        return True
-    return False
+    return not two_credit_theory_is_double(cfg)
 
 
 def room_fits_students(room_name: str, students: int | None, cfg: dict[str, Any]) -> bool:
@@ -888,6 +919,43 @@ def active_fixed_rooms(offering: dict[str, Any], cfg: dict[str, Any]) -> list[st
     ))
 
 
+def rooms_left_for_class(rooms: list[str], offering: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
+    """Narrow the normal rooms of a class by two hard rules, keeping their order.
+
+    A room may be closed to a batch (RM-10), and a teacher may have asked for certain
+    rooms (RM-11). With several teachers the room must suit all of them. Theory and
+    labs have separate lists. Nothing is added here, so the result can be empty.
+    """
+    if offering.get("is_service"):
+        return list(rooms)
+    kind = "lab" if offering.get("is_lab") else "theory"
+    batch = str(offering.get("batch") or "").strip().upper()
+    aliases = cfg.get("room_aliases") or {}
+    out = [
+        r for r in rooms
+        if batch not in {
+            str(b).strip().upper() for b in _lookup_room_meta(r, cfg).get(f"excluded_batches_{kind}") or ()
+        }
+    ]
+    for wanted in requested_rooms(offering, cfg).values():
+        keys = {room_key(r, aliases) for r in wanted}
+        out = [r for r in out if room_key(r, aliases) in keys]
+    return out
+
+
+def requested_rooms(offering: dict[str, Any], cfg: dict[str, Any]) -> dict[str, list[str]]:
+    """Teachers of this class who asked for certain rooms, with those rooms (RM-11)."""
+    if offering.get("is_service"):
+        return {}
+    field = "required_rooms_lab" if offering.get("is_lab") else "required_rooms_theory"
+    profiles = cfg.get("teacher_profiles") or {}
+    return {
+        t: list(rooms)
+        for t in sorted(named_teachers(offering))
+        if (rooms := (profiles.get(t) or {}).get(field))
+    }
+
+
 def other_department_rooms(offering: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
     """Rooms another department's class may use when it is scheduled here (SEC-06).
 
@@ -933,6 +1001,20 @@ def offering_room_pool(
     include_cse_lab_overflow: bool = False,
 ) -> tuple[list[str], str]:
     """Return `(eligible_room_names, pool_kind_label)` for an offering."""
+    rooms, label = _normal_room_pool(
+        offering, cfg, physics_codes, include_cse_lab_overflow=include_cse_lab_overflow
+    )
+    return rooms_left_for_class(rooms, offering, cfg), label
+
+
+def _normal_room_pool(
+    offering: dict[str, Any],
+    cfg: dict[str, Any],
+    physics_codes: set[str],
+    *,
+    include_cse_lab_overflow: bool = False,
+) -> tuple[list[str], str]:
+    """The rooms of the course itself, before batch and teacher rules narrow them."""
     is_lab = bool(offering.get("is_lab"))
     code = str(offering.get("code") or "").strip().upper()
     dept = offering.get("course_dept")
@@ -1285,25 +1367,21 @@ def check_presolve_inputs(
             continue
         if assigned_teachers.get(ac, 0) == 0:
             continue
-        emp = str(profile.get("employment_type") or "permanent").strip().lower()
-        if emp == "guest":
-            avail = profile.get("available_slots") or []
-            pending_mode = effective_guest_pending_availability_mode(profile, cfg)
-            if len(avail) == 0 and pending_mode != "open_until_declared":
-                conflicts.append(
-                    make_conflict(
-                        rule_id="FAC-02",
-                        code="guest_missing_availability",
-                        entity_type="faculty",
-                        entity_id=ac,
-                        message=(
-                            f"Guest faculty {ac} has 0 declared available slots but is assigned to "
-                            f"{assigned_teachers[ac]} weekly session(s). Undeclared guest availability "
-                            f"means zero open slots under strict whitelist mode (declare slots or switch to Open Until Declared)."
-                        ),
-                        proven=True,
-                    )
+        if guest_waits_for_slots(profile, cfg):
+            conflicts.append(
+                make_conflict(
+                    rule_id="FAC-02",
+                    code="guest_missing_availability",
+                    entity_type="faculty",
+                    entity_id=ac,
+                    message=(
+                        f"Guest teacher {ac} has {assigned_teachers[ac]} classes a week but has not given any "
+                        f"slots. Enter the slots on the Faculty page, or set Settings to treat guests without "
+                        f"slots as free."
+                    ),
+                    proven=True,
                 )
+            )
 
     # R7 / R6 / Contractual: Scope off-day checks strictly to assigned faculty; support Hybrid R7 auto-resolve
     for ac, profile in sorted(teacher_profiles.items()):
@@ -1540,18 +1618,11 @@ def session_slot_allowed_by_teachers_and_rooms(
         for blk in prof.get("external_blocked_slots") or ():
             if slot_overlaps_window(blk, day_name, period_idx, pm):
                 return False
-        emp = str(prof.get("employment_type") or "permanent").strip().lower()
+        if guest_waits_for_slots(prof, cfg):
+            return False
         avail = prof.get("available_slots") or ()
-        if emp == "guest":
-            if avail:
-                if not any(slot_within_window(w, day_name, period_idx, pm) for w in avail):
-                    return False
-            elif effective_guest_pending_availability_mode(prof, cfg) != "open_until_declared":
-                return False
-        elif avail:
-            # Explicit available_slots whitelist declared on contractual/adjunct/permanent faculty
-            if not any(slot_within_window(w, day_name, period_idx, pm) for w in avail):
-                return False
+        if avail and not any(slot_within_window(w, day_name, period_idx, pm) for w in avail):
+            return False
 
         # Strict / Exclusive Preferred Window (any faculty category, e.g. SUST MKH/SDR)
         if outside_strict_preferred_slots(prof, day_name, period_idx, pm):
@@ -2532,7 +2603,6 @@ def add_policy_constraints(
             "r12_pair_vars": r12_pair_vars,
             "r13_pair_vars": r13_pair_vars,
             "early_conflicts": early_conflicts,
-            "r6_adjunct_info": {},
             "hybrid_off_day_vars": hybrid_off_day_vars,
             "sec_active_vars": sec_active_vars,
             "attach_soft_objectives": _run_deferred_soft,
@@ -2610,52 +2680,6 @@ def add_policy_constraints(
 
     # (R3 section gap integrity is enforced universally above via `gap_cohorts` & `day_grid_pidx`)
 
-    # ── R6 (D4): Adjunct days by section assignments (FAC-03) ──────────────
-    adjunct_info: dict[str, dict[str, Any]] = {}
-    strict_adjunct = bool(cfg.get("strict_adjunct_day_bands", False))
-    bands = policy.adjunct_day_bands
-    for t, t_sessions in by_teacher.items():
-        tu = str(t).strip().upper()
-        prof = teacher_profiles.get(tu) or {}
-        if str(prof.get("employment_type") or "permanent").strip().lower() != "adjunct":
-            continue
-        assignments = section_assignments(tu, offerings)
-        target_band = {
-            0: None,
-            1: None,
-            2: (1, bands.two_courses_max_days),
-            3: (bands.three_courses_min_days, bands.three_courses_max_days),
-        }.get(len(assignments), (bands.four_plus_courses_min_days, bands.four_plus_courses_max_days))
-        adjunct_info[tu] = {"section_assignments": assignments, "target_band": target_band}
-
-        day_used = []
-        for di in range(len(days)):
-            terms = [
-                teacher_slot_var(s, t, di, p)
-                for s in t_sessions
-                for p in pidx
-                if teacher_slot_var(s, t, di, p) is not None
-            ]
-            du = model.NewBoolVar(f"adj_du_{tu}_{di}")
-            for t_var in terms:
-                model.Add(du >= t_var)
-            model.Add(du <= (sum(terms) if terms else 0))
-            day_used.append(du)
-
-        active_days = model.NewIntVar(0, len(days), f"adj_days_{tu}")
-        model.Add(active_days == sum(day_used))
-        if target_band is not None:
-            lo, hi = target_band
-            if strict_adjunct:
-                model.Add(active_days >= lo)
-                model.Add(active_days <= hi)
-            else:
-                under = model.NewIntVar(0, len(days), f"adj_under_{tu}")
-                over = model.NewIntVar(0, len(days), f"adj_over_{tu}")
-                model.Add(under >= lo - active_days)
-                model.Add(over >= active_days - hi)
-                penalties.append(40 * (under + over))
-
     # ── R13 (D2): Configurable low-credit CSE theory & per-course consecutive same-day block
     _attach_r13_constraints()
 
@@ -2718,7 +2742,6 @@ def add_policy_constraints(
         "r12_pair_vars": r12_pair_vars,
         "r13_pair_vars": r13_pair_vars,
         "early_conflicts": early_conflicts,
-        "r6_adjunct_info": adjunct_info,
         "hybrid_off_day_vars": hybrid_off_day_vars,
         "sec_active_vars": sec_active_vars,
         "attach_soft_objectives": _run_deferred_soft,
@@ -3132,26 +3155,14 @@ def validate_policy_compliance(
                             "r4_external_block_violations",
                             {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
                         )
-                emp = str(prof.get("employment_type") or "").lower()
                 avail = prof.get("available_slots") or ()
-                if emp == "guest":
-                    if avail:
-                        if not any(slot_within_window(w, dname, pidx_val, pm) for w in avail):
-                            _record_violation(
-                                "r5_guest_availability_violations",
-                                {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
-                            )
-                    elif effective_guest_pending_availability_mode(prof, cfg) != "open_until_declared":
-                        _record_violation(
-                            "r5_guest_availability_violations",
-                            {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
-                        )
-                elif avail:
-                    if not any(slot_within_window(w, dname, pidx_val, pm) for w in avail):
-                        _record_violation(
-                            "r5_guest_availability_violations",
-                            {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
-                        )
+                if guest_waits_for_slots(prof, cfg) or (
+                    avail and not any(slot_within_window(w, dname, pidx_val, pm) for w in avail)
+                ):
+                    _record_violation(
+                        "r5_guest_availability_violations",
+                        {"teacher": tu, "code": r["subject_code"], "cohort": cohort, "day": dname, "period": pidx_val},
+                    )
 
                 if outside_strict_preferred_slots(prof, dname, pidx_val, pm):
                     _record_violation(
@@ -3210,9 +3221,11 @@ def validate_policy_compliance(
     max_faculty_daily_observed = 0
     teachers_at_cap: set[str] = set()
     faculty_days_at_worst_case = 0
+    all_periods = [*topology.regular_pidx, *topology.online_pidx]
     for (tu, dname), cnt in sorted(teacher_day_row_count.items()):
         if cnt > 0:
             teacher_active_day_counts[tu] += 1
+        cnt += counted_booked_periods(tu, dname, all_periods, pmeta, cfg)
         if cnt > max_faculty_daily_observed:
             max_faculty_daily_observed = cnt
         if target_faculty_daily is not None and cnt > target_faculty_daily:
@@ -3294,8 +3307,7 @@ def validate_policy_compliance(
 
     # ── R6 Adjunct days by section assignments (FAC-03) ────────────────────
     adjunct_metrics: list[dict[str, Any]] = []
-    bands = policy.adjunct_day_bands if policy is not None else domain.AdjunctDayBandPolicy()
-    strict_adjunct = bool(cfg.get("strict_adjunct_day_bands", False))
+    limits = policy.adjunct_day_limits if policy is not None else None
     for tu, prof in sorted(teacher_profiles.items()):
         if str(prof.get("employment_type") or "").lower() != "adjunct":
             continue
@@ -3314,18 +3326,9 @@ def validate_policy_compliance(
         )
         active_days_set = {str(r["day"]) for r in mine}
         c = len(assignments)
-        band = (
-            (1, bands.two_courses_max_days) if c == 2
-            else (bands.three_courses_min_days, bands.three_courses_max_days) if c == 3
-            else (bands.four_plus_courses_min_days, bands.four_plus_courses_max_days) if c >= 4
-            else None
-        )
-        in_band = True if band is None else (band[0] <= len(active_days_set) <= band[1])
-        if strict_adjunct and not in_band and (policy is None or policy.adjunct_day_limits is None):
-            _record_violation(
-                "r6_adjunct_band_violations",
-                {"teacher": tu, "section_assignments": assignments, "active_days": len(active_days_set), "target_band": list(band) if band else None},
-            )
+        limit = limits.days_for(c) if limits is not None else None
+        band = (1, limit) if limit is not None else None
+        in_band = limit is None or len(active_days_set) <= limit
         adjunct_metrics.append(
             {
                 "teacher": tu,

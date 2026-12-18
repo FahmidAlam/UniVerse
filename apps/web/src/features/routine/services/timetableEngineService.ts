@@ -118,6 +118,7 @@ const SolverOutcomeSchema = z.enum([
   "TIME_LIMIT_EXHAUSTED",
   "UNKNOWN",
   "INPUT_ERROR",
+  "RULE_CHECK_FAILED",
 ]);
 
 const SolverConflictSchema = z
@@ -403,6 +404,7 @@ export async function buildDevPreviewParsedWorkbook(
         check_settings_blocked_periods: false,
         check_teacher_off_days: false,
         check_room_and_lab_rules: false,
+        check_committee_rules: true,
       },
       details: {},
     },
@@ -916,6 +918,86 @@ export async function downloadJobWorkbook(
   return await res.blob();
 }
 
+/** The classes of a routine as the engine wants them, and the ones outside the slot grid. */
+function engineClassesOf(
+  rows: readonly RoutineRow[],
+  periods: readonly { idx: number; start: string; end: string }[],
+) {
+  const offGrid: string[] = [];
+  const classes = rows
+    .filter((r) => r.is_active !== false)
+    .map((r) => {
+      const period = periods.find(
+        (p) =>
+          ClockTime.toHm(p.start) === ClockTime.toHm(r.time_start) &&
+          ClockTime.toHm(p.end) === ClockTime.toHm(r.time_end),
+      );
+      if (!period) {
+        offGrid.push(`${r.subject_code} ${r.batch}-${r.section}, ${r.day} ${ClockTime.toHm(r.time_start)}`);
+      }
+      return {
+        batch: r.batch,
+        section: r.section,
+        day: r.day,
+        period: period?.idx ?? 0,
+        subject_code: r.subject_code,
+        teacher_code: r.teacher_code,
+        teacher_codes: teacherCodesOf(r),
+        room: r.room,
+      };
+    });
+  return { classes, offGrid };
+}
+
+const RoutineRuleCheckSchema = z.object({
+  checked: z.boolean(),
+  ok: z.boolean(),
+  unchecked_classes: z.number().default(0),
+  rules: z.array(
+    z.object({
+      key: z.string(),
+      rule_id: z.string(),
+      label: z.string(),
+      count: z.number(),
+      blocking: z.boolean(),
+      details: z.array(z.object({ message: z.string() }).passthrough()).default([]),
+    }),
+  ),
+});
+export type RoutineRuleCheck = z.infer<typeof RoutineRuleCheckSchema>;
+
+/**
+ * The same final check a generated routine gets, for a routine edited by hand.
+ * Classes outside the slot grid are left out. Nothing is solved or saved.
+ */
+export async function checkRoutineRules(
+  rows: readonly RoutineRow[],
+  config: EngineConfigPayload,
+): Promise<RoutineRuleCheck> {
+  const { classes } = engineClassesOf(rows, config.settings.periods);
+  const authHeaders = await getEngineAuthHeaders();
+  const res = await fetchWithTimeout(
+    `${getEngineBaseUrl()}/api/timetable/check-routine`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ rows: classes.filter((c) => c.period > 0), config }),
+    },
+  );
+  if (!res.ok) throw new Error(await readErrorDetail(res));
+  return RoutineRuleCheckSchema.parse(await res.json());
+}
+
+/** What an edit breaks that was not already broken before it. */
+export function newRuleProblems(before: RoutineRuleCheck, after: RoutineRuleCheck): string[] {
+  const known = new Set(before.rules.flatMap((r) => r.details.map((d) => `${r.key}|${d.message}`)));
+  return after.rules.flatMap((r) =>
+    r.details
+      .filter((d) => !known.has(`${r.key}|${d.message}`))
+      .map((d) => `${r.label}: ${d.message}`),
+  );
+}
+
 /**
  * The Excel file of the routine as it is now: appointed teachers, Special courses,
  * moved classes and new slot times included. Nothing is solved or saved.
@@ -925,29 +1007,8 @@ export async function exportRoutineWorkbook(
   configJson: string,
   periods: readonly { idx: number; start: string; end: string }[],
 ): Promise<Blob> {
-  const active = rows.filter((r) => r.is_active !== false);
-  const offGrid: string[] = [];
-  const classes = active.map((r) => {
-    const period = periods.find(
-      (p) =>
-        ClockTime.toHm(p.start) === ClockTime.toHm(r.time_start) &&
-        ClockTime.toHm(p.end) === ClockTime.toHm(r.time_end),
-    );
-    if (!period) {
-      offGrid.push(`${r.subject_code} ${r.batch}-${r.section}, ${r.day} ${ClockTime.toHm(r.time_start)}`);
-    }
-    return {
-      batch: r.batch,
-      section: r.section,
-      day: r.day,
-      period: period?.idx ?? 0,
-      subject_code: r.subject_code,
-      teacher_code: r.teacher_code,
-      teacher_codes: teacherCodesOf(r),
-      room: r.room,
-    };
-  });
-  if (active.length === 0) throw new Error("The routine has no classes.");
+  const { classes, offGrid } = engineClassesOf(rows, periods);
+  if (classes.length === 0) throw new Error("The routine has no classes.");
   if (offGrid.length > 0) {
     throw new Error(
       `${offGrid.length} ${offGrid.length === 1 ? "class has" : "classes have"} a time that is not a slot in Settings: ${offGrid.slice(0, 3).join("; ")}${offGrid.length > 3 ? " …" : ""}. Move them to a slot first.`,

@@ -179,7 +179,8 @@ describe("teachers still to be appointed", () => {
     held("CSE-2221", "64-F", "N1", "Monday", 2),
     held("CSE-2221", "64-G", "T1", "Sunday", 1),
   ];
-  const policy = DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload;
+  // One class a day here, so the daily minimum is not what is tested.
+  const policy = { ...DEFAULT_POLICY_SNAPSHOT_FORM.policyPayload, faculty_min_classes_per_day: 1 };
   const check = (who: TimetableFacultyRecord) =>
     appointmentProblems({
       classes: publishedClassesOf(routine, rows, new Set(rows.map((r) => r.id)), "N1"),
@@ -189,6 +190,7 @@ describe("teachers still to be appointed", () => {
       periods,
       workingDays: getDefaultSettings().working_days,
       policy,
+      labCodes: new Set(),
     }).map((p) => p.message);
 
   it("numbers the next one", () => {
@@ -219,7 +221,7 @@ describe("teachers still to be appointed", () => {
       preferred_slots: [{ day: "Sunday", period_idx: 2 }],
       preferred_slots_mode: "strict",
     });
-    expect(classProblems(guest, routine[0]!, [], periods, "soft")).toHaveLength(1);
+    expect(classProblems(guest, routine[0]!, [], periods)).toHaveLength(1);
   });
 });
 
@@ -240,7 +242,6 @@ describe("Special courses", () => {
       routine,
       rooms: [room("R1")],
       settings,
-      greenMode: "soft",
     });
     const has = (day: string, idx: number) => slots.some((s) => s.day === day && s.period.idx === idx);
     expect([has("Sunday", 1), has("Sunday", 2), has("Sunday", 3)]).toEqual([false, false, true]);
